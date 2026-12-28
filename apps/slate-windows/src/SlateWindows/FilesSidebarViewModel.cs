@@ -157,6 +157,15 @@ internal sealed class FileTreeNodeViewModel : BindableBase
         get => _isExpanded;
         set
         {
+            // Plan 47 CB-46 (#1955): a selection WPF's tree makes of this row
+            // while it closes is no pick. Marked ahead of the change, which a
+            // close the view model starts carries to the tree, and its
+            // selection, before it returns.
+            if (_isExpanded && !value)
+            {
+                _owner?.RowClosing(this);
+            }
+
             if (!SetField(ref _isExpanded, value))
             {
                 return;
@@ -173,6 +182,10 @@ internal sealed class FileTreeNodeViewModel : BindableBase
                 // Plan 47 CB-39: a Reveal waiting through this folder ends.
                 _owner?.FolderCollapsed(this);
             }
+
+            // Plan 47 CB-46 (#1955; the red team's F3 and N4): a row the keys
+            // came from inside it is hidden or shown again.
+            _owner?.KeysRowsChanged();
         }
     }
 
@@ -569,6 +582,9 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             }
             else if (e.PropertyName is nameof(FilterText) or nameof(ScopeTag))
             {
+                // Plan 47 CB-46 (#1955): a choice made since the newest gesture
+                // stays newer than it (KeysGoBackToTheSeatedRow).
+                _choiceIntent += _choiceIntent == _intentsTaken ? 1 : 0;
                 // Plan 47 CB-39: the reader's newer gesture (FilterChanged).
                 FilterChanged();
             }
@@ -650,59 +666,83 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         CreateFolderCommand = new RelayCommand(_ => CreateFolder(), _ => !IsImportRunning && !IsTrashing);
         CreateNoteCommand = new RelayCommand(_ => CreateNote(), _ => !IsImportRunning && !IsTrashing);
         CreateCanvasCommand = new RelayCommand(_ => CreateCanvas(), _ => !IsImportRunning && !IsTrashing);
+        // Plan 47 CB-46 (#1955; the owner's answer of 2026-12-24, "The one
+        // the keys are on (WB-6's two selections stay, the actions follow the
+        // keys)"): each verb of one row reads the row the keys are on
+        // (ActionRow) and seats it before it runs (OnTheKeysRow). Rename is on
+        // only while the actions are on a row that is not a date group's
+        // header or a placeholder (a file's or a folder's); then it takes the
+        // file the name box names, as the box's Enter does, or nothing while
+        // a list holds no row for that file.
+        // With no row taking the actions, Rename takes the file the name box
+        // names while a list holds its row.
         RenameCommand = new RelayCommand(
-            _ => TryRenameSelected(),
-            _ => !IsImportRunning && !IsTrashing
-                && SelectedNode is { IsPlaceholder: false, IsGroupHeader: false }
-                && MutationName.Length > 0);
+            _ => RenameTheNamedFileOrTheKeysRow(),
+            _ => !IsImportRunning && !IsTrashing && MutationName.Length > 0
+                && (ActionRow is { IsPlaceholder: false, IsGroupHeader: false }
+                    ? _nameBoxPath is null || NamedFileRow() is not null
+                    : TheKeysRowIsGone && NamedFileRow() is not null));
         // Red team: placeholders and group headers are selectable rows
         // with Path "" — Delete on one reached DeleteFile("") and spoke
         // a spurious failure; the guard matches every sibling verb.
         DeleteCommand = new AsyncRelayCommand(
-            _ => _trashCompletion = DeleteSelectedAsync(),
+            _ => SeatTheKeysRow() ? (_trashCompletion = DeleteSelectedAsync()) : Task.CompletedTask,
             _ => !IsImportRunning && !IsTrashing && StructuralMutationBlocked is null
-                && SelectedNode is { IsPlaceholder: false, IsGroupHeader: false },
+                && ActionRow is { IsPlaceholder: false, IsGroupHeader: false },
             () => StructuralMutationBlocked);
-        CreateFolderNoteCommand = new RelayCommand(_ => CreateFolderNote(), _ => !IsImportRunning && !IsTrashing && SelectedNode?.IsDirectory == true && !SelectedNode.HasFolderNote);
-        DeleteFolderNoteCommand = new RelayCommand(_ => DeleteFolderNote(), _ => !IsImportRunning && !IsTrashing && SelectedNode?.IsDirectory == true && SelectedNode.HasFolderNote);
+        CreateFolderNoteCommand = new RelayCommand(OnTheKeysRow(CreateFolderNote), _ => !IsImportRunning && !IsTrashing && ActionRow is { IsDirectory: true, HasFolderNote: false });
+        DeleteFolderNoteCommand = new RelayCommand(OnTheKeysRow(DeleteFolderNote), _ => !IsImportRunning && !IsTrashing && ActionRow is { IsDirectory: true, HasFolderNote: true });
         // Plan 47 CB-15a: Copy link, Pin and Unpin take the sibling verbs'
         // guard too. On a date-group header Copy link spoke core's refusal of
         // the empty path, and Pin wrote the empty path into the pins. Copy
         // link is also for a Markdown file only, as on the Mac.
         CopyWikilinkCommand = new RelayCommand(
-            _ => CopyWikilink(),
-            _ => IsOneMarkdownFile(SelectedNode));
+            OnTheKeysRow(CopyWikilink),
+            _ => IsOneMarkdownFile(ActionRow));
         // W5-4 Phase B (F5/F7/F8). Duplicate stays executable on a
         // folder so the canonical DuplicateFilesOnly refusal can speak.
         DuplicateCommand = new RelayCommand(
-            _ => DuplicateSelected(),
-            _ => !IsImportRunning && !IsTrashing && SelectedNode is { IsPlaceholder: false, IsGroupHeader: false });
+            OnTheKeysRow(DuplicateSelected),
+            _ => !IsImportRunning && !IsTrashing && ActionRow is { IsPlaceholder: false, IsGroupHeader: false });
         CopyPathCommand = new RelayCommand(
-            _ => CopyPathSelected(),
-            _ => SelectedNode is { IsPlaceholder: false, IsGroupHeader: false });
+            OnTheKeysRow(CopyPathSelected),
+            _ => ActionRow is { IsPlaceholder: false, IsGroupHeader: false });
         RevealCommand = new RelayCommand(
-            _ => RevealSelected(),
-            _ => SelectedNode is { IsPlaceholder: false, IsGroupHeader: false });
+            OnTheKeysRow(RevealSelected),
+            _ => ActionRow is { IsPlaceholder: false, IsGroupHeader: false });
         // W5-4 Phase C (F4): batch checks win; otherwise the tree
         // selection — the verb is live with either.
+        // Checked rows still win: Move To seats nothing while any is checked.
         MoveToCommand = new RelayCommand(
-            _ => OpenMoveTo(),
+            _ =>
+            {
+                if (BatchSelectionCount > 0 || SeatTheKeysRow())
+                {
+                    OpenMoveTo();
+                }
+            },
             _ => !IsImportRunning && !IsTrashing
                 && (BatchSelectionCount > 0
-                    || SelectedNode is { IsPlaceholder: false, IsGroupHeader: false }));
+                    || ActionRow is { IsPlaceholder: false, IsGroupHeader: false }));
         PinCommand = new RelayCommand(
-            _ => InThePane(PinSelected),
-            _ => SelectedNode is { IsDirectory: false, IsPlaceholder: false, IsGroupHeader: false });
+            OnTheKeysRow(() => InThePane(PinSelected)),
+            _ => ActionRow is { IsDirectory: false, IsPlaceholder: false, IsGroupHeader: false });
         UnpinCommand = new RelayCommand(
-            _ => InThePane(UnpinSelected),
-            _ => SelectedNode is { IsDirectory: false, IsPlaceholder: false, IsGroupHeader: false });
-        UnpinAllCommand = new RelayCommand(_ => InThePane(UnpinAllInFolder), _ => _pinned.Count > 0);
-        AddShortcutCommand = new RelayCommand(_ => InThePane(AddShortcut), _ => SelectedNode is { IsPlaceholder: false, IsGroupHeader: false });
+            OnTheKeysRow(() => InThePane(UnpinSelected)),
+            _ => ActionRow is { IsDirectory: false, IsPlaceholder: false, IsGroupHeader: false });
+        // Unpin all reads the folder of the row it seats. A date group's
+        // header or a placeholder holds no folder of its own (help: Unpin All
+        // in Folder is "on the folder"), so it is off there.
+        UnpinAllCommand = new RelayCommand(
+            OnTheKeysRow(() => InThePane(UnpinAllInFolder)),
+            _ => _pinned.Count > 0 && !TheKeysRowIsGone
+                && ActionRow is null or { IsPlaceholder: false, IsGroupHeader: false });
+        AddShortcutCommand = new RelayCommand(OnTheKeysRow(() => InThePane(AddShortcut)), _ => ActionRow is { IsPlaceholder: false, IsGroupHeader: false });
         RemoveShortcutCommand = new RelayCommand(_ => InThePane(RemoveShortcut), _ => SelectedShortcut is not null);
         UseVaultDefaultSortCommand = new RelayCommand(_ => InThePane(UseVaultDefaultSort), _ => SortMode != SidebarSortMode.NameAscending || GroupByDate);
-        OpenCurrentCommand = new RelayCommand(_ => OpenSelected(WorkspaceOpenTarget.CurrentTab), _ => CanOpenSelected());
-        OpenNewTabCommand = new RelayCommand(_ => OpenSelected(WorkspaceOpenTarget.NewTab), _ => CanOpenSelected());
-        OpenSplitCommand = new RelayCommand(_ => OpenSelected(WorkspaceOpenTarget.SplitRight), _ => CanOpenSelected());
+        OpenCurrentCommand = new RelayCommand(OnTheKeysRow(() => OpenSelected(WorkspaceOpenTarget.CurrentTab)), _ => CanOpenSelected());
+        OpenNewTabCommand = new RelayCommand(OnTheKeysRow(() => OpenSelected(WorkspaceOpenTarget.NewTab)), _ => CanOpenSelected());
+        OpenSplitCommand = new RelayCommand(OnTheKeysRow(() => OpenSelected(WorkspaceOpenTarget.SplitRight)), _ => CanOpenSelected());
         BatchMoveCommand = new RelayCommand(_ => BatchMove(), _ => !IsImportRunning && !IsTrashing && BatchSelectionCount > 0 && MoveDestination.Length > 0);
         BatchTrashCommand = new AsyncRelayCommand(
             _ => _trashCompletion = BatchTrashAsync(),
@@ -854,7 +894,19 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             if (value is not null && !_seatingOwnSelection)
             {
                 InstallIntent(IntentKind.NoRow, null, TakeIntent());
+                // Plan 47 CB-46 (#1955): the reader's pick of a row chooses it;
+                // its own effects below name the box. Only with a window, which
+                // tells where the keys are: without one the actions take the
+                // selection, as before. A selection the app hands on is no
+                // pick (IsAPick), so it leaves the choice where it is.
+                if (KeysRowProbe is not null && IsAPick(value))
+                {
+                    WriteChosen(value, ListOf(value));
+                }
             }
+
+            // Plan 47 CB-46 (#1955): a selection ends a close's mark.
+            _closing = null;
 
             // WB-6 (S1): a tree row taking the selection clears every other
             // selected tree node; a list's row (the filter results, the dual
@@ -884,7 +936,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// 11).</summary>
     private void SaySelectionAndOpen(FileTreeNodeViewModel value)
     {
-        MutationName = value.Name;
+        NameTheBox(value);
         // W7-7 (R-2, OD-2): selection keeps opening the note (mac
         // parity: selectedFilePath drives the editor) but never takes
         // focus off the row — every arrow onto a file used to land the
@@ -947,6 +999,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             || (IsFilterActive && FilterResults.Contains(selected))
             || InTree(selected))
         {
+            // Plan 47 CB-46 (#1955): a selection a shown list holds already
+            // takes the choice of its file from the list just hidden.
+            if (TheChoiceGoesWithTheSelection())
+            {
+                RaiseCommandStates();
+            }
+
             return;
         }
 
@@ -1017,6 +1076,816 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// and the list shows it selected. Null without a window.</summary>
     internal Action<FileTreeNodeViewModel>? ResultsMarkSetter { get; set; }
 
+    // Plan 47 CB-46 (#1955): the row the reader chose last (ChooseRow, the
+    // setter's pick, KeysGoBackToTheSeatedRow), by its list and its key
+    // (RowKey), never the row object; the row the keys were last on since
+    // that choice (KeysTookRow), which KeysLeftTheRows ends, with the chosen
+    // row in the editor or when it is the selection. The row the keys took last, which no
+    // choice clears, so a row the keys stay on after Slate renamed, moved or
+    // deleted its file is not the row they took (RowTheKeysAreOn). The
+    // intent the last choice came under, so a seat whose gesture came before
+    // that choice chooses nothing (KeysGoBackToTheSeatedRow). The dual
+    // pane's and the filter results' rows that Slate's own change left at an
+    // old path, gone until their list is listed again (KeysRowFollows). And
+    // the file the name box names, for its Enter and its Escape.
+    private KeysRowList _keysRowList;
+    private string? _keysRowKey;
+    private bool _keysRowRecorded;
+    private bool _keysRowNamesAnEntry;
+    private KeysRowList _lastOnList;
+    private string? _lastOnKey;
+    private bool _lastOnNamesAnEntry;
+    private KeysRowList _keysOnList;
+    private string? _keysOnKey;
+    private bool _keysOnNamesAnEntry;
+    private long _choiceIntent;
+    private readonly HashSet<FileTreeNodeViewModel> _goneRows = new(ReferenceEqualityComparer.Instance);
+    private string? _landedAfterARemoval;
+    private KeysRowList _landedList;
+    private FileTreeNodeViewModel? _closing;
+    private string? _nameBoxPath;
+    private string? _nameBoxName;
+
+    /// <summary>Plan 47 CB-46 (#1955): the list a Files row that took the keys
+    /// belongs to, as the window that saw the focus move knows it. A row
+    /// counts only while its list is shown: the tree while no filter is on,
+    /// with every folder and group above the row open; the filter results
+    /// while a filter is on; the dual pane while it is turned on.</summary>
+    internal enum KeysRowList
+    {
+        Tree,
+        FilterResults,
+        DualPane,
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955; the owner's answer of 2026-12-24, "The
+    /// one the keys are on (WB-6's two selections stay, the actions follow the
+    /// keys)"): the row the File actions take.
+    /// With the keys on a shown Files row, that row, read at the press
+    /// (<see cref="RowTheKeysAreOn"/>). Otherwise the row the reader chose last,
+    /// while its list shows it; then the row the keys were last on since that
+    /// choice, while shown (<see cref="ChosenRow"/>); else none. Read afresh at
+    /// every query, from memory only. The selection stays the reader's pick:
+    /// an action seats its row first, silently
+    /// (<see cref="SeatTheKeysRow"/>). With the keys on a row Slate's own change
+    /// left at an old path, none (<see cref="KeysRowFollows"/>).</summary>
+    internal FileTreeNodeViewModel? ActionRow =>
+        KeysRowProbe?.Invoke() is { } on && _goneRows.Contains(on) ? null : RowTheKeysAreOn() ?? ChosenRow();
+
+    /// <summary>Plan 47 CB-46 (#1955): whether a row was chosen, or the keys
+    /// were on a row, and no row takes the actions now: the chosen row, or
+    /// before any choice the selection, is gone from its list (a publication
+    /// took it away, a filter hid the tree, a folder above it closed, its list
+    /// was hidden, Slate deleted its file), and no row the keys were on since
+    /// is shown. The File actions refuse until the keys land on a row again. A
+    /// gone header counts too, so Unpin All in Folder never falls back to the
+    /// selection's folder (the red team's G).</summary>
+    internal bool TheKeysRowIsGone => (_keysRowRecorded || _lastOnKey is not null) && ActionRow is null;
+
+    /// <summary>Plan 47 CB-46 (#1955): whether the name box names a file a list
+    /// still holds a row for, so its Escape is the box's (#1272). A file deleted,
+    /// by Slate or outside it, ends it once the publication takes its row (the
+    /// red team's H and R2).</summary>
+    internal bool NameBoxNamesAFile => NamedFileRow() is not null;
+
+    /// <summary>Plan 47 CB-46 (#1955): the window's record that a row of
+    /// <paramref name="list"/> took the keys. An arrival chooses nothing: it
+    /// is the row the keys are on, and the row they were last on, which takes
+    /// the actions from elsewhere only while no chosen row is shown. The name
+    /// box names the row the actions take from elsewhere when that row
+    /// changes, never the row the keys are on; the same file's rebuilt row
+    /// keeps what the box holds, as a selection's re-seat does
+    /// (<see cref="SelectSilently"/>). Nothing is said, opened or
+    /// selected.</summary>
+    internal void KeysTookRow(FileTreeNodeViewModel row, KeysRowList list, bool readersOwn)
+    {
+        _closing = null;
+        FileTreeNodeViewModel? before = ChosenRow();
+        _lastOnList = list;
+        _lastOnKey = KeyOf(row, list);
+        // Plan 47 CB-46 (#1955): an arrival on the row the Delete key is held
+        // back on keeps it held; any other arrival ends that.
+        // The reader's own landing (readersOwn) ends it on that row too.
+        _landedAfterARemoval = !readersOwn && list == _landedList && _lastOnKey == _landedAfterARemoval ? _lastOnKey : null;
+        _lastOnNamesAnEntry = row is { IsPlaceholder: false, IsGroupHeader: false };
+        _keysOnList = list;
+        _keysOnKey = _lastOnKey;
+        _keysOnNamesAnEntry = _lastOnNamesAnEntry;
+        if (ChosenRow() is { IsPlaceholder: false, IsGroupHeader: false } after && !ReferenceEquals(before, after))
+        {
+            NameTheBoxFor(after);
+        }
+
+        // The row the keys are on takes the actions, so every arrival asks.
+        RaiseCommandStates();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the reader chose
+    /// <paramref name="row"/>, by a press on it, one of the six keys pressed
+    /// on it, the palette opened on it, or an action run while the keys are on
+    /// it. It is the row the File actions take from elsewhere until the next
+    /// choice, and the name box names it. Nothing is said, opened or
+    /// selected.</summary>
+    internal void ChooseRow(FileTreeNodeViewModel row)
+    {
+        FileTreeNodeViewModel? before = ActionRow;
+        WriteChosen(row, ListOf(row));
+        if (_keysRowNamesAnEntry)
+        {
+            NameTheBoxFor(row);
+        }
+
+        if (!ReferenceEquals(before, ActionRow))
+        {
+            RaiseCommandStates();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): chooses the shown Files row the keys
+    /// are on, if any (<see cref="ChooseRow"/>): Enter, Space, F2, Delete, the
+    /// Menu key and Shift+F10, the palette's opening, and each File action's
+    /// first step.</summary>
+    internal void ChooseTheRowTheKeysAreOn()
+    {
+        if (RowTheKeysAreOn() is { } row)
+        {
+            ChooseRow(row);
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the keys left a Files row. Only the File
+    /// actions' states are asked again: they took the row the keys were on,
+    /// and now take the chosen row.</summary>
+    internal void KeysLeftAFilesRow() => RaiseCommandStates();
+
+    /// <summary>Plan 47 CB-46 (#1955): the Delete key does nothing, says
+    /// nothing and chooses nothing on a row a landing of Slate's own put the
+    /// keys on, in the tree, the filter results or the dual pane, when that
+    /// row is neither the selection nor the row they were on
+    /// (<see cref="SlateLandedTheKeysOn"/>): R-9's landing, a palette's or a
+    /// sheet's return, the Files pane's guard, the tree's restore, Escape in
+    /// the name box. Slate put the keys there; the reader did not. That holds
+    /// until a choice or the reader's own landing on a row, that one included
+    /// (<see cref="KeysTookRow"/>). After Slate's own trash it holds on the
+    /// trashed row too, while the tree still shows it
+    /// (<see cref="SlateDeletedTheKeysFile"/>). Main does the same: neither row
+    /// is its selection, and in the results and the dual pane its Delete key
+    /// trashes nothing. So a Delete held down, or pressed again at once,
+    /// trashes one file, and a row the reader moved to before the update took
+    /// it.</summary>
+    internal bool TheDeleteKeyIsHeldBack => SlateDeletedTheKeysFile
+        || (_landedAfterARemoval is { } landed
+            && KeysRowProbe?.Invoke() is { } row
+            && ListOf(row) == _landedList
+            && KeyOf(row, _landedList) == landed);
+
+    /// <summary>Whether Slate's own delete took the file of the row the keys
+    /// took last (<see cref="KeysRowFollows"/>).</summary>
+    internal bool SlateDeletedTheKeysFile => _keysOnNamesAnEntry && _keysOnKey is null;
+
+    /// <summary>The key of the row the keys took last, carried by Slate's own
+    /// rename or move and taken by its delete (<see cref="KeysRowFollows"/>).</summary>
+    internal string? KeysTookKey => _keysOnKey;
+
+    /// <summary>Plan 47 CB-46 (#1955): a landing of Slate's own put the keys
+    /// on <paramref name="row"/>, a row of the tree, the filter results or the
+    /// dual pane, from the row they took last, at
+    /// <paramref name="keysWereOn"/>. Recorded with its list when the row is
+    /// neither the selection, which main's Delete key takes, nor the row the
+    /// keys were on. The same file's row, moved or rebuilt by an update, is
+    /// the row the keys were on: the record stays as it was, held when that
+    /// row was the landed row.</summary>
+    internal void SlateLandedTheKeysOn(FileTreeNodeViewModel row, string? keysWereOn)
+    {
+        KeysRowList list = ListOf(row);
+        string key = KeyOf(row, list);
+        if (!ReferenceEquals(row, SelectedNode) && key != keysWereOn)
+        {
+            _landedList = list;
+            _landedAfterARemoval = key;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the reader's own landing ended on a
+    /// Files row, which ends the hold on the row Slate landed the keys on
+    /// (<see cref="TheDeleteKeyIsHeldBack"/>). A row that takes the keys ends
+    /// it in <see cref="KeysTookRow"/>; this is for the row they were already
+    /// on. A row whose file Slate's own delete took stays held.</summary>
+    internal void TheReaderLandedOnAFilesRow() => _landedAfterARemoval = null;
+
+    /// <summary>Plan 47 CB-46 (#1955): the window's tree, when it has one:
+    /// whether it shows <paramref name="row"/> closed. Read only while the
+    /// view model still has the row open, which happens while WPF closes it and
+    /// before the close reaches the row (<see cref="ClosingNow"/>).</summary>
+    internal Func<FileTreeNodeViewModel, bool>? TreeShowsRowClosed { get; set; }
+
+    /// <summary>Plan 47 CB-46 (#1955): <paramref name="row"/> is closing
+    /// (<see cref="FileTreeNodeViewModel.IsExpanded"/>). WPF's tree moves its
+    /// own selected row, when it is inside a closing row, to the row, so while
+    /// it is inside, the selection the tree makes of the row next is the
+    /// close's (<see cref="ClosingNow"/>). That is the tree's row, not the
+    /// sidebar's selection, which a list's row may hold. Once the tree has
+    /// moved it, as it does when it closes the row before its binding writes
+    /// the close here, its selected row is the row itself and nothing is
+    /// marked.</summary>
+    internal void RowClosing(FileTreeNodeViewModel row) =>
+        _closing = Flatten(row.Children).Any(inside => inside.IsSelected) ? row : _closing;
+
+    /// <summary>Plan 47 CB-46 (#1955): the window saw <paramref name="row"/>'s
+    /// close end (WPF's Collapsed event), so it marks no later
+    /// selection.</summary>
+    internal void RowClosed(FileTreeNodeViewModel row) =>
+        _closing = ReferenceEquals(_closing, row) ? null : _closing;
+
+    /// <summary>The row <see cref="ActionRow"/> takes with the keys on no
+    /// shown Files row: the row the reader chose last while its list shows
+    /// it, else the row the keys were last on since, while shown. Before any
+    /// choice the selection stands for the chosen row: shown, it is the row;
+    /// hidden or null, the row the keys were last on, while shown, else none.
+    /// With no row the keys were last on, it is the selection, hidden or not,
+    /// as before.</summary>
+    private FileTreeNodeViewModel? ChosenRow()
+    {
+        if (_keysRowRecorded)
+        {
+            return KeysRowShown() ?? LastOnRowShown();
+        }
+
+        if (_lastOnKey is null)
+        {
+            return SelectedNode;
+        }
+
+        return SelectedNode is { } selected && IsShown(selected) && !_goneRows.Contains(selected) ? selected : LastOnRowShown();
+    }
+
+    private FileTreeNodeViewModel? LastOnRowShown() =>
+        _lastOnKey is { } key ? RowShown(_lastOnList, key) : null;
+
+    /// <summary>The Files row the keys are on (<see cref="KeysRowProbe"/>)
+    /// while a shown list holds it and it is the row they took, by its list
+    /// and its key; else null. A row the keys stay on after Slate renamed,
+    /// moved or deleted its file keeps its old path while its list is not
+    /// listed again (the dual pane), and the key they took went with the
+    /// file (<see cref="KeysRowFollows"/>), so the old row takes no
+    /// action.</summary>
+    private FileTreeNodeViewModel? RowTheKeysAreOn() =>
+        KeysRowProbe?.Invoke() is { } row
+        && IsShown(row)
+        && _keysOnKey is { } key
+        && ListOf(row) == _keysOnList
+        && KeyOf(row, _keysOnList) == key
+            ? row
+            : null;
+
+    /// <summary>Whether the selection of <paramref name="value"/> is the
+    /// reader's pick: a row a shown list holds, and not the folder WPF's tree
+    /// selects because it is closing with the tree's own selected row inside
+    /// it (<see cref="ClosingNow"/>). A date group's header has no owner to
+    /// mark its close, so the tree's selection of it is chosen, as main
+    /// selects it, and every action that needs a file is off on a header. A
+    /// folder or group already closed that an arrow or UI Automation's Select
+    /// reaches is a pick. The reader picks only
+    /// rows they can reach; any other selection is the app's, and it never
+    /// moves the choice to another row.</summary>
+    private bool IsAPick(FileTreeNodeViewModel value) =>
+        IsShown(value) && !ClosingNow(value);
+
+    /// <summary>Whether <paramref name="row"/> is closing now, so a selection
+    /// of it is WPF's move of the selection out of it. Either order of WPF's
+    /// close is read: the view model closed it first (a close it starts, or
+    /// the tree's binding writing it ahead of WPF's own handling), and its mark
+    /// (<see cref="RowClosing"/>) stands until the next selection, a seat, the
+    /// keys' next arrival or WPF's Collapsed event; or the tree shows it closed
+    /// while the view model has it open, which lasts only until the tree's
+    /// binding writes the close.</summary>
+    private bool ClosingNow(FileTreeNodeViewModel row) =>
+        ReferenceEquals(row, _closing)
+        || (row.IsExpanded && TreeShowsRowClosed?.Invoke(row) == true);
+
+    /// <summary>Plan 47 CB-46 (#1955): the app handed the selection to a row
+    /// of the chosen file in another list (a filter cleared, the dual pane
+    /// turned off, a publication's seat), so the choice goes with it, while
+    /// the chosen list shows no row of the file. A choice never moves to
+    /// another file. True when it moved.</summary>
+    private bool TheChoiceGoesWithTheSelection()
+    {
+        if (!_keysRowRecorded
+            || !_keysRowNamesAnEntry
+            || KeysRowShown() is not null
+            || SelectedNode is not { IsPlaceholder: false, IsGroupHeader: false } selected
+            || !string.Equals(selected.Path, _keysRowKey, StringComparison.Ordinal)
+            || !IsShown(selected))
+        {
+            return false;
+        }
+
+        _keysRowList = ListOf(selected);
+        return true;
+    }
+
+    /// <summary>Whether a shown list holds <paramref name="row"/>: the filter
+    /// results while a filter is on, the dual pane while it is on, the tree
+    /// while no filter is on, with every folder and group above the row
+    /// open. A row Slate's own change left at an old path counts here, so it
+    /// can be chosen; it never resolves (<see cref="RowShown"/>).</summary>
+    private bool IsShown(FileTreeNodeViewModel row) =>
+        (IsFilterActive && FilterResults.Contains(row))
+        || (IsDualPaneEnabled && DualPaneFiles.Contains(row))
+        || (!IsFilterActive && FirstShownTreeRow(shown => ReferenceEquals(shown, row)) is not null);
+
+    /// <summary>The list that holds <paramref name="row"/>.</summary>
+    private KeysRowList ListOf(FileTreeNodeViewModel row) =>
+        FilterResults.Contains(row) ? KeysRowList.FilterResults
+        : DualPaneFiles.Contains(row) ? KeysRowList.DualPane
+        : KeysRowList.Tree;
+
+    private string KeyOf(FileTreeNodeViewModel row, KeysRowList list) =>
+        list == KeysRowList.Tree ? TreeKeyOf(row) : RowKey(row, string.Empty);
+
+    /// <summary>The chosen record of <paramref name="row"/> in
+    /// <paramref name="list"/>. A choice ends the row the keys were last on,
+    /// so only rows the keys reach after it stand in for it, and it beats
+    /// every seat a gesture before it left to come: that seat then chooses
+    /// nothing, so a late seat never takes the choice back
+    /// (<see cref="KeysGoBackToTheSeatedRow"/>).</summary>
+    private void WriteChosen(FileTreeNodeViewModel row, KeysRowList list)
+    {
+        _keysRowList = list;
+        _keysRowKey = KeyOf(row, list);
+        _keysRowNamesAnEntry = row is { IsPlaceholder: false, IsGroupHeader: false };
+        _keysRowRecorded = true;
+        _lastOnKey = null;
+        _choiceIntent = _intentsTaken;
+        _landedAfterARemoval = null;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the window's record that the keys
+    /// entered the editor (<paramref name="intoTheEditor"/>), the right pane or
+    /// the status bar. The row the keys were last on ends. The chosen row ends
+    /// in the editor, since someone who goes on to edit a note has left the
+    /// file they chose in passing, and elsewhere when it is the selection's
+    /// file; so the selection, shown or hidden, takes the actions as on main,
+    /// and in the right pane and the status bar a row chosen without being
+    /// selected stays chosen. The name box names the row the actions then take
+    /// if it still holds the name of the file it named. Nothing is said,
+    /// opened or selected.</summary>
+    internal void KeysLeftTheRows(bool intoTheEditor)
+    {
+        bool choiceEnds = _keysRowRecorded
+            && (intoTheEditor || (SelectedNode is { } selected && KeyOf(selected, _keysRowList) == _keysRowKey));
+        if (!choiceEnds && _lastOnKey is null)
+        {
+            return;
+        }
+
+        FileTreeNodeViewModel? before = ActionRow;
+        _keysRowRecorded &= !choiceEnds;
+        _lastOnKey = null;
+        // The box shows a name without leading spaces, as its setter leaves
+        // it, so the file's name is compared that way (the carry's twin, the
+        // red team's F5 on 46-65).
+        if (ActionRow is { IsPlaceholder: false, IsGroupHeader: false } taken
+            && !string.Equals(taken.Path, _nameBoxPath, StringComparison.Ordinal)
+            && string.Equals(MutationName, _nameBoxName?.TrimStart(), StringComparison.Ordinal))
+        {
+            NameTheBoxFor(taken);
+        }
+
+        if (!ReferenceEquals(before, ActionRow))
+        {
+            RaiseCommandStates();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the one exception to the choosers. A
+    /// row a publication seats as the selection after a gesture (a moved or
+    /// renamed row, an undo's or a redo's row, a create's new row, a
+    /// Duplicate's copy) is the row the keys go back to in the tree, so it is
+    /// chosen, wherever the keys are, while no filter is on and the chosen
+    /// row, read at the seat, is a tree row, or nothing was chosen and the
+    /// keys were on a row since: nothing chosen counts as a choice in the
+    /// tree. With nothing chosen and no row the keys were on, the seated
+    /// selection stands for the chosen row already, hidden or not, as before.
+    /// A choice after the gesture (a
+    /// press, one of the six keys, the palette's opening, an action or a pick,
+    /// in any list, <see cref="WriteChosen"/>) beats the seat, and so does a
+    /// filter change after that choice: the seat then chooses nothing, so a
+    /// late seat never takes a newer choice back. A gesture takes its intent
+    /// after any choice it makes itself, so only a later choice shares its
+    /// number. Chosen shown or not: a seated row the tree hides (a date group
+    /// the reader closed) resolves to nothing, and the actions refuse until
+    /// the keys land on a row or the group opens. A choice in the dual pane
+    /// or the results stays the row it was.</summary>
+    private void KeysGoBackToTheSeatedRow(FileTreeNodeViewModel seated)
+    {
+        if (IsFilterActive
+            || KeysRowProbe is null
+            || (_keysRowRecorded ? _keysRowList != KeysRowList.Tree : _lastOnKey is null)
+            || _choiceIntent == _intentsTaken)
+        {
+            return;
+        }
+
+        FileTreeNodeViewModel? before = ActionRow;
+        WriteChosen(seated, KeysRowList.Tree);
+        if (_keysRowNamesAnEntry)
+        {
+            NameTheBoxFor(seated);
+        }
+
+        if (!ReferenceEquals(before, ActionRow))
+        {
+            RaiseCommandStates();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): Slate's own rename or move carries the
+    /// recorded row's key and the file the name box names (and the box's text
+    /// while it shows that file's own name), and a delete takes
+    /// the key away, as it does every other stored path
+    /// (<see cref="TransformStoredPaths"/>). A carried key resolves once its
+    /// list shows a row there; a deleted one never does. A delete leaves the
+    /// box naming its file, as a delete outside Slate does: once no list holds
+    /// the file's row, the box names no file a list holds, so Rename renames
+    /// nothing and never gives the box's text to another row (the red team's
+    /// R2). Only a delete asks the File actions' states now: a carry waits for
+    /// the publication that lists the row at its new path and asks then, so a
+    /// Rename pressed by its button keeps the keys on it (the red team's
+    /// B).</summary>
+    private void KeysRowFollows(Func<string, string?> transform)
+    {
+        bool deleted = false;
+        // A dual pane row or filter result the change leaves at its old path
+        // can be chosen but never resolves, and with the keys on it the
+        // actions are off, until its list is listed again; rows no longer
+        // listed leave the record.
+        _goneRows.IntersectWith(DualPaneFiles.Concat(FilterResults));
+        _goneRows.UnionWith(DualPaneFiles.Concat(FilterResults).Where(row => transform(row.Path) != row.Path));
+        if (_keysRowRecorded && _keysRowNamesAnEntry && _keysRowKey is { } key)
+        {
+            _keysRowKey = transform(key);
+            deleted = _keysRowKey is null;
+        }
+
+        if (_lastOnNamesAnEntry && _lastOnKey is { } lastOn)
+        {
+            _lastOnKey = transform(lastOn);
+            deleted |= _lastOnKey is null;
+        }
+
+        // The row the keys took goes with its file, so a row left at the old
+        // path is not the row they are on (RowTheKeysAreOn).
+        if (_keysOnNamesAnEntry && _keysOnKey is { } keysOn)
+        {
+            _keysOnKey = transform(keysOn);
+            deleted |= _keysOnKey is null;
+        }
+
+        if (_nameBoxPath is { } named
+            && transform(named) is { } carried
+            && !string.Equals(carried, named, StringComparison.Ordinal))
+        {
+            string carriedName = carried[(carried.LastIndexOf('/') + 1)..];
+            // Codex round 2 on 46-65: a box that shows its file's own name
+            // follows the file to its new name, as an undo's rename back gave
+            // it on main; a name the reader typed stays, and the publication's
+            // seat keeps it (SelectSilently). Only the text changes, never to or
+            // from nothing, so no File action's state is asked again. The box
+            // shows a name as its setter leaves it, without leading spaces, so
+            // the names are compared and written that way (the red team's F5).
+            if (string.Equals(_mutationName, _nameBoxName?.TrimStart(), StringComparison.Ordinal))
+            {
+                _ = SetField(ref _mutationName, carriedName.TrimStart(), nameof(MutationName));
+            }
+
+            _nameBoxPath = carried;
+            _nameBoxName = carriedName;
+        }
+
+        if (deleted)
+        {
+            KeysRowsChanged();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955; the red team's N4): something that can
+    /// change what <see cref="ActionRow"/> resolves to changed (a publication,
+    /// a filter run, a dual pane listing or toggle, a row opened or closed,
+    /// Slate's delete of the row). The File actions' states are asked again while a chosen
+    /// row or a row the keys were last on is recorded; without one they read the selection,
+    /// as before.</summary>
+    internal void KeysRowsChanged()
+    {
+        // A choice goes with the selection the app handed to a row of the
+        // chosen file in another list (TheChoiceGoesWithTheSelection).
+        _ = TheChoiceGoesWithTheSelection();
+        if (_keysRowRecorded || _lastOnKey is not null)
+        {
+            RaiseCommandStates();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): each File action's first step. The row
+    /// the keys are on becomes the selection silently, as a publication's
+    /// re-seat does: no line said, no note opened, and the name box keeps what
+    /// it holds. A folder it seats lists its files in the dual pane, as a pick
+    /// of the folder does; the listing says
+    /// nothing unless its read fails. Only a shown row is seated, so a seat
+    /// never makes a hidden selection. False, having said why, when the row
+    /// the keys came from is gone
+    /// (<see cref="RefuseWhileTheKeysRowIsGone"/>).</summary>
+    internal bool SeatTheKeysRow()
+    {
+        // An action run while the keys are on a row chooses that row first,
+        // whatever ran it.
+        ChooseTheRowTheKeysAreOn();
+        if (RefuseWhileTheKeysRowIsGone())
+        {
+            return false;
+        }
+
+        if (ActionRow is not { IsPlaceholder: false, IsGroupHeader: false } row
+            || ReferenceEquals(row, SelectedNode))
+        {
+            return true;
+        }
+
+        // The reader's gesture, as the setter's own selection is (CB-39): a
+        // silent seat's and a hand-off's claims end, and a waiting Reveal gives
+        // way.
+        _silentSeat = null;
+        _handedOffSeat = null;
+        InstallIntent(IntentKind.NoRow, null, TakeIntent());
+        _ = SetField(ref _selectedNode, row, nameof(SelectedNode));
+        KeysRowList list = ListOf(row);
+        if (list == KeysRowList.Tree)
+        {
+            // WB-6 (S1): a tree row takes the tree's selection from every other.
+            ClearOtherTreeSelections(row);
+            row.IsSelected = true;
+        }
+        else if (list == KeysRowList.FilterResults)
+        {
+            ResultsMarkSetter?.Invoke(row);
+        }
+
+        // No File action on main
+        // seats a row first, so no File action leaves the dual pane ("Files in
+        // selected folder") on another folder. A folder the seat makes the
+        // selection lists its files, as a pick of it does (SaySelectionAndOpen),
+        // unless the pane lists them already, which keeps its rows and the row
+        // it marks. Pane rows and filter results are files, so only a tree
+        // folder's seat lists. The listing opens nothing and says nothing,
+        // except a failed read, which says "Could not load folder files", as a
+        // pick's does.
+        if (row.IsDirectory && IsDualPaneEnabled && !DualPaneListsTheFilesOf(row.Path))
+        {
+            LoadDualPane(row.Path);
+        }
+
+        RaiseCommandStates();
+        return true;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): a press that reaches
+    /// a File action while the row the keys came from is gone says the
+    /// palette's sentence for an unavailable command and acts on nothing. False
+    /// when the row is there.</summary>
+    internal bool RefuseWhileTheKeysRowIsGone()
+    {
+        if (!TheKeysRowIsGone)
+        {
+            return false;
+        }
+
+        _announce(new A11yEvent.PaletteCommandUnavailable(SlateCommandRegistrar.UnavailableReason));
+        return true;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): Enter and Ctrl+Enter on a Files row seat
+    /// it, then open it (<see cref="OpenNode"/>).</summary>
+    internal bool OpenTheRowTheKeysAreOn(FileTreeNodeViewModel row, WorkspaceOpenTarget target) =>
+        (!ReferenceEquals(ActionRow, row) || SeatTheKeysRow()) && OpenNode(row, target);
+
+    /// <summary>Plan 47 CB-46 (#1955): Enter in the name box
+    /// renames the file the box names, the row it was filled from, wherever
+    /// that row is now and whether a list shows it or not, while a list holds
+    /// its row. With that file gone it renames nothing and, when the keys'
+    /// row went with it, says the palette's sentence for an unavailable
+    /// command.</summary>
+    internal bool TryRenameTheNamedFile()
+    {
+        if (IsImportRunning || IsTrashing || MutationName.Length == 0)
+        {
+            return false;
+        }
+
+        if (NamedFileRow() is not { } named)
+        {
+            _ = RefuseWhileTheKeysRowIsGone();
+            return false;
+        }
+
+        return TryRenameRow(named);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): Rename by its button or the palette.
+    /// With the keys on a Files row it chooses that row first, and the box
+    /// names it, so a name typed for another file is dropped. While a row was
+    /// chosen and no row takes the actions, Rename takes the file the name box
+    /// names while a list holds its row, as the box's Enter does. While the
+    /// actions are on no row before any choice, or on a date group's header or
+    /// a placeholder, Rename renames
+    /// nothing and, when the keys' row is gone, says the palette's sentence
+    /// for an unavailable command, as the palette does (the red team's R1: a
+    /// press between Slate's own rename or move and the publication that lists
+    /// the row). Otherwise, while the name box names a file a list holds a row
+    /// for, Rename takes that file, as the box's Enter does
+    /// (<see cref="TryRenameTheNamedFile"/>): after a create from a filter
+    /// result, a dual pane row or a closed date group, the box names the new
+    /// note, and so does Rename, as on main. While the box names a file no
+    /// list holds a row for (before the publication lists a renamed file, or
+    /// after its file went, by Slate's delete or another), Rename renames
+    /// nothing and, when the keys' row went with it, says the palette's
+    /// sentence for an unavailable command, as Enter does; it never gives the
+    /// box's text to the keys' row. Only while nothing
+    /// has filled the box yet does it take the row the keys are on, seated
+    /// first.</summary>
+    private void RenameTheNamedFileOrTheKeysRow()
+    {
+        // With the keys on a row, Rename chooses it first; with no row taking
+        // the actions, it takes the file the name box names, as the box's
+        // Enter does.
+        ChooseTheRowTheKeysAreOn();
+        if (TheKeysRowIsGone && NamedFileRow() is { } boxed)
+        {
+            _ = TryRenameRow(boxed);
+            return;
+        }
+
+        if (ActionRow is not { IsPlaceholder: false, IsGroupHeader: false })
+        {
+            _ = RefuseWhileTheKeysRowIsGone();
+            return;
+        }
+
+        if (NamedFileRow() is { } named)
+        {
+            _ = TryRenameRow(named);
+        }
+        else if (_nameBoxPath is not null)
+        {
+            _ = RefuseWhileTheKeysRowIsGone();
+        }
+        else if (SeatTheKeysRow())
+        {
+            _ = TryRenameSelected();
+        }
+    }
+
+    /// <summary>The row of the file the name box names, shown or not, while a
+    /// list holds one (<see cref="NamedRow"/>); else null.</summary>
+    private FileTreeNodeViewModel? NamedFileRow() =>
+        _nameBoxPath is { } path ? NamedRow(path) : null;
+
+    /// <summary>Plan 47 CB-46 (#1955; the red team's F8 and H): Escape in the
+    /// name box gives back the name of the file it names while a list holds
+    /// its row; with none, the selection's, and the box names the selection
+    /// then, so its text and its file agree (Codex round 3 on 46-65): a box
+    /// that showed the selection's name for another file kept that file, and
+    /// once a file came back at its path, Enter gave it the selection's
+    /// name.</summary>
+    internal void GiveTheNameBoxItsNameBack()
+    {
+        if (NamedFileRow() is not null && _nameBoxName is { } name)
+        {
+            MutationName = name;
+        }
+        else if (SelectedNode is { } selected)
+        {
+            NameTheBox(selected);
+        }
+    }
+
+    /// <summary>The name box takes <paramref name="row"/>'s name and names its
+    /// file, as a selection fills it.</summary>
+    private void NameTheBox(FileTreeNodeViewModel row)
+    {
+        MutationName = row.Name;
+        _nameBoxPath = row.Path;
+        _nameBoxName = row.Name;
+    }
+
+    /// <summary>The name box names <paramref name="row"/>'s file, keeping what
+    /// it holds when it names that file already (a rebuilt row, or a rename
+    /// being typed).</summary>
+    private void NameTheBoxFor(FileTreeNodeViewModel row)
+    {
+        if (string.Equals(_nameBoxPath, row.Path, StringComparison.Ordinal))
+        {
+            _nameBoxName = row.Name;
+            return;
+        }
+
+        NameTheBox(row);
+    }
+
+    /// <summary>A row of the file at <paramref name="path"/>, shown or not:
+    /// the row the actions take or the selection when either is that file,
+    /// else the tree's, the filter results' or the dual pane's.</summary>
+    private FileTreeNodeViewModel? NamedRow(string path)
+    {
+        bool IsTheFile(FileTreeNodeViewModel? row) =>
+            row is { IsPlaceholder: false, IsGroupHeader: false }
+            && string.Equals(row.Path, path, StringComparison.Ordinal);
+
+        FileTreeNodeViewModel? action = ActionRow;
+        return IsTheFile(action) ? action
+            : IsTheFile(SelectedNode) ? SelectedNode
+            : Flatten(RootNodes).FirstOrDefault(IsTheFile)
+                ?? FilterResults.FirstOrDefault(IsTheFile)
+                ?? DualPaneFiles.FirstOrDefault(IsTheFile);
+    }
+
+    /// <summary>The row the recorded list shows at the recorded key; null when
+    /// the list is hidden or shows none there. A date group's header and a
+    /// placeholder are keyed by their folder too.</summary>
+    private FileTreeNodeViewModel? KeysRowShown() =>
+        _keysRowKey is { } key ? RowShown(_keysRowList, key) : null;
+
+    /// <summary>The row <paramref name="list"/> shows at <paramref name="key"/>;
+    /// null when the list is hidden or shows none there.</summary>
+    private FileTreeNodeViewModel? RowShown(KeysRowList list, string key) =>
+        list switch
+        {
+            KeysRowList.FilterResults => IsFilterActive ? FilterResults.FirstOrDefault(row => RowKey(row, string.Empty) == key && !_goneRows.Contains(row)) : null,
+            KeysRowList.DualPane => IsDualPaneEnabled ? DualPaneFiles.FirstOrDefault(row => RowKey(row, string.Empty) == key && !_goneRows.Contains(row)) : null,
+            _ => IsFilterActive ? null : ShownTreeRowWithKey(key),
+        };
+
+    /// <summary>The tree's row whose <see cref="RowKey"/> is
+    /// <paramref name="key"/> when the tree shows it: every folder and group
+    /// above it open.</summary>
+    private FileTreeNodeViewModel? ShownTreeRowWithKey(string key)
+    {
+        return Find(RootNodes, string.Empty);
+
+        FileTreeNodeViewModel? Find(IEnumerable<FileTreeNodeViewModel> level, string folderPath)
+        {
+            foreach (FileTreeNodeViewModel row in level)
+            {
+                if (RowKey(row, folderPath) == key)
+                {
+                    return row;
+                }
+
+                if (row.IsExpanded && Find(row.Children, row.IsDirectory ? row.Path : folderPath) is { } found)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>The <see cref="RowKey"/> of <paramref name="row"/> in the
+    /// tree, shown or not; a row the tree does not hold is keyed at the
+    /// root.</summary>
+    private string TreeKeyOf(FileTreeNodeViewModel row)
+    {
+        return Find(RootNodes, string.Empty) ?? RowKey(row, string.Empty);
+
+        string? Find(IEnumerable<FileTreeNodeViewModel> level, string folderPath)
+        {
+            foreach (FileTreeNodeViewModel candidate in level)
+            {
+                if (ReferenceEquals(candidate, row))
+                {
+                    return RowKey(candidate, folderPath);
+                }
+
+                if (Find(candidate.Children, candidate.IsDirectory ? candidate.Path : folderPath) is { } key)
+                {
+                    return key;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>A verb of one row, run on the row the keys are on once it is
+    /// seated.</summary>
+    private Action<object?> OnTheKeysRow(Action verb) => _ =>
+    {
+        if (SeatTheKeysRow())
+        {
+            verb();
+        }
+    };
+
     /// <summary>WB-6 (S1): at most one tree node holds the tree's selection.
     /// A tree row taking it — through the setter (which
     /// <c>SelectOnBothHalves</c> goes through) or <c>SelectSilently</c> —
@@ -1055,6 +1924,10 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             // IsSelected, the restore was invisible and the next arrow
             // key jumped to the tree top and opened the first file.
             node.IsSelected = true;
+            // Plan 47 CB-46 (#1955): a seat of a row of the chosen file in
+            // another list takes the choice with it, and ends a close's mark.
+            _ = TheChoiceGoesWithTheSelection();
+            _closing = null;
             // A SAME-PATH re-seat — a publication replaced the node
             // object beneath the selection (every refresh does) — keeps
             // whatever the name field holds: the user may be mid-way
@@ -1064,9 +1937,21 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             // journey flaked on exactly this). Only a DIFFERENT logical
             // node — a mutation's pending selection landing on its new
             // path — carries its name into the field.
-            if (!string.Equals(reseatOf ?? previous?.Path, node.Path, StringComparison.Ordinal))
+            // Plan 47 CB-46 (#1955): while a row is chosen the box names the
+            // chosen row, or the seated row when its seat chooses it
+            // (KeysGoBackToTheSeatedRow). A seat of that row itself, as a
+            // filter clear hands the selection back to the chosen row, names it
+            // as before.
+            // A seat keeps a name the reader typed in the box for its file
+            // before the publication landed, with a keys record or without
+            // one: Slate's rename carried the box to the new path
+            // (KeysRowFollows), so the box names this file already, and the
+            // keys may have left the Files pane since, which ends the record
+            // but keeps the box (Codex rounds 2 and 3 on 46-65).
+            if ((!_keysRowRecorded || ReferenceEquals(node, ChosenRow()))
+                && !string.Equals(reseatOf ?? previous?.Path, node.Path, StringComparison.Ordinal))
             {
-                MutationName = node.Name;
+                NameTheBoxFor(node);
             }
 
             RaiseCommandStates();
@@ -1232,6 +2117,10 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                 // Plan 47 CB-40 (#1669, D7): the dual pane's row no list
                 // shows any more goes back to the tree.
                 HandAnUnshownSelectionToTheTree(pickedRowOnly: false);
+                // Plan 47 CB-46 (#1955; the red team's F2): a dual pane row the
+                // keys came from is in no shown list now, and the File actions go
+                // off under the keys.
+                KeysRowsChanged();
             }
         }
     }
@@ -2694,7 +3583,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         RaiseCommandStates();
     }
 
-    private bool CanOpenSelected() => CanOpen(SelectedNode);
+    private bool CanOpenSelected() => CanOpen(ActionRow);
 
     internal static bool CanOpen([NotNullWhen(true)] FileTreeNodeViewModel? node) => node is
     {
@@ -3033,6 +3922,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         }
     }
 
+    /// <summary>Plan 47 CB-46 (46-65): whether the dual pane lists the files of
+    /// the folder at <paramref name="folderPath"/>, by a row of a file
+    /// there.</summary>
+    private bool DualPaneListsTheFilesOf(string folderPath) =>
+        DualPaneFiles.Any(row =>
+            !row.IsPlaceholder && string.Equals(ParentPath(row.Path), folderPath, StringComparison.Ordinal));
+
     private void LoadDualPane(string parentPath)
     {
         if (!IsDualPaneEnabled)
@@ -3065,6 +3961,10 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                 // Plan 47 CB-16 (#1791, W9): the tree's own line.
                 WriteTreeStatus(DirectoryOverflowStatus(parentPath));
             }
+
+            // Plan 47 CB-46 (#1955): a listing with or without the row the keys
+            // came from asks the File actions' states again.
+            KeysRowsChanged();
         }
         catch (VaultException exception)
         {
@@ -3519,6 +4419,10 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         }
 
         BatchSelectionCount = _batchChecked.Count;
+
+        // Plan 47 CB-46 (#1955; the red team's N3): the row the keys came from
+        // and the file the name box names follow too.
+        KeysRowFollows(Transform);
 
         _historyIndex = Math.Clamp(_historyIndex, -1, _history.Count - 1);
         // Codex round 2: a failed settings write must not vanish under

@@ -963,7 +963,11 @@ public sealed partial class FilesRegionLandingTests
         var opened = new List<string>();
         FileTreeNodeViewModel treeRow = LandOnSelected(host, "b.md", opened);
         TreeViewItem container = ContainerOf(host, treeRow);
-        HoldAListSelection(host, "e.md");
+        // Plan 47 CB-46 (#1955): the File actions take the row the keys are on, so the
+        // reader's pick in the dual pane takes the keys there, as an arrow or a click does.
+        host.Sidebar.IsDualPaneEnabled = true;
+        Settle(host);
+        _ = PickByKeys(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "e.md");
         host.Sidebar.DeleteCommand.Execute(null);
         Assert.True(PumpedDispatcher.PumpUntil(() => host.Sidebar.TrashCompletion.IsCompleted), "the delete never finished");
         Settle(host);

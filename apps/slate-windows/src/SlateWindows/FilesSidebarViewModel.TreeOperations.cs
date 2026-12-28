@@ -762,6 +762,10 @@ internal sealed partial class FilesSidebarViewModel
         // no failure line is said.
         AdvanceWaitingRevealKeepingThePublication();
         ReconcileSelectionAfterPublication(place, treeRow, keysRow, outcome.ListRowFile, moved);
+        // Plan 47 CB-46 (#1955): a publication that took away or brought back
+        // the row the keys came from asks the File actions' states again, at
+        // the hold's end.
+        KeysRowsChanged();
 
         // Project the AUTHORITATIVE checked set onto the published
         // nodes (codex rounds 4-5): a fresh node whose path is
@@ -906,6 +910,10 @@ internal sealed partial class FilesSidebarViewModel
 
     private void CollapseAll()
     {
+        // Plan 47 CB-46 (#1955; the red team's E): each folder closed asks the
+        // File actions' states again; the hold asks each once, at the end, for
+        // the state Collapse All ends in.
+        using IDisposable held = Commands.CommandKeysFirst.Hold();
         CancelBulkExpansion();
         CancelChildExpansions();
         foreach (FileTreeNodeViewModel node in Flatten(RootNodes).Where(node => node.IsDirectory))
@@ -957,7 +965,13 @@ internal sealed partial class FilesSidebarViewModel
                     return;
                 }
 
-                node.MarkExpandedWithoutLoading();
+                if (node.MarkExpandedWithoutLoading())
+                {
+                    // Plan 47 CB-46 (#1955; the red team's N4): a row the keys
+                    // came from inside it is shown again.
+                    KeysRowsChanged();
+                }
+
                 if (node.IsPlaceholder
                     || (node.Children.Count > 0 && !node.Children[0].IsPlaceholder))
                 {
@@ -994,6 +1008,7 @@ internal sealed partial class FilesSidebarViewModel
                 List<FileTreeNodeViewModel> listed = [.. level.Nodes];
                 SortListedRows(listed, ordering);
                 node.ReplaceChildren(listed);
+                KeysRowsChanged();
                 NoteLevelPublished(ordering);
                 reading = null;
                 // Dispatcher publication boundary (codex round 7):

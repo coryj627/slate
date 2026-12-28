@@ -364,10 +364,15 @@ internal sealed partial class FilesSidebarViewModel
     /// the reason in Status and <c>MutationName</c> untouched, so the
     /// caller leaves focus in the rename box.
     /// </summary>
-    internal bool TryRenameSelected()
+    internal bool TryRenameSelected() => TryRenameRow(SelectedNode);
+
+    /// <summary>Plan 47 CB-46 (#1955): the hardened rename above, of
+    /// <paramref name="target"/>: the selection, or the file the name box
+    /// names (<see cref="TryRenameTheNamedFile"/>).</summary>
+    internal bool TryRenameRow(FileTreeNodeViewModel? target)
     {
         if (IsTrashing) { return false; }
-        if (SelectedNode is not FileTreeNodeViewModel node)
+        if (target is not FileTreeNodeViewModel node)
         {
             return false;
         }
@@ -813,6 +818,10 @@ internal sealed partial class FilesSidebarViewModel
                 is { } fresh)
         {
             SelectSilently(fresh);
+            // Plan 47 CB-46 (#1955): the seated
+            // row is the row the keys go back to in the tree, so it is chosen
+            // unless the reader chose a row after the gesture.
+            KeysGoBackToTheSeatedRow(fresh);
             // WB-6 (Codex round 1): the named successor takes the keys too,
             // when they are in the tree. The publication keeps the row they
             // were on now (a duplicate's original), so they no longer fall to
@@ -1292,6 +1301,9 @@ internal sealed partial class FilesSidebarViewModel
         }
 
         SelectOnBothHalves(created);
+        // Plan 47 CB-46 (#1955): as a seat, the
+        // new row is chosen unless the reader chose a row after the create.
+        KeysGoBackToTheSeatedRow(created);
         InlineRenameRequested?.Invoke();
     }
 

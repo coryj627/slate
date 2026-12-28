@@ -169,10 +169,12 @@ public sealed class FileManagementTests
         // Finding 4: the host-side HasFolderNote branch was the raced
         // probe mac's review removed — presence is core's call under
         // the structural lock. Structural pin: the rename names the
-        // compound FFI and no probe survives.
+        // compound FFI and no probe survives. Plan 47 CB-46 (#1955): the
+        // rename's body is TryRenameRow, which renames the row it is
+        // given; TryRenameSelected hands it the selection.
         string rename = CSharpSource.Normalize(
             CSharpSource.Load("FilesSidebarViewModel.FileManagement.cs")
-                .Method("TryRenameSelected"));
+                .Method("TryRenameRow"));
         Assert.Contains(
             "_session.RenameFolderWithNote", rename, StringComparison.Ordinal);
         Assert.DoesNotContain("HasFolderNote", rename, StringComparison.Ordinal);
