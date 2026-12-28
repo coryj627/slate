@@ -5474,7 +5474,7 @@ public sealed partial class ShellAccessibilityTests
                         {
                             return search.Properties.HasKeyboardFocus.ValueOrDefault;
                         }
-                        catch (System.Runtime.InteropServices.COMException)
+                        catch (Exception exception) when (IsTransientUiaFault(exception))
                         {
                             return false;
                         }
@@ -5513,7 +5513,7 @@ public sealed partial class ShellAccessibilityTests
                                     StringComparison.Ordinal));
                             return togglePaneRow is not null;
                         }
-                        catch (System.Runtime.InteropServices.COMException)
+                        catch (Exception exception) when (IsTransientUiaFault(exception))
                         {
                             return false;
                         }
@@ -5521,19 +5521,32 @@ public sealed partial class ShellAccessibilityTests
                     TimeSpan.FromSeconds(10)),
                 "no palette row published the composed name "
                 + "'Toggle Right Pane, Control Alt I'; names seen: "
-                + string.Join(
-                    " | ",
-                    results
-                        .FindAllDescendants(automation.ConditionFactory
-                            .ByControlType(ControlType.ListItem))
-                        .Select(item => item.Name)));
+                + string.Join(" | ", ListItemNames(automation, results)));
 
             // Section headers reach the tree as their own elements — the
             // palette groups by the section core PLACED each row in, and
             // a header swallowed into a bare Panel would publish nothing.
-            Assert.Contains(
-                results.FindAllDescendants(),
-                element => string.Equals(element.Name, "View", StringComparison.Ordinal));
+            // The list may still be republishing its rows, so the read is
+            // retried until one pass over the list completes, and the
+            // header is looked for in that pass.
+            string[] resultNames = [];
+            Assert.True(
+                SpinWait.SpinUntil(
+                    () =>
+                    {
+                        try
+                        {
+                            resultNames = [.. results.FindAllDescendants().Select(element => element.Name)];
+                            return true;
+                        }
+                        catch (Exception exception) when (IsTransientUiaFault(exception))
+                        {
+                            return false;
+                        }
+                    },
+                    TimeSpan.FromSeconds(10)),
+                "every read of the palette's results met an element that left the list, for 10 s");
+            Assert.Contains("View", resultNames);
 
             // A SECOND scan, now that the box has text in it (#1106). The
             // Fluent TextBox template reveals a clear button once the box
@@ -5566,7 +5579,7 @@ public sealed partial class ShellAccessibilityTests
                             return string.IsNullOrEmpty(
                                 search.Patterns.Value.Pattern.Value.ValueOrDefault);
                         }
-                        catch (System.Runtime.InteropServices.COMException)
+                        catch (Exception exception) when (IsTransientUiaFault(exception))
                         {
                             return false;
                         }
@@ -5594,7 +5607,7 @@ public sealed partial class ShellAccessibilityTests
                                     StringComparison.Ordinal));
                             return togglePaneRow is not null;
                         }
-                        catch (System.Runtime.InteropServices.COMException)
+                        catch (Exception exception) when (IsTransientUiaFault(exception))
                         {
                             return false;
                         }
@@ -5675,7 +5688,7 @@ public sealed partial class ShellAccessibilityTests
                                         .ByAutomationId("CommandPaletteSearch"))
                                     ?.Patterns.Value.Pattern.Value.ValueOrDefault);
                         }
-                        catch (System.Runtime.InteropServices.COMException)
+                        catch (Exception exception) when (IsTransientUiaFault(exception))
                         {
                             return false;
                         }
@@ -5754,7 +5767,7 @@ public sealed partial class ShellAccessibilityTests
                                     "Slate.MainWindow",
                                     StringComparison.Ordinal);
                         }
-                        catch (System.Runtime.InteropServices.COMException)
+                        catch (Exception exception) when (IsTransientUiaFault(exception))
                         {
                             return false;
                         }
@@ -7205,6 +7218,9 @@ public sealed partial class ShellAccessibilityTests
     /// FileManagement journey flake on CI (the first being #1136):
     /// <c>SelectTreeItem</c>'s <c>Select()</c> landing on a container
     /// the tree refresh had just replaced.
+    /// A row a list has dropped can also answer no value for a property
+    /// every live element answers, such as its Name; FlaUI reports that
+    /// as <c>PropertyNotSupportedException</c> (#2079).
     /// </remarks>
     private static bool IsTransientUiaFault(Exception exception) =>
         exception is COMException

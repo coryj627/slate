@@ -1494,7 +1494,7 @@ public sealed class ModalPopoverTests
 
         private static async Task RunAfter(Task gate, Action work, CancellationToken token)
         {
-            await gate.WaitAsync(token).ConfigureAwait(false);
+            await gate.WaitAsync(Parks.Bound, token).ConfigureAwait(false);
             await Task.Run(work, token).ConfigureAwait(false);
         }
 
@@ -1537,6 +1537,7 @@ public sealed class ModalPopoverTests
     /// the release must not meet a disposed event.</summary>
     private sealed class ParkedPreview : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly WorkspaceViewModel _workspace;
 
         public ParkedPreview(WorkspaceViewModel workspace)
@@ -1550,7 +1551,7 @@ public sealed class ModalPopoverTests
                 }
 
                 Parked.Set();
-                _ = Release.Wait(Parks.Bound);
+                _ = Parks.Hold(Release, _fact);
                 return null;
             };
         }

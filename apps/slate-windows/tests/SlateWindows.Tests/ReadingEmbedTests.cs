@@ -343,6 +343,7 @@ public sealed class ReadingEmbedTests
     {
         RunSta(() =>
         {
+            CancellationToken fact = StaThread.Current;
             using var fixture = FixtureVault.Create(1, "reading-embed-slow-svg");
             File.WriteAllText(
                 Path.Combine(fixture.Root, "slow.svg"),
@@ -361,7 +362,7 @@ public sealed class ReadingEmbedTests
             EditorInteractionCoordinator.SvgDecodeSlotsForTests = slots;
             EditorInteractionCoordinator.SvgDecodeBodyForTests = (_, _) =>
             {
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
                 return null;
             };
             EditorInteractionCoordinator.SvgDecodeWaitForTests = (_, _) => 0x102;

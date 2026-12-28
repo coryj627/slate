@@ -321,6 +321,7 @@ public sealed class RightPaneHideLandingTests
     [InlineData("a refresh of its rows")]
     public void HidingTheRightPaneOverAGraphInFlightKeepsItsProvisionalSeat(string flight) => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new ShownShell(("a.md", "Links to [[b]].\n"), ("b.md", "Links to [[a]].\n"));
         host.Workspace.OpenGraph();
         GraphDocumentViewModel graph = host.Workspace.GraphDocument!;
@@ -351,14 +352,14 @@ public sealed class RightPaneHideLandingTests
                 graph.FetchGateForTests = () =>
                 {
                     reached.Set();
-                    _ = gate.Wait(Parks.Bound);
+                    _ = Parks.Hold(gate, fact);
                 };
                 Assert.True(graph.Request(new GraphRequest.Sort(new GraphTableSort(GraphTableColumn.Note, true))));
                 Assert.True(reached.Wait(TimeSpan.FromSeconds(30)), "premise: the refresh never started");
             }
             else
             {
-                graph.BeforeComputeForTests = () => gate.Wait(Parks.Bound);
+                graph.BeforeComputeForTests = () => Parks.Hold(gate, fact);
                 Assert.True(graph.Request(new GraphRequest.Needle()));
             }
 

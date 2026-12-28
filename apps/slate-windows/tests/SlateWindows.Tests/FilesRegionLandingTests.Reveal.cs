@@ -1013,6 +1013,7 @@ public sealed partial class FilesRegionLandingTests
     [Fact]
     public void AReplacedExpandLoadedRunsLateFailureSaysNothingAndLeavesTheNewerRunsReveal() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         SeedRevealVault(host);
         host.Initialize();
@@ -1020,7 +1021,7 @@ public sealed partial class FilesRegionLandingTests
         var firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         host.RunNextTreeWorkThrough(async (_, _) =>
         {
-            await firstRead.Task.ConfigureAwait(false);
+            await firstRead.Task.WaitAsync(Parks.Bound, fact).ConfigureAwait(false);
             throw new IOException("L-A: the first run's read of deep failed after its cancel");
         });
 
@@ -1067,6 +1068,7 @@ public sealed partial class FilesRegionLandingTests
     [Fact]
     public void ACancelledExpandLoadedRunsLateFailureLeavesARevealAskedAfterTheCancel() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         SeedRevealVault(host);
         host.Initialize();
@@ -1074,7 +1076,7 @@ public sealed partial class FilesRegionLandingTests
         var runRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         host.RunNextTreeWorkThrough(async (_, _) =>
         {
-            await runRead.Task.ConfigureAwait(false);
+            await runRead.Task.WaitAsync(Parks.Bound, fact).ConfigureAwait(false);
             throw new IOException("Codex round 1: the cancelled run's read of deep failed after its cancel");
         });
 
@@ -1129,6 +1131,7 @@ public sealed partial class FilesRegionLandingTests
     [Fact]
     public void ARefusedCloseWhileACancelledExpandLoadedReadIsOutEndsAWaitingReveal() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         SeedRevealVault(host);
         host.Initialize();
@@ -1143,7 +1146,7 @@ public sealed partial class FilesRegionLandingTests
             Assert.True(PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted > started), "premise: deep's load never reached the tree worker");
             host.RunNextTreeWorkThrough(async (work, token) =>
             {
-                await runRead.Task.ConfigureAwait(false);
+                await runRead.Task.WaitAsync(Parks.Bound, fact).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 await Task.Run(work).ConfigureAwait(false);
             });

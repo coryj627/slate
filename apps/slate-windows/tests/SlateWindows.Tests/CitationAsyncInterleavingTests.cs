@@ -2038,8 +2038,11 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
 
         // The hold spans the rename, the listener and two settles, so it
         // takes a bound wider than the default ten seconds.
+        // Its worker arrives only after the note's first open in a new tab, so it gets 60 s to arrive.
         using var held = new HeldWork(
-            hook => workspace.Citations.InterleaveForTests = hook, TimeSpan.FromSeconds(60));
+            hook => workspace.Citations.InterleaveForTests = hook,
+            TimeSpan.FromSeconds(60),
+            arrival: TimeSpan.FromSeconds(60));
         int renameSaid;
         try
         {
@@ -2134,6 +2137,7 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
         workspace.ActiveGroup.ActiveTab = host.S;
         PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
 
+        // Its worker arrives on a switch back to a tab already open and settled, so the default arrival limit covers it.
         using var held = new HeldWork(
             hook => workspace.Citations.InterleaveForTests = hook, TimeSpan.FromSeconds(60));
         int undoSaid;
@@ -2199,8 +2203,11 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
             PumpedDispatcher.PumpUntil(() => !workspace.Citations.IsLoading),
             "the fixture's own citation loads never landed");
 
+        // Its worker arrives only after the note's first open in a new tab, so it gets 60 s to arrive.
         using var held = new HeldWork(
-            hook => workspace.Citations.InterleaveForTests = hook, TimeSpan.FromSeconds(60));
+            hook => workspace.Citations.InterleaveForTests = hook,
+            TimeSpan.FromSeconds(60),
+            arrival: TimeSpan.FromSeconds(60));
         int refreshSaid;
         try
         {
@@ -2273,8 +2280,11 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
             PumpedDispatcher.PumpUntil(() => !workspace.Citations.IsLoading),
             "the fixture's own citation loads never landed");
 
+        // Its worker arrives only after the note's first open in a new tab, so it gets 60 s to arrive.
         using var held = new HeldWork(
-            hook => workspace.Citations.InterleaveForTests = hook, TimeSpan.FromSeconds(60));
+            hook => workspace.Citations.InterleaveForTests = hook,
+            TimeSpan.FromSeconds(60),
+            arrival: TimeSpan.FromSeconds(60));
         int refreshSaid;
         WorkspaceTabViewModel cited;
         try

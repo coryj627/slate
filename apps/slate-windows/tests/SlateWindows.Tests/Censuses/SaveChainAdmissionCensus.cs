@@ -402,7 +402,7 @@ public sealed class SaveChainAdmissionCensus
             "navigation re-points a tab at another item behind the dirty-tab settle; its one same-item caller, the "
             + "rescan's re-seat, asks KeepsBufferOnReseat first",
             "2026-11-16",
-            "standing"),
+            "standing: accepted by the owner, 2026-12-21 (plan 47 CB-46)"),
     ];
 
     /// <summary>One member rule (A) may admit by its callers: a helper

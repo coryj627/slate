@@ -24,6 +24,7 @@ public sealed partial class GraphDocumentTests
     /// clear the token, while the fact reads it (#1323).</summary>
     private sealed class Park : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly ManualResetEventSlim _release = new(false);
         private readonly ManualResetEventSlim _reached = new(false);
         private readonly HashSet<int> _parked = [];
@@ -46,7 +47,7 @@ public sealed partial class GraphDocumentTests
                     _ = _parked.Add(fetch);
                 }
                 _reached.Set();
-                if (!_release.Wait(TimeSpan.FromSeconds(30)))
+                if (!Parks.Hold(_release, _fact))
                 {
                     Volatile.Write(ref _ranOut, true);
                 }
@@ -88,7 +89,7 @@ public sealed partial class GraphDocumentTests
             Assert.True(
                 SpinWait.SpinUntil(() => Volatile.Read(ref _resumed) >= entered, TimeSpan.FromSeconds(30)),
                 "a parked fetch never resumed after its release");
-            Assert.False(Volatile.Read(ref _ranOut), "a parked fetch ran out its 30 s park before the fact released it");
+            Assert.False(Volatile.Read(ref _ranOut), "a parked fetch ran out its park before the fact released it");
         }
 
         /// <summary>Releases; the events are left to the collector — a parked

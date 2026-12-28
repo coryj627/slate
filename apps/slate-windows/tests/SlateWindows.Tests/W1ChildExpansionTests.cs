@@ -14,6 +14,7 @@ public sealed class W1ChildExpansionTests
     [Trait("census", "moderate")]
     public async Task OrdinaryExpansionReturnsBeforeBlockedProviderAndPublishesOneBoundedCollection()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "child-expansion-budget");
         string folderPath = Path.Combine(fixture.Root, "folder");
         Directory.CreateDirectory(folderPath);
@@ -41,7 +42,7 @@ public sealed class W1ChildExpansionTests
                 {
                     providerThread = Environment.CurrentManagedThreadId;
                     childStarted.Set();
-                    if (!releaseChild.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseChild, fact))
                     {
                         Volatile.Write(ref childRanOut, true);
                     }
@@ -138,6 +139,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task CollapseAndReExpandAllowOnlyTheNewestRequestToPublish()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "child-expansion-supersession");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "folder"));
         File.WriteAllText(Path.Combine(fixture.Root, "folder", "child.md"), string.Empty);
@@ -158,7 +160,7 @@ public sealed class W1ChildExpansionTests
                 if (invocation == 2)
                 {
                     firstStarted.Set();
-                    if (!releaseFirst.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseFirst, fact))
                     {
                         Volatile.Write(ref firstRanOut, true);
                     }
@@ -211,6 +213,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task SharedProviderLaneSerializesSiblingExpansionAndSkipsCanceledQueuedWork()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "child-expansion-lane");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "first"));
         Directory.CreateDirectory(Path.Combine(fixture.Root, "second"));
@@ -239,7 +242,7 @@ public sealed class W1ChildExpansionTests
                     if (invocation == 2)
                     {
                         firstStarted.Set();
-                        if (!releaseFirst.Wait(Parks.Bound))
+                        if (!Parks.Hold(releaseFirst, fact))
                         {
                             Volatile.Write(ref firstRanOut, true);
                         }
@@ -301,6 +304,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task RefreshRejectsPublicationIntoTheDetachedExpandedNode()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "child-expansion-refresh");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "folder"));
         File.WriteAllText(Path.Combine(fixture.Root, "folder", "child.md"), string.Empty);
@@ -322,7 +326,7 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocation) == 2)
                 {
                     childStarted.Set();
-                    if (!releaseChild.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseChild, fact))
                     {
                         Volatile.Write(ref childRanOut, true);
                     }
@@ -371,6 +375,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task ARefreshListsAKeptOpenFolderWhoseExpansionItCanceled()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "child-expansion-refresh-kept");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "folder"));
         File.WriteAllText(Path.Combine(fixture.Root, "folder", "child.md"), string.Empty);
@@ -389,7 +394,7 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocation) == 2)
                 {
                     childStarted.Set();
-                    if (!releaseChild.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseChild, fact))
                     {
                         Volatile.Write(ref childRanOut, true);
                     }
@@ -479,6 +484,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task ExpansionStartedDuringRefreshWaitsAndRejectsTheReplacedNodeBeforeProviderWork()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "child-expansion-refresh-precedence");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "folder"));
         File.WriteAllText(Path.Combine(fixture.Root, "folder", "child.md"), string.Empty);
@@ -497,7 +503,7 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocations) == 2)
                 {
                     refreshStarted.Set();
-                    if (!releaseRefresh.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseRefresh, fact))
                     {
                         Volatile.Write(ref refreshRanOut, true);
                     }
@@ -542,6 +548,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task BulkExpansionStartedDuringRefreshUsesOnlyThePublishedReplacementTree()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "bulk-expansion-refresh-precedence");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "folder"));
         File.WriteAllText(Path.Combine(fixture.Root, "folder", "child.md"), string.Empty);
@@ -561,7 +568,7 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocations) == 2)
                 {
                     refreshStarted.Set();
-                    if (!releaseRefresh.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseRefresh, fact))
                     {
                         Volatile.Write(ref refreshRanOut, true);
                     }
@@ -609,6 +616,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task CloseDuringRefreshCancelsDeferredOrdinaryExpansion()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "close-refresh-child-cascade");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "folder"));
         File.WriteAllText(Path.Combine(fixture.Root, "folder", "child.md"), string.Empty);
@@ -625,7 +633,7 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocations) == 2)
                 {
                     refreshStarted.Set();
-                    if (!releaseRefresh.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseRefresh, fact))
                     {
                         Volatile.Write(ref refreshRanOut, true);
                     }
@@ -672,6 +680,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task CloseDuringRefreshCancelsDeferredBulkExpansion()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "close-refresh-bulk-cascade");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "folder"));
         File.WriteAllText(Path.Combine(fixture.Root, "folder", "child.md"), string.Empty);
@@ -688,7 +697,7 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocations) == 2)
                 {
                     refreshStarted.Set();
-                    if (!releaseRefresh.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseRefresh, fact))
                     {
                         Volatile.Write(ref refreshRanOut, true);
                     }
@@ -819,6 +828,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task InteractiveCloseCancelsOrdinaryExpansionAndDefersUntilItDrains()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "child-expansion-close");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "folder"));
         File.WriteAllText(Path.Combine(fixture.Root, "folder", "child.md"), string.Empty);
@@ -835,7 +845,7 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocation) == 2)
                 {
                     childStarted.Set();
-                    if (!releaseChild.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseChild, fact))
                     {
                         Volatile.Write(ref childRanOut, true);
                     }
@@ -883,6 +893,7 @@ public sealed class W1ChildExpansionTests
     [Fact]
     public async Task DirectDisposalWaitsForAdmittedChildProviderWithoutUiPumping()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "child-expansion-dispose");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "folder"));
         File.WriteAllText(Path.Combine(fixture.Root, "folder", "child.md"), string.Empty);
@@ -899,7 +910,7 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocation) == 2)
                 {
                     childStarted.Set();
-                    if (!releaseChild.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseChild, fact))
                     {
                         Volatile.Write(ref childRanOut, true);
                     }

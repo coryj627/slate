@@ -101,19 +101,20 @@ public sealed class TestWaitCensus
         Assert.Equal(FilesAtLeast.Length, projects.Count);
     }
 
-    /// <summary>Fails on a hit no entry explains, on an entry with no reason
-    /// or date, and on an entry that matches no hit.</summary>
+    /// <summary>Fails on a hit no entry explains, on an entry with no reason,
+    /// date or end, and on an entry that matches no hit.</summary>
     private static void AssertOnlyTheListed(
         IReadOnlyList<Violation> found,
-        (string File, string Type, string Reason, string Dated)[] allowed,
+        (string File, string Type, string Reason, string Dated, string Ends)[] allowed,
         string remedy)
     {
         string[] unexplained = [.. allowed
-            .Where(entry => string.IsNullOrWhiteSpace(entry.Reason) || string.IsNullOrWhiteSpace(entry.Dated))
+            .Where(entry => string.IsNullOrWhiteSpace(entry.Reason) || string.IsNullOrWhiteSpace(entry.Dated)
+                || string.IsNullOrWhiteSpace(entry.Ends))
             .Select(entry => $"{entry.File} ({entry.Type})")];
         Assert.True(
             unexplained.Length == 0,
-            "Allow-list entries with no reason or no date: " + string.Join(", ", unexplained));
+            "Allow-list entries with no reason, no date or no end: " + string.Join(", ", unexplained));
 
         string[] offenders = [.. found
             .Where(violation => !allowed.Any(entry => entry.File == violation.File && entry.Type == violation.Type))
@@ -152,28 +153,34 @@ public sealed class TestWaitCensus
     /// it lets the session go, so the fixture names no drain of its own; in
     /// one the release the rule sees after the drain lets nothing go. Rule
     /// 3a has no such list: there is no right way to dispose a gate a worker
-    /// may still reach.</summary>
-    private static readonly (string File, string Type, string Reason, string Dated)[] RightAsTheyStand =
+    /// may still reach. Each row stands: the owner accepted all three on
+    /// 2026-12-21 (plan 47 CB-46).</summary>
+    private static readonly (string File, string Type, string Reason, string Dated, string Ends)[] RightAsTheyStand =
     [
         (
             "SlateWindows.Tests/ConnectionsLeafTests.Model.cs",
             "ModelCaseResources",
             "its park's Dispose stands after Host.Settle's drain and only sets a gate every path has set already: "
             + "DisposeModelWorkspace, or the line that sets the gate, releases the fetch before the drain",
-            "2026-11-16"),
+            "2026-11-16",
+            StandingByTheOwner),
         (
             "SlateWindows.Tests/RescanTests.cs",
             "Harness",
             "its gates park the open's session load and a rescan's core call; Lifecycle.Dispose drains every admitted "
             + "rescan core call and waits for the session load before it disposes the session",
-            "2026-11-16"),
+            "2026-11-16",
+            StandingByTheOwner),
         (
             "SlateWindows.Tests/PumpedSaveReentrancyTests.cs",
             "Host",
             "its gates park a save's write and the sidebar's tree reads; Lifecycle.Dispose joins the sidebar's work and "
             + "the workspace's save workers before it disposes the session",
-            "2026-11-16"),
+            "2026-11-16",
+            StandingByTheOwner),
     ];
+
+    private const string StandingByTheOwner = "standing: accepted by the owner, 2026-12-21 (plan 47 CB-46)";
 
     private static readonly HashSet<string> GateTypes = new(StringComparer.Ordinal)
     {
@@ -266,6 +273,19 @@ public sealed class TestWaitCensus
             + "released work can run after the session is gone. Wait for it first: "
             + "TeardownWitness.DrainBeforeTheSessionGoes over the product's own drain (WhenRefreshWorkDrained, "
             + "WhenAllWorkDrained, WhenIdle), then the session:");
+    }
+
+    /// <summary>An allow-list entry with no end fails, as one with no reason or no
+    /// date does.</summary>
+    [Fact]
+    public void AnAllowListEntryWithNoEndFails()
+    {
+        Xunit.Sdk.XunitException failure = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertOnlyTheListed(
+            [],
+            [("SlateWindows.Tests/Planted.cs", "Planted", "a reason", "2026-12-21", " ")],
+            "remedy"));
+        Assert.Contains("no end", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("SlateWindows.Tests/Planted.cs (Planted)", failure.Message, StringComparison.Ordinal);
     }
 
     /// <summary>Rule 3a on planted sources and rule 3b on planted sources:
@@ -5145,7 +5165,9 @@ public sealed class TestWaitCensus
     // one as a wait (by the method's symbol: ManualResetEventSlim,
     // SemaphoreSlim and CountdownEvent's Wait, Task.Wait and Task.WaitAll,
     // WaitHandle.WaitOne and WaitAll, Barrier.SignalAndWait, Thread.Join,
-    // SpinWait.SpinUntil) with a bound argument whose answer is not used, or
+    // SpinWait.SpinUntil, and Parks.Hold as a wait on its first argument)
+    // with a bound argument whose answer is not used (a hold that names
+    // none waits Parks.Bound), or
     // with no time limit (below), and whose innermost function is
     // none of: a fact's own body (an attribute deriving from xUnit's
     // FactAttribute); a lambda handed as the body to StaThread.Run or
@@ -5188,15 +5210,40 @@ public sealed class TestWaitCensus
     // has no expiry for 5d to hold, and 5e leaves it to 5a. A bound that
     // folds to zero is a poll, which never parks.
     //
+    // An await (#2168): rule 5 reads each arm of its operand, under
+    // parentheses, casts and ConfigureAwait and on either side of a ?:. An
+    // arm never runs out when it is a TaskCompletionSource's Task,
+    // Task.WaitAsync with a token only, SemaphoreSlim.WaitAsync with no
+    // timeout, a WaitAsync or Task.Delay whose bound folds to no limit,
+    // Task.WhenAll with such a task among its tasks (it ends only once all
+    // have), or Task.WhenAny of such tasks only, handed one by one or as
+    // the elements of an array or a collection expression written in the
+    // call. A spread and a list built with new are other work. An await
+    // with such an arm is an untimed park, as such a wait is: 5a names it
+    // by its member and its operand's tokens (AwaitKeyOf) until it waits
+    // with the park bound, and 5c reads the Task or the semaphore an arm waits on. Only
+    // UntimedAwaitPins holds one, at most UntimedAwaitsOnMain, each until
+    // 46-29c part 2 fixes it. A timed Task.WaitAsync throws when it runs
+    // out, so its answer is used; it parks only where a catch in its own
+    // function swallows the expiry (no filter; every exception, Exception
+    // or TimeoutException; no throw in its block), and then 5a holds its
+    // bound to the park bound. Three other shapes that swallow the expiry
+    // are not read: ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing),
+    // a catch with a filter, and a catch of another base type of
+    // TimeoutException, such as SystemException. A timed
+    // SemaphoreSlim.WaitAsync is not read, and 5d and 5e read no await.
+    //
     // What rule 5 does not prove. It reads shapes, not runs: a bound past
     // every budget is a margin for a plain fact, not a proof. Its scope is by
     // symbol, so a new helper that runs a lambda on the fact's thread makes
-    // that lambda's waits parks until it is named here, and an untimed wait
-    // on the fact's own thread is outside it. So is an await (#2168's other
-    // half), and a wait reached through a method group, a delegate,
-    // Task.Result or GetAwaiter().GetResult(). Whether a park's expiry is
-    // its fact's design is a reading; the rule sees only whether its answer
-    // is used.
+    // that lambda's waits and awaits parks until it is named here, and an
+    // untimed wait or await on the fact's own thread is outside it. So is a
+    // task a seam returns for the product to await, an await of product work
+    // or of a helper's task, an await of a local (only a form written in the
+    // await itself is read), and a wait reached through a method group, a
+    // delegate, Task.Result or GetAwaiter().GetResult(). Whether a park's
+    // expiry is its fact's design is a reading; the rule sees only whether
+    // its answer is used.
 
     /// <summary>The gate project's park bound: its job's hang dump is 5 min
     /// (windows.yml, the flaui job), so <see cref="Parks.Bound"/> would
@@ -5302,6 +5349,41 @@ public sealed class TestWaitCensus
     /// none, as main has none.</summary>
     private const int UntimedParksOnMain = 0;
 
+    /// <summary>#2168: the unit project's untimed awaits, each named until
+    /// 46-29c part 2 fixes it, with the reason it waits (its Ends). An entry
+    /// names a member, an await in it (its operand, as
+    /// <see cref="AwaitKeyOf"/> reads it) and the gate 5c follows (empty
+    /// where 5c reads none); its count is that await's parks in the member.
+    /// An entry holds untimed awaits only, under 5a (counted by member and
+    /// await) and 5c (a filter by member, await and gate). Other open work
+    /// holds their files. Its ceiling is <see cref="UntimedAwaitsOnMain"/>,
+    /// so a new untimed await fails 5a by name.</summary>
+    private static readonly (string File, string Member, string Wait, string Gate, int Count, string Ends)[] UntimedAwaitPins =
+    [
+        ("FilesStatusLineTests.cs", "AHeldReadFailureStaysTheTreesOwn", "release.Task.WaitAsync(token).ConfigureAwait(false)", "release.Task", 1,
+            UntimedAwaitFix + "a token only, and the release stands inline after an assert"),
+        ("FilesStatusLineTests.cs", "ACancelledRefreshPutsBackTheLine", "Task.Delay(Timeout.InfiniteTimeSpan,token).ConfigureAwait(false)", "", 1,
+            UntimedAwaitFix + "an endless delay that only the refresh's cancel ends"),
+        ("FilesStatusLineTests.cs", "ALineWrittenWhileTheRefreshRanWins", "release.Task.WaitAsync(token).ConfigureAwait(false)", "release.Task", 1,
+            UntimedAwaitFix + "a token only, and the release stands inline after an assert"),
+        ("FilesStatusLineTests.cs", "AFieldOfSpacesUnderARefreshLeavesTheLineEmptySilently", "release.Task.WaitAsync(token).ConfigureAwait(false)", "release.Task", 1,
+            UntimedAwaitFix + "a token only, and the cancelled arm never sets the release"),
+        ("RescanTests.cs", "AParkedCanvasReloadHoldsTheSentence", "parked.Task", "parked.Task", 1,
+            UntimedAwaitFix + "no limit, and the release stands inline after two asserts"),
+        ("RescanTests.cs", "AParkedDependentPublicationHoldsTheSentence", "parked.Task", "parked.Task", 1,
+            UntimedAwaitFix + "no limit, and the release stands inline after two asserts"),
+        ("RevealInFilesTests.cs", "RunAfter", "gate.WaitAsync(token).ConfigureAwait(false)", "", 1,
+            UntimedAwaitFix + "a token only; the host's Dispose releases the gate"),
+    ];
+
+    /// <summary>What an untimed await's Ends starts with: the part that
+    /// fixes it, before the reason it waits.</summary>
+    private const string UntimedAwaitFix = "fixed in 46-29c part 2: ";
+
+    /// <summary>The untimed awaits <see cref="UntimedAwaitPins"/> may hold:
+    /// the seven in files other open work holds.</summary>
+    private const int UntimedAwaitsOnMain = 7;
+
     /// <summary>The gate's bounded <c>Thread.Join</c> calls on main, read by
     /// name: a new one is read and added here.</summary>
     private static readonly (string File, string Member)[] GateJoins =
@@ -5338,6 +5420,11 @@ public sealed class TestWaitCensus
     private static (string File, string Member, string Wait, string Gate, int Count, string Ends)[] UntimedPinsOf(string project) =>
         project == UnitProject ? UntimedParkPins : [];
 
+    /// <summary>Every untimed park and await a project's lists name: what
+    /// 5a's check and 5c's filter hold (#2168).</summary>
+    private static (string File, string Member, string Wait, string Gate, int Count, string Ends)[] UntimedNamedOf(string project) =>
+        project == UnitProject ? [.. UntimedParkPins, .. UntimedAwaitPins] : [];
+
     private static readonly HashSet<string> UntimedWords = new(["untimed"], StringComparer.Ordinal);
 
     /// <summary>The named list's check under 5a (#2168):
@@ -5368,6 +5455,11 @@ public sealed class TestWaitCensus
         call.Expression is MemberBindingExpressionSyntax && ParkReading.ReceiverOf(call.Expression) is { } receiver
             ? TokensOf(receiver) + "?" + TokensOf(call)
             : TokensOf(call);
+
+    /// <summary>An await as rule 5 names an untimed one (#2168): its
+    /// operand's tokens (<see cref="TokensOf"/>), without the
+    /// <c>await</c>.</summary>
+    internal static string AwaitKeyOf(AwaitExpressionSyntax awaited) => TokensOf(awaited.Expression);
 
     /// <summary>A node's tokens with none of their trivia: whitespace, line
     /// breaks, comments and directives drop out; every identifier, keyword,
@@ -5544,6 +5636,90 @@ public sealed class TestWaitCensus
         Assert.Equal("Added: held.Wait() on held", stillShut.Member);
     }
 
+    /// <summary>#2168: an untimed await's entry names its await as the
+    /// census reads it, a gate that is empty, the await itself or its
+    /// receiver, and why it waits for 46-29c part 2, once per member, await
+    /// and gate, and the list holds no more than the seven awaits main
+    /// has.</summary>
+    [Fact]
+    public void TheUntimedAwaitsAreNamedUntilTheirFix()
+    {
+        List<string> faults = [];
+        foreach ((string file, string member, string wait, string gate, int count, string ends) in UntimedAwaitPins)
+        {
+            string read = TokensOf(SyntaxFactory.ParseExpression(wait));
+            if (wait.Length == 0 || read != wait)
+            {
+                faults.Add($"{file} ({member}) names the await \"{wait}\", which the census reads as \"{read}\"");
+            }
+            if (gate.Length > 0 && (TokensOf(SyntaxFactory.ParseExpression(gate)) != gate
+                || !(gate == wait || wait.StartsWith(gate + ".", StringComparison.Ordinal) || wait.StartsWith(gate + "?.", StringComparison.Ordinal))))
+            {
+                faults.Add($"{file} ({member}) names the gate \"{gate}\", which is neither the await nor its receiver as the census reads it");
+            }
+            if (!ends.StartsWith(UntimedAwaitFix, StringComparison.Ordinal) || ends.Length == UntimedAwaitFix.Length)
+            {
+                faults.Add($"{file} ({member}) ends \"{ends}\", not \"{UntimedAwaitFix}\" and why it waits");
+            }
+            if (count < 1)
+            {
+                faults.Add($"{file} ({member}) holds {count}; an entry holds at least one");
+            }
+        }
+        foreach (var twice in UntimedAwaitPins.GroupBy(entry => (entry.File, entry.Member, entry.Wait, entry.Gate)).Where(group => group.Count() > 1))
+        {
+            faults.Add($"{twice.Key.File} ({twice.Key.Member}: {twice.Key.Wait} on {twice.Key.Gate}) is named {twice.Count()} times; "
+                + "one entry holds that await's count");
+        }
+        int held = UntimedAwaitPins.Sum(entry => entry.Count);
+        if (held > UntimedAwaitsOnMain)
+        {
+            faults.Add($"the list holds {held} untimed awaits, past the {UntimedAwaitsOnMain} on main: "
+                + "a new untimed await waits with the park bound and takes no entry");
+        }
+        Assert.True(faults.Count == 0, "The untimed awaits' named list:\n" + string.Join("\n", faults));
+    }
+
+    /// <summary>#2168: an untimed await is named by its member and its
+    /// operand. Named, it holds under 5a, and 5c's filter lets its shut gate
+    /// go; unnamed, it is new; held past its count, stale.</summary>
+    [Fact]
+    public void AnUntimedAwaitTheListDoesNotNameFails()
+    {
+        (IReadOnlyList<ClockSite> untimed, IReadOnlyList<ClockSite> shut) = PlantUntimed(
+            "void Named() { var held = new TaskCompletionSource(); seam.HookForTests = async () => { await held.Task.ConfigureAwait(false); }; } "
+            + "void Unnamed(CancellationToken token) { seam.HookForTests = async () => { await Task.Delay(Timeout.InfiniteTimeSpan, token); }; }");
+        (string File, string Member, string Wait, string Gate, int Count, string Ends) named =
+            ("Planted.cs", "Named", "held.Task.ConfigureAwait(false)", "held.Task", 1, UntimedAwaitFix + "planted");
+        string unnamed = Assert.Single(UntimedListFaults(untimed, [named]));
+        Assert.StartsWith("new: Planted.cs (Unnamed: Task.Delay(Timeout.InfiniteTimeSpan,token)) has 1 and the list holds 0", unnamed, StringComparison.Ordinal);
+        ClockSite heldShut = Assert.Single(UntimedShutUnnamed(shut, []));
+        Assert.Equal("Named: held.Task.ConfigureAwait(false) on held.Task", heldShut.Member);
+        Assert.Empty(UntimedShutUnnamed(shut, [named]));
+        Assert.Empty(UntimedListFaults(
+            untimed, [named, ("Planted.cs", "Unnamed", "Task.Delay(Timeout.InfiniteTimeSpan,token)", "", 1, UntimedAwaitFix + "planted")]));
+        string stale = Assert.Single(UntimedListFaults(
+            untimed, [named, ("Planted.cs", "Unnamed", "Task.Delay(Timeout.InfiniteTimeSpan,token)", "", 2, UntimedAwaitFix + "planted")]));
+        Assert.StartsWith("stale: Planted.cs (Unnamed: Task.Delay(Timeout.InfiniteTimeSpan,token)) has 1 and the list holds 2", stale, StringComparison.Ordinal);
+    }
+
+    /// <summary>#2168: an untimed await added back outside the named list is
+    /// new under 5a against the unit project's lists, and keeps its shut
+    /// gate under 5c. On a planted source every real entry is stale, as the
+    /// awaits they name stand in other files.</summary>
+    [Fact]
+    public void AnUntimedAwaitAddedBackFailsTheList()
+    {
+        (IReadOnlyList<ClockSite> untimed, IReadOnlyList<ClockSite> shut) =
+            PlantUntimed("void Added() { var held = new TaskCompletionSource(); seam.HookForTests = async () => { await held.Task; }; }");
+        IReadOnlyList<string> faults = UntimedListFaults(untimed, UntimedNamedOf(UnitProject));
+        string added = Assert.Single(faults, fault => fault.StartsWith("new: ", StringComparison.Ordinal));
+        Assert.StartsWith("new: Planted.cs (Added: held.Task) has 1 and the list holds 0", added, StringComparison.Ordinal);
+        Assert.Equal(UntimedNamedOf(UnitProject).Length, faults.Count(fault => fault.StartsWith("stale: ", StringComparison.Ordinal)));
+        ClockSite stillShut = Assert.Single(UntimedShutUnnamed(shut, UntimedNamedOf(UnitProject)));
+        Assert.Equal("Added: held.Task on held.Task", stillShut.Member);
+    }
+
     /// <summary>Rule 5's untimed lists on a source planted in the unit
     /// project: 5a's, and 5c's before any filter.</summary>
     private static (IReadOnlyList<ClockSite> OffTheBound, IReadOnlyList<ClockSite> Shut) PlantUntimed(string planted)
@@ -5584,15 +5760,16 @@ public sealed class TestWaitCensus
                 + "assert the answer; or wait with the park bound; or, where the expiry is the fact's design, record "
                 + "the expiry and assert the record (the recorded form). stale: lower or remove the entry.\n"
                 + string.Join("\n", faults));
-            IReadOnlyList<string> unnamed = UntimedListFaults(untimed, UntimedPinsOf(read.Name));
+            IReadOnlyList<string> unnamed = UntimedListFaults(untimed, UntimedNamedOf(read.Name));
             AddUnless(
                 failures,
                 unnamed.Count == 0,
-                $"{read.Name}: a park waits with no time limit (#2168). Only its release ends it: when the release "
+                $"{read.Name}: a park or an await waits with no time limit (#2168). Only its release ends it: when the release "
                 + "never comes, its thread waits for the rest of the run, a join on that thread hangs until the job's "
                 + "hang dump, and no fact names the wait. new: wait with "
                 + $"{boundName} ({bound}), and assert the answer or record the expiry and assert the record (the "
-                + "recorded form); UntimedParkPins takes no new entry. stale: lower or remove the entry.\n"
+                + "recorded form); an await: WaitAsync with it, which throws when it runs out. Neither UntimedParkPins "
+                + "nor UntimedAwaitPins takes a new entry. stale: lower or remove the entry.\n"
                 + string.Join("\n", unnamed));
         }
         AssertNoneFailed(failures);
@@ -5646,13 +5823,13 @@ public sealed class TestWaitCensus
             // under 5a, which flags every site 5c can (lead ruling,
             // 2026-12-14).
             HashSet<(string File, string Member)> pinned = [.. PinsExempting(read.Name, "5c").Select(pin => (pin.File, pin.Member))];
-            // An untimed park's entry acts on 5c as a filter too, by its
-            // member, its wait and its gate, and holds only untimed parks
-            // (#2168).
+            // An untimed park's or await's entry acts on 5c as a filter too,
+            // by its member, its wait and its gate, and holds only untimed
+            // parks and awaits (#2168).
             (IReadOnlyList<ClockSite> timed, IReadOnlyList<ClockSite> untimed) =
                 ParksNotReleasedByKind(read.Compilation, read.Sources, FileIn(read.Name));
             List<ClockSite> found = [.. timed.Where(site => !pinned.Contains((site.File, site.Member))),
-                .. UntimedShutUnnamed(untimed, UntimedPinsOf(read.Name))];
+                .. UntimedShutUnnamed(untimed, UntimedNamedOf(read.Name))];
             AddUnless(
                 failures,
                 found.Count == 0,
@@ -5784,9 +5961,10 @@ public sealed class TestWaitCensus
         return [.. timed, .. untimed];
     }
 
-    /// <summary>5a's two lists: the timed parks off the bound, which the
-    /// rule's pins hold, and the untimed parks, which only
-    /// <see cref="UntimedParkPins"/> holds.</summary>
+    /// <summary>5a's two lists: the timed parks and awaits off the bound,
+    /// which the rule's pins hold, and the untimed parks and awaits, which
+    /// only <see cref="UntimedParkPins"/> and <see cref="UntimedAwaitPins"/>
+    /// hold (#2168).</summary>
     internal static (IReadOnlyList<ClockSite> Timed, IReadOnlyList<ClockSite> Untimed) ParksOffTheBoundByKind(
         CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf, TimeSpan bound, string boundName)
     {
@@ -5828,6 +6006,27 @@ public sealed class TestWaitCensus
                 ? $"its bound is {folded}, not the park bound {boundName} {bound}"
                 : $"the bound does not fold: use {boundName}";
             found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call), $"{TextOf(park.Call)} ({said})"));
+        }
+        // An await (#2168): an untimed one is named by its member and its
+        // operand; a timed one parks only where a catch swallows its expiry,
+        // and each of its bounds must be the park bound.
+        foreach (ParkReading.AwaitPark park in reading.AwaitParks())
+        {
+            string file = fileOf(park.Await.SyntaxTree);
+            if (park.Untimed)
+            {
+                untimed.Add(new ClockSite(file, $"{ClockSyntax.MemberOf(park.Await)}: {AwaitKeyOf(park.Await)}", LineOf(park.Await),
+                    $"{TextOf(park.Await)} (it has no time limit: WaitAsync with {boundName} {bound}, which throws when it runs out)"));
+                continue;
+            }
+            TimeSpan?[] offBound = [.. park.Bounds.Where(each => each != bound)];
+            if (offBound.Length > 0)
+            {
+                string reason = offBound[0] is { } span
+                    ? $"its bound is {span}, not the park bound {boundName} {bound}, and a catch swallows its expiry"
+                    : $"the bound does not fold, and a catch swallows its expiry: use {boundName}";
+                found.Add(new ClockSite(file, ClockSyntax.MemberOf(park.Await), LineOf(park.Await), $"{TextOf(park.Await)} ({reason})"));
+            }
         }
         return (found, untimed);
     }
@@ -5934,6 +6133,26 @@ public sealed class TestWaitCensus
             (park.Untimed ? untimed : found).Add(new ClockSite(fileOf(park.Call.SyntaxTree), member, LineOf(park.Call),
                 $"{TextOf(park.Call)} (nothing in a finally or the owner's Dispose releases {names})"));
         }
+        // An await's gates (#2168): any one a path leaves shut keeps it.
+        foreach (ParkReading.AwaitPark park in reading.AwaitParks().ToList())
+        {
+            foreach (ExpressionSyntax awaitedGate in park.Gates)
+            {
+                if (reading.Unreleased(awaitedGate) is not { } open)
+                {
+                    continue;
+                }
+                string keys = string.Join(" or ", open
+                    .Select(key => key.Elements ? $"every element of {key.Symbol.Name}" : key.Symbol.Name)
+                    .Order(StringComparer.Ordinal));
+                string named = park.Untimed
+                    ? $"{ClockSyntax.MemberOf(park.Await)}: {AwaitKeyOf(park.Await)} on {TokensOf(awaitedGate)}"
+                    : ClockSyntax.MemberOf(park.Await);
+                (park.Untimed ? untimed : found).Add(new ClockSite(fileOf(park.Await.SyntaxTree), named, LineOf(park.Await),
+                    $"{TextOf(park.Await)} (nothing in a finally or the owner's Dispose releases {keys})"));
+                break;
+            }
+        }
         return (found, untimed);
     }
 
@@ -6001,6 +6220,10 @@ public sealed class TestWaitCensus
         private Dictionary<string, List<InvocationExpressionSyntax>>? _callsByName;
         private HashSet<(ISymbol Method, int Parameter)>? _staWrappers;
 
+        /// <summary>Parks.Bound, folded once for the holds that name no
+        /// bound.</summary>
+        private TimeSpan? _holdBound;
+
         /// <summary>One park: the wait, its method, its bound argument (none
         /// for an overload with no timeout), its bound folded (null where it
         /// does not fold), and whether it has no time limit (#2168).</summary>
@@ -6044,11 +6267,17 @@ public sealed class TestWaitCensus
             "SignalAndWait" => IsMemberOf(method, "Barrier", "System.Threading"),
             "Join" => IsMemberOf(method, "Thread", "System.Threading"),
             "SpinUntil" => IsMemberOf(method, "SpinWait", "System.Threading"),
+            "Hold" => IsAHold(method),
             _ => false,
         };
 
+        /// <summary>A hold (<c>Parks.Hold</c>): a wait on its first
+        /// argument, which its fact's timeout token also ends.</summary>
+        public static bool IsAHold(IMethodSymbol method) =>
+            method.Name == "Hold" && IsMemberOf(method, "Parks", "SlateWindows.Tests");
+
         public bool IsAWaitCall(InvocationExpressionSyntax call) =>
-            ClockSyntax.NameCalled(call.Expression) is "Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil"
+            ClockSyntax.NameCalled(call.Expression) is "Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil" or "Hold"
             && ModelOf(call).GetSymbolInfo(call).Symbol is IMethodSymbol method
             && IsAWait(method);
 
@@ -6150,7 +6379,7 @@ public sealed class TestWaitCensus
                 SemanticModel model = ModelOf(tree.GetRoot());
                 foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
                 {
-                    if (ClockSyntax.NameCalled(call.Expression) is not ("Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil")
+                    if (ClockSyntax.NameCalled(call.Expression) is not ("Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil" or "Hold")
                         || model.GetSymbolInfo(call).Symbol is not IMethodSymbol method
                         || !IsAWait(method))
                     {
@@ -6165,12 +6394,17 @@ public sealed class TestWaitCensus
                         }
                         continue;
                     }
-                    if (method.ReturnType.SpecialType != SpecialType.System_Boolean
-                        || BoundOf(call, method, model) is not { } bound)
+                    if (method.ReturnType.SpecialType != SpecialType.System_Boolean)
                     {
                         continue;
                     }
-                    TimeSpan? folded = FoldBound(bound, method, model);
+                    // A hold that names no bound waits Parks.Bound.
+                    ExpressionSyntax? bound = BoundOf(call, method, model);
+                    if (bound is null && !IsAHold(method))
+                    {
+                        continue;
+                    }
+                    TimeSpan? folded = bound is null ? (_holdBound ??= ParkBoundIn(compilation)) : FoldBound(bound, method, model);
                     if (folded == TimeSpan.Zero)
                     {
                         // A poll, which answers at once and never parks.
@@ -6201,6 +6435,183 @@ public sealed class TestWaitCensus
                 }
             }
         }
+
+        // ---- Awaits (#2168) ----
+
+        /// <summary>One await rule 5 reads as a park (#2168): the await,
+        /// whether an arm of it never runs out, the bound of each arm that
+        /// throws when it runs out (null where it does not fold), and the
+        /// gates 5c follows: a <c>TaskCompletionSource</c>'s Task or a
+        /// semaphore an arm waits on itself.</summary>
+        public sealed record AwaitPark(AwaitExpressionSyntax Await, bool Untimed, IReadOnlyList<TimeSpan?> Bounds, IReadOnlyList<ExpressionSyntax> Gates);
+
+        /// <summary>How an awaited task ends, as rule 5 reads it.</summary>
+        private enum Ending
+        {
+            /// <summary>Not a form rule 5 reads: product work, a helper's
+            /// task, a local, a timed semaphore, a poll.</summary>
+            Unread,
+
+            /// <summary>It never runs out.</summary>
+            Untimed,
+
+            /// <summary>It throws when its bound runs out.</summary>
+            Throws,
+        }
+
+        /// <summary>Every await of the sources that parks outside the fact's
+        /// own thread (#2168). An arm of an await is its operand under
+        /// parentheses, casts and <c>ConfigureAwait</c>, or either side of a
+        /// <c>?:</c>. An await with an arm that never runs out is an untimed
+        /// park, whatever reads it. One whose arms throw when they run out is
+        /// a park with their bounds only where a catch in its own function
+        /// swallows the expiry.</summary>
+        public IEnumerable<AwaitPark> AwaitParks()
+        {
+            foreach (SyntaxTree tree in sources)
+            {
+                SemanticModel model = ModelOf(tree.GetRoot());
+                foreach (AwaitExpressionSyntax awaited in tree.GetRoot().DescendantNodes().OfType<AwaitExpressionSyntax>())
+                {
+                    bool untimed = false;
+                    List<TimeSpan?> bounds = [];
+                    List<ExpressionSyntax> gates = [];
+                    foreach (ExpressionSyntax arm in ArmsOf(awaited.Expression))
+                    {
+                        Ending ending = EndingOf(arm, model, gates, out TimeSpan? bound, 0);
+                        untimed |= ending == Ending.Untimed;
+                        if (ending == Ending.Throws)
+                        {
+                            bounds.Add(bound);
+                        }
+                    }
+                    if ((untimed || (bounds.Count > 0 && SwallowsItsExpiry(awaited, model))) && IsParked(awaited))
+                    {
+                        yield return new AwaitPark(awaited, untimed, bounds, gates);
+                    }
+                }
+            }
+        }
+
+        /// <summary>The tasks an await's operand may be: itself under its
+        /// parentheses, casts and <c>ConfigureAwait</c>, or each side of a
+        /// <c>?:</c>.</summary>
+        private static List<ExpressionSyntax> ArmsOf(ExpressionSyntax operand)
+        {
+            ExpressionSyntax bare = ClockSyntax.Bare(operand);
+            if (bare is ConditionalExpressionSyntax both)
+            {
+                return [.. ArmsOf(both.WhenTrue), .. ArmsOf(both.WhenFalse)];
+            }
+            if (bare is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait" } configured })
+            {
+                return ArmsOf(configured.Expression);
+            }
+            return [bare];
+        }
+
+        /// <summary>How one arm of an await ends (#2168). The gate it waits
+        /// on is added to <paramref name="gates"/>, and an arm that throws
+        /// gives its bound folded (null where it does not fold). A bound that
+        /// folds to zero is a poll, which never parks.</summary>
+        private Ending EndingOf(ExpressionSyntax arm, SemanticModel model, List<ExpressionSyntax> gates, out TimeSpan? bound, int depth)
+        {
+            bound = null;
+            if (arm is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Task" } && TaskGate(arm) is { } source)
+            {
+                gates.Add(source);
+                return Ending.Untimed;
+            }
+            if (arm is not InvocationExpressionSyntax call || model.GetSymbolInfo(call).Symbol is not IMethodSymbol method)
+            {
+                return Ending.Unread;
+            }
+            bool task = IsMemberOf(method, "Task", "System.Threading.Tasks");
+            if (method.Name == "WaitAsync" && (task || IsMemberOf(method, "SemaphoreSlim", "System.Threading")))
+            {
+                ExpressionSyntax? limit = BoundOf(call, method, model);
+                TimeSpan? folded = limit is null ? null : FoldBound(limit, method, model);
+                bool never = limit is null || folded < TimeSpan.Zero;
+                if (folded == TimeSpan.Zero || (!never && !task))
+                {
+                    // A poll, or a timed semaphore: rule 5 does not read it.
+                    return Ending.Unread;
+                }
+                if (ReceiverOf(call.Expression) is { } receiver && (task ? TaskGate(receiver) : receiver) is { } gate)
+                {
+                    gates.Add(gate);
+                }
+                bound = never ? null : folded;
+                return never ? Ending.Untimed : Ending.Throws;
+            }
+            if (method.Name == "Delay" && task)
+            {
+                return ArgumentNamed(call, model, "delay", "millisecondsDelay") is { } delay && FoldBound(delay, method, model) < TimeSpan.Zero
+                    ? Ending.Untimed
+                    : Ending.Unread;
+            }
+            if (method.Name is "WhenAll" or "WhenAny" && task && depth < StepLimit && call.ArgumentList.Arguments.Count > 0)
+            {
+                // WhenAll ends only once every task has, so one untimed task
+                // holds it; WhenAny ends with its first, so only all of them do.
+                return NeverEnds(call.ArgumentList.Arguments.Select(argument => argument.Expression), method.Name == "WhenAll", model, depth + 1)
+                    ? Ending.Untimed
+                    : Ending.Unread;
+            }
+            return Ending.Unread;
+        }
+
+        /// <summary>Whether the tasks a <c>Task.WhenAll</c> (any of them) or a
+        /// <c>Task.WhenAny</c> (all of them) is handed can leave it with no
+        /// time limit. A <c>?:</c> hands over either side, so one side is
+        /// enough. An array or a collection expression written in the call is
+        /// read by its elements.</summary>
+        private bool NeverEnds(IEnumerable<ExpressionSyntax?> tasks, bool any, SemanticModel model, int depth)
+        {
+            bool[] never = [.. tasks.Select(task => task is not null && ArmsOf(task).Any(arm => ElementsOf(arm) is { } elements
+                ? NeverEnds(elements, any, model, depth)
+                : EndingOf(arm, model, [], out _, depth) == Ending.Untimed))];
+            return any ? never.Any(each => each) : never.Length > 0 && never.All(each => each);
+        }
+
+        /// <summary>The elements of an array or a collection expression
+        /// written in place, a spread as null, for it is other work; null for
+        /// any other expression.</summary>
+        private static IEnumerable<ExpressionSyntax?>? ElementsOf(ExpressionSyntax tasks) => tasks switch
+        {
+            CollectionExpressionSyntax collection => collection.Elements.Select(element => (element as ExpressionElementSyntax)?.Expression),
+            ArrayCreationExpressionSyntax { Initializer: { } elements } => elements.Expressions,
+            ImplicitArrayCreationExpressionSyntax { Initializer: { } elements } => elements.Expressions,
+            _ => null,
+        };
+
+        /// <summary>The argument a call binds to a parameter of one of these
+        /// names, where it passes one.</summary>
+        private static ExpressionSyntax? ArgumentNamed(InvocationExpressionSyntax call, SemanticModel model, params string[] names) =>
+            model.GetOperation(call) is IInvocationOperation operation
+                ? operation.Arguments
+                    .Where(argument => argument.ArgumentKind != ArgumentKind.DefaultValue
+                        && argument.Parameter is { } parameter && names.Contains(parameter.Name))
+                    .Select(argument => argument.Syntax)
+                    .OfType<ArgumentSyntax>()
+                    .Select(argument => argument.Expression)
+                    .FirstOrDefault()
+                : null;
+
+        /// <summary>Whether a catch in the await's own function swallows a
+        /// timed await's expiry: a catch of a try whose block holds the
+        /// await, with no filter, of every exception, <c>Exception</c> or
+        /// <c>TimeoutException</c>, whose block throws nothing.</summary>
+        private static bool SwallowsItsExpiry(AwaitExpressionSyntax awaited, SemanticModel model) =>
+            awaited.Ancestors()
+                .TakeWhile(around => !ClockSyntax.IsFunction(around))
+                .OfType<TryStatementSyntax>()
+                .Where(attempt => attempt.Block.Span.Contains(awaited.Span))
+                .SelectMany(attempt => attempt.Catches)
+                .Any(handler => handler.Filter is null
+                    && (handler.Declaration is null
+                        || model.GetTypeInfo(handler.Declaration.Type).Type?.ToDisplayString() is "System.Exception" or "System.TimeoutException")
+                    && !handler.Block.DescendantNodes().Any(node => node is ThrowStatementSyntax or ThrowExpressionSyntax));
 
         // ---- Scope: what runs on the fact's own thread ----
 
@@ -7596,24 +8007,34 @@ public sealed class TestWaitCensus
             _ => null,
         };
 
-        /// <summary>The gate a park waits on: the wait's receiver, or none
-        /// for a spin, a join, a static wait or a task that is not a
-        /// <c>TaskCompletionSource</c>'s.</summary>
+        /// <summary>The gate a park waits on: the wait's receiver, a hold's
+        /// first argument, or none for a spin, a join, a static wait or a
+        /// task that is not a <c>TaskCompletionSource</c>'s.</summary>
         public ExpressionSyntax? GateOf(Park park)
         {
+            if (IsAHold(park.Method))
+            {
+                IArgumentOperation? held = ModelOf(park.Call).GetOperation(park.Call) is IInvocationOperation operation
+                    ? operation.Arguments.FirstOrDefault(argument => argument.Parameter?.Ordinal == 0)
+                    : null;
+                return held is { Syntax: ArgumentSyntax { Expression: { } gate } }
+                    ? (held.Parameter?.Type.Name == "Task" ? TaskGate(gate) : gate)
+                    : null;
+            }
             if (park.Method.IsStatic || park.Method.Name is "Join" or "SpinUntil" || ReceiverOf(park.Call.Expression) is not { } receiver)
             {
                 return null;
             }
-            if (IsMemberOf(park.Method, "Task", "System.Threading.Tasks"))
-            {
-                return ClockSyntax.Bare(receiver) is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Task" } task
-                    && ModelOf(task).GetTypeInfo(task.Expression).Type?.Name == "TaskCompletionSource"
-                    ? receiver
-                    : null;
-            }
-            return receiver;
+            return IsMemberOf(park.Method, "Task", "System.Threading.Tasks") ? TaskGate(receiver) : receiver;
         }
+
+        /// <summary>A task's gate: the <c>Task</c> of a
+        /// <c>TaskCompletionSource</c>, or none.</summary>
+        private ExpressionSyntax? TaskGate(ExpressionSyntax task) =>
+            ClockSyntax.Bare(task) is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Task" } access
+            && ModelOf(access).GetTypeInfo(access.Expression).Type?.Name == "TaskCompletionSource"
+                ? task
+                : null;
 
         /// <summary>What must be released for a gate: one set of names per
         /// requirement, any of which a counted release must open. Both arms
@@ -9613,6 +10034,10 @@ public sealed class TestWaitCensus
         { "a finally that releases only what Interlocked.Exchange took", UnitProject, "sealed class C { private ManualResetEventSlim f = new(false); public void Hook() { _ = f.Wait(SlateWindows.Tests.Parks.Bound); } private void Let() { var previous = Interlocked.Exchange(ref f, new ManualResetEventSlim(false)); previous.Set(); } public void Then() { try { } finally { Let(); } } }", "5c" },
         { "tcs.Task.Wait with TrySetResult in a finally", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = tcs.Task.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { tcs.TrySetResult(); } } }", "clean" },
         { "tcs.Task.Wait completed inline", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = tcs.Task.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { tcs.TrySetResult(); } }", "5c" },
+        { "a hold on a gate released in a finally", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(held, CancellationToken.None); } public void Then() { try { } finally { held.Set(); } } }", "clean" },
+        { "a hold on a gate released only inline", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(held, CancellationToken.None); } public void Then() { Assert.True(true); held.Set(); } }", "5c" },
+        { "a hold on tcs.Task with TrySetResult in a finally", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(tcs.Task, CancellationToken.None); } public void Then() { try { } finally { tcs.TrySetResult(); } } }", "clean" },
+        { "a hold on tcs.Task completed inline", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(tcs.Task, CancellationToken.None); } public void Then() { tcs.TrySetResult(); } }", "5c" },
         { "token.WaitHandle with the source cancelled in the owner's Dispose", UnitProject, "sealed class C : IDisposable { private readonly CancellationTokenSource source = new(); private static void Hook(CancellationToken token) { _ = token.WaitHandle.WaitOne(SlateWindows.Tests.Parks.Bound); } public void Then() { _ = Task.Run(() => Hook(source.Token)); } public void Dispose() => source.Cancel(); }", "clean" },
         { "(c ? a : b) with a in a finally and b inline", UnitProject, "sealed class C { private readonly ManualResetEventSlim a = new(false); private readonly ManualResetEventSlim b = new(false); private bool c = true; public void Hook() { _ = (c ? a : b).Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { a.Set(); } b.Set(); } }", "5c" },
         { "other.Gate released in its type's Dispose", UnitProject, "sealed class Owner : IDisposable { public ManualResetEventSlim Gate { get; } = new(false); public void Dispose() => Gate.Set(); } sealed class C { private readonly Owner other = new(); public void Hook() { _ = other.Gate.Wait(SlateWindows.Tests.Parks.Bound); } }", "clean" },
@@ -9765,6 +10190,8 @@ public sealed class TestWaitCensus
         { "a seam park at 30 s", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }; }", "5a" },
         { "a seam park at Parks.Bound", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(SlateWindows.Tests.Parks.Bound); }; }", "clean" },
         { "Parks.Bound less a second", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(SlateWindows.Tests.Parks.Bound - TimeSpan.FromSeconds(1)); }; }", "5a" },
+        { "a seam hold that names no bound", UnitProject, "void F() { seam.HookForTests = () => { _ = SlateWindows.Tests.Parks.Hold(gate, CancellationToken.None); }; }", "clean" },
+        { "a seam hold with a 30 s bound", UnitProject, "void F() { seam.HookForTests = () => { _ = SlateWindows.Tests.Parks.Hold(gate, CancellationToken.None, TimeSpan.FromSeconds(30)); }; }", "5a" },
         { "a literal 7 min (exactness)", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(7)); }; }", "5a" },
         { "a literal 6 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(6)); }; }", "clean" },
         { "a static readonly field of 6 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(SixMinutes); }; }", "clean" },
@@ -9873,6 +10300,49 @@ public sealed class TestWaitCensus
         { "no bound in a fact body", UnitProject, "[Fact] public void F() { gate.Wait(); }", "clean" },
         { "no bound in a lambda handed to StaThread.RunPumped", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.RunPumped(() => { gate.Wait(); });", "clean" },
         { "no bound in a Dispose that implements IDisposable", UnitProject, "sealed class Owner : IDisposable { private readonly ManualResetEventSlim held = new(false); public void Dispose() { held.Wait(); } }", "clean" },
+        // #2168: an await with no time limit is an untimed park, as such a
+        // wait is: a TaskCompletionSource's Task, Task.WaitAsync with a token
+        // only, SemaphoreSlim.WaitAsync with no timeout, a WaitAsync or
+        // Task.Delay that never runs out, Task.WhenAll with such a task among
+        // its tasks, or Task.WhenAny of such tasks only, under parentheses,
+        // ConfigureAwait and the arms of a ?:. A timed WaitAsync throws when
+        // it runs out, so it parks only where a catch in its function
+        // swallows the expiry. 5c reads the gate.
+        { "an await of a TaskCompletionSource's Task", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { await held.Task; } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "an await of a TaskCompletionSource's Task through ConfigureAwait", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { await held.Task.ConfigureAwait(false); } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "an await in a seam lambda", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); private readonly Seam hooks = new(); public void Arm() { hooks.HookForTests = async () => { await held.Task; }; } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "Task.WaitAsync with a token only", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook(CancellationToken token) { await held.Task.WaitAsync(token); } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "Task.WaitAsync with the fact's token only", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { await held.Task.WaitAsync(SlateWindows.Tests.StaThread.Current); } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "SemaphoreSlim.WaitAsync with no timeout", UnitProject, "sealed class W : IDisposable { private readonly SemaphoreSlim held = new(0); public async Task Hook() { await held.WaitAsync(); } public void Dispose() => held.Release(); }", "5a" },
+        { "SemaphoreSlim.WaitAsync with a token only", UnitProject, "sealed class W : IDisposable { private readonly SemaphoreSlim held = new(0); public async Task Hook(CancellationToken token) { await held.WaitAsync(token); } public void Dispose() => held.Release(); }", "5a" },
+        { "Task.WaitAsync(Timeout.InfiniteTimeSpan)", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { await held.Task.WaitAsync(Timeout.InfiniteTimeSpan); } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "a ?: with one arm untimed", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook(bool late) { await (late ? held.Task : held.Task.WaitAsync(SlateWindows.Tests.Parks.Bound)).ConfigureAwait(false); } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "Task.WhenAll of two TaskCompletionSources' Tasks", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook() { await Task.WhenAll(one.Task, two.Task); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "5a" },
+        { "Task.WhenAny of two TaskCompletionSources' Tasks", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook() { await Task.WhenAny(one.Task, two.Task); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "5a" },
+        { "Task.WhenAll of an untimed and a bounded task", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook() { await Task.WhenAll(one.Task, two.Task.WaitAsync(SlateWindows.Tests.Parks.Bound)); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "5a" },
+        { "Task.WhenAll of a new array with an untimed task", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook(bool late) { await Task.WhenAll(new[] { one.Task, two.Task.WaitAsync(SlateWindows.Tests.Parks.Bound) }); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "5a" },
+        { "Task.WhenAll of a collection with an untimed task", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook(bool late) { await Task.WhenAll([one.Task, two.Task.WaitAsync(SlateWindows.Tests.Parks.Bound)]); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "5a" },
+        { "Task.WhenAny of a collection of untimed tasks only", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook() { await Task.WhenAny([one.Task, two.Task]); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "5a" },
+        { "Task.WhenAny of an untimed task and a ?: with one arm untimed", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook(bool late) { await Task.WhenAny(late ? one.Task : one.Task.WaitAsync(SlateWindows.Tests.Parks.Bound), two.Task); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "5a" },
+        { "Task.WhenAll of a ?: between a collection with an untimed task and a bounded one", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook(bool late) { await Task.WhenAll(late ? new[] { one.Task } : new[] { two.Task.WaitAsync(SlateWindows.Tests.Parks.Bound) }); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "5a" },
+        { "Task.Delay with no time limit and a token", UnitProject, "sealed class W { public async Task Hook(CancellationToken token) { await Task.Delay(Timeout.InfiniteTimeSpan, token); } }", "5a" },
+        { "a 30 s WaitAsync whose expiry a catch swallows", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { try { await held.Task.WaitAsync(TimeSpan.FromSeconds(30)); } catch (TimeoutException) { } } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "an untimed await whose gate is released only inline", UnitProject, "[Fact] public void F() { var held = new TaskCompletionSource(); seam.HookForTests = async () => { await held.Task; }; Press(); held.SetResult(); }", "5a+5c" },
+        { "an untimed await whose gate is released in a finally", UnitProject, "[Fact] public void F() { var held = new TaskCompletionSource(); seam.HookForTests = async () => { await held.Task; }; try { Press(); } finally { held.TrySetResult(); } }", "5a" },
+        { "an untimed await in a gate seam", GateProject, "void F() { var held = new TaskCompletionSource(); seam.HookForTests = async () => { await held.Task; }; try { Press(); } finally { held.TrySetResult(); } }", "5a" },
+        { "Task.WaitAsync(Parks.Bound)", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { await held.Task.WaitAsync(SlateWindows.Tests.Parks.Bound); } public void Dispose() => held.TrySetResult(); }", "clean" },
+        { "Task.WaitAsync(Parks.Bound, token)", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook(CancellationToken token) { await held.Task.WaitAsync(SlateWindows.Tests.Parks.Bound, token); } public void Dispose() => held.TrySetResult(); }", "clean" },
+        { "Task.WaitAsync bounded by the park bound and the fact's token", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { await held.Task.WaitAsync(SlateWindows.Tests.Parks.Bound, SlateWindows.Tests.StaThread.Current); } public void Dispose() => held.TrySetResult(); }", "clean" },
+        { "a 30 s WaitAsync that throws", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { await held.Task.WaitAsync(TimeSpan.FromSeconds(30)); } public void Dispose() => held.TrySetResult(); }", "clean" },
+        { "a 30 s WaitAsync whose catch throws again", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { try { await held.Task.WaitAsync(TimeSpan.FromSeconds(30)); } catch (TimeoutException) { throw; } } public void Dispose() => held.TrySetResult(); }", "clean" },
+        { "a 30 s WaitAsync whose catch takes only a cancel", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { try { await held.Task.WaitAsync(TimeSpan.FromSeconds(30)); } catch (OperationCanceledException) { } } public void Dispose() => held.TrySetResult(); }", "clean" },
+        { "an untimed await in an async fact's body", UnitProject, "[Fact] public async Task F() { var held = new TaskCompletionSource(); held.SetResult(); await held.Task; }", "clean" },
+        { "an untimed await in a DisposeAsync", UnitProject, "sealed class Owner : IAsyncDisposable { private readonly TaskCompletionSource held = new(); public async ValueTask DisposeAsync() { await held.Task; } }", "clean" },
+        { "Task.WhenAny raced with a 5 s delay, its answer asserted", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public async Task Hook() { Assert.Same(held.Task, await Task.WhenAny(held.Task, Task.Delay(5000))); } public void Dispose() => held.TrySetResult(); }", "clean" },
+        { "Task.WhenAll of a collection of bounded tasks", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook(bool late) { await Task.WhenAll([one.Task.WaitAsync(SlateWindows.Tests.Parks.Bound), two.Task.WaitAsync(SlateWindows.Tests.Parks.Bound)]); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "clean" },
+        { "Task.WhenAny of a collection raced with a 5 s delay, its answer asserted", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource one = new(); private readonly TaskCompletionSource two = new(); public async Task Hook() { Assert.Same(one.Task, await Task.WhenAny([one.Task, Task.Delay(5000)])); } public void Dispose() { one.TrySetResult(); two.TrySetResult(); } }", "clean" },
+        { "a task a seam returns for the product to await", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public Func<CancellationToken, Task> Hook() => token => held.Task.WaitAsync(token); public void Dispose() => held.TrySetResult(); }", "clean" },
+        { "an await of other work", UnitProject, "sealed class W { public async Task Hook() { await Task.Run(() => { }); } }", "clean" },
         // The answer: round 2's narrowing.
         { "a recorded expiry asserted in the declaring fact", UnitProject, "[Fact] public void F() { bool ranOut = false; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; Assert.False(ranOut); }", "clean" },
         // A recorded limit (Codex round 1, H1, which the lead took out of this

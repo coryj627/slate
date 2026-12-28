@@ -508,9 +508,10 @@ public sealed class NoteHeaderTests
     [InlineData(true)]
     public void AnArrowKeepsFocusInTheSwitch(bool outlineLandsLate) => StaThread.RunPumped(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new ShownShell(("Lecture.md", "# Lecture\n"));
         using var outlineRead = new ManualResetEventSlim(initialState: !outlineLandsLate);
-        host.Workspace.Panels.OutlineReadHookForTests = () => outlineRead.Wait(Parks.Bound);
+        host.Workspace.Panels.OutlineReadHookForTests = () => Parks.Hold(outlineRead, fact);
         try
         {
             host.Workspace.OpenPath("Lecture.md");
@@ -639,6 +640,7 @@ public sealed class NoteHeaderTests
     [Fact]
     public void AFlipFromTheEditorWhileTheReadingViewProjectsLandsWhenItArrives() => StaThread.RunPumped(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new ShownShell(("Lecture.md", "# Lecture\n\nSee [[Other]].\n"), ("Other.md", "# Other\n"));
         host.Workspace.OpenPath("Lecture.md");
         host.Settle();
@@ -654,7 +656,7 @@ public sealed class NoteHeaderTests
         using var gate = new ManualResetEventSlim(false);
         tab.Reading!.FetchFaultForTests = () =>
         {
-            _ = gate.Wait(Parks.Bound);
+            _ = Parks.Hold(gate, fact);
             return null;
         };
         Assert.True(EditorOf(content).Focus());

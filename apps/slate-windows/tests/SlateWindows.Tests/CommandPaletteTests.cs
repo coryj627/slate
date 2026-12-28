@@ -1208,6 +1208,7 @@ public sealed partial class CommandPaletteTests
         public Command[] ListCommands()
         {
             ListCommandsThread = Environment.CurrentManagedThreadId;
+            // The limit stays short: the facts release this gate inline, not in a finally, so it alone ends a load a failed assertion left held.
             Assert.True(
                 ListCommandsGate?.Wait(TimeSpan.FromSeconds(30)) ?? true,
                 "the parked command load was never released");
@@ -1263,6 +1264,7 @@ public sealed partial class CommandPaletteTests
         public bool RecordInvocation(string commandId)
         {
             RecordThread = Environment.CurrentManagedThreadId;
+            // The limit stays short: the facts release this gate inline, not in a finally, so it alone ends a write a failed assertion left held.
             Assert.True(
                 RecordGate?.Wait(TimeSpan.FromSeconds(30)) ?? true,
                 "the parked recents write was never released");

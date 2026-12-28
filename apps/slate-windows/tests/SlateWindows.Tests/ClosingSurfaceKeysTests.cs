@@ -171,6 +171,7 @@ public sealed class ClosingSurfaceKeysTests
     /// event.</summary>
     private sealed class ParkedSourceCheck : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly WorkspaceViewModel _workspace;
 
         public ParkedSourceCheck(WorkspaceViewModel workspace)
@@ -184,7 +185,7 @@ public sealed class ClosingSurfaceKeysTests
                 }
 
                 Parked.Set();
-                _ = Release.Wait(Parks.Bound);
+                _ = Parks.Hold(Release, _fact);
                 return null;
             };
         }

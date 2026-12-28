@@ -5391,7 +5391,7 @@ public sealed class FilesKeysRowTests
 
             static async Task RunAfter(Task gate, Action work, CancellationToken token)
             {
-                await gate.WaitAsync(token).ConfigureAwait(false);
+                await gate.WaitAsync(Parks.Bound, token).ConfigureAwait(false);
                 await Task.Run(work, token).ConfigureAwait(false);
             }
         }

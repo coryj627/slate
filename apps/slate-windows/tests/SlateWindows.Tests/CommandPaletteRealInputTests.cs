@@ -317,6 +317,7 @@ public sealed class CommandPaletteRealInputTests
     [InlineData("a drag still running")]
     public void TheRealInputDeskLeavesNoInputDownWhenAFactThrows(string input) => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         bool touches = input == "a touch contact";
         if (touches && !TouchAndDropNative.InitializeTouchInjection(1, TouchAndDropNative.TouchFeedbackNone))
         {
@@ -363,7 +364,7 @@ public sealed class CommandPaletteRealInputTests
 
                             // Held until the desk is disposed, or for longer
                             // than the desk waits for its workers.
-                            _ = stop.WaitHandle.WaitOne(Parks.Bound);
+                            _ = Parks.Hold(stop.WaitHandle, fact);
                         });
                     Assert.Fail("the planted throw never reached the fact while its drag's driver ran");
                 }

@@ -2725,6 +2725,7 @@ public sealed partial class ReadingViewTests
     {
         RunSta(() =>
         {
+            CancellationToken fact = StaThread.Current;
             using var fixture = FixtureVault.Create(1, "reading-notice-rebind");
             File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), NoteOverTheCeiling());
             using var session = VaultSession.OpenFilesystem(fixture.Root);
@@ -2748,7 +2749,7 @@ public sealed partial class ReadingViewTests
             reading.Deactivate();
             reading.FetchFaultForTests = () =>
             {
-                _ = gate.Wait(Parks.Bound);
+                _ = Parks.Hold(gate, fact);
                 return null;
             };
             try
@@ -3216,6 +3217,7 @@ public sealed partial class ReadingViewTests
     {
         RunSta(() =>
         {
+            CancellationToken fact = StaThread.Current;
             using var fixture = FixtureVault.Create(1, "reading-children-cache");
             File.WriteAllText(Path.Combine(fixture.Root, "second.md"), "# Second\n\nBody.\n");
             using var session = VaultSession.OpenFilesystem(fixture.Root);
@@ -3260,7 +3262,7 @@ public sealed partial class ReadingViewTests
             reading.FetchFaultForTests = () =>
             {
                 parked.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
                 return null;
             };
             try

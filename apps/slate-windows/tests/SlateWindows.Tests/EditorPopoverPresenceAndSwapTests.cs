@@ -1123,6 +1123,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
     /// a disposed event.</summary>
     internal sealed class ParkedResolve : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly WorkspaceViewModel _workspace;
 
         public ParkedResolve(WorkspaceViewModel workspace, bool resolveFails = false)
@@ -1136,7 +1137,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
                 }
 
                 Parked.Set();
-                _ = Release.Wait(Parks.Bound);
+                _ = Parks.Hold(Release, _fact);
                 return resolveFails ? new IOException("Injected embed preview fault.") : null;
             };
         }

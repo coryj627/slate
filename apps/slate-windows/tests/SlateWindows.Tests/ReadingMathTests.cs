@@ -1402,6 +1402,7 @@ public sealed class ReadingMathTests
     {
         RunSta(() =>
         {
+            CancellationToken fact = StaThread.Current;
             using var fixture = FixtureVault.Create(1, "reading-math-race");
             File.WriteAllText(
                 Path.Combine(fixture.Root, "note0.md"), "$$a+b$$ body\n\n# H\n");
@@ -1426,7 +1427,7 @@ public sealed class ReadingMathTests
             reading.FetchFaultForTests = () =>
             {
                 Interlocked.Increment(ref fetches);
-                _ = gate.Wait(Parks.Bound);
+                _ = Parks.Hold(gate, fact);
                 return null;
             };
 

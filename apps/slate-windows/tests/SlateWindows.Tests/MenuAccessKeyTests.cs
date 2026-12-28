@@ -225,6 +225,7 @@ public sealed class MenuAccessKeyTests
     /// may still be leaving it.</summary>
     private sealed class RunningImport
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly string _source = Path.Combine(Path.GetTempPath(), $"slate-menu-keys-import-{Guid.NewGuid():N}.md");
         private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -239,7 +240,7 @@ public sealed class MenuAccessKeyTests
         {
             Work = Task.Run(() =>
             {
-                _ = _released.Task.Wait(Parks.Bound);
+                _ = Parks.Hold(_released.Task, _fact);
                 work();
             });
             return Work;

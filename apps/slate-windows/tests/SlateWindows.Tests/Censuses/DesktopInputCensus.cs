@@ -62,6 +62,9 @@ namespace SlateWindows.Tests.Censuses;
 /// rather than passes. Every type from the site's own out to that class must be sealed or
 /// static: a class that inherits one runs its code, its facts and constructors included, in its
 /// own collection, so a site in a type another class can inherit is outside the collection.
+/// A collection class's member that makes a site, or calls one that does, runs outside the
+/// collection when a class outside it refers to the member, so each such reference is a site
+/// outside the collection (#1955).
 /// Every class of the collection must make a site: a fact that needs only the shell's real
 /// activation (the lead's ruling 2 on #2113) shares a class with one, as
 /// <c>EditorPopoverAnotherAppTests</c>' facts do.
@@ -75,9 +78,10 @@ namespace SlateWindows.Tests.Censuses;
 /// interface's member, in the project or in an assembly it references, declared or inherited; a
 /// managed method of another assembly that injects input without being an import itself, the
 /// product's included, whose one foreground call (<c>ModalPromptNative.SetForegroundWindow</c>)
-/// uses the right and grants none; and code of a collection class that runs for a class outside
-/// the collection: a helper that class calls (#1955), or code that runs with no call written
-/// there (a field initializer or static constructor run when it first touches the type, a
+/// uses the right and grants none; a collection class's member reached from outside it through an
+/// interface, an override or a base member, which a reference binds to instead of the member;
+/// and code of a collection class that runs for a class outside the collection with no call
+/// written there (a field initializer or static constructor run when it first touches the type, a
 /// constructor xUnit runs for its fixture, a data member, an attribute's constructor, an
 /// operator, <c>Dispose</c> or a finalizer). No code in the project takes these routes. It needs
 /// the inputs the build recorded: a source changed after the build fails it with the rebuild
@@ -309,6 +313,7 @@ public sealed class DesktopInputCensus
     [InlineData("a fact of a base class that another class inherits")]
     [InlineData("input in the constructor of a base class")]
     [InlineData("a nested helper class that another class can inherit")]
+    [InlineData("a collection class's helper that a class outside the collection calls")]
     public void EachPlantedRouteIsReadOnItsSide(string route)
     {
         ((string File, string Text)[] sources, (string Call, string Type, bool InCollection)[] expected) = PlantedRoute(route);
@@ -910,6 +915,31 @@ public sealed class DesktopInputCensus
                     public void Run() => Move();
                 }
                 """)], [($"SetCursorPos {InheritableType("Planted.Desk.Mover")}", "Planted.Desk", false)]),
+            "a collection class's helper that a class outside the collection calls" => ([("Presses.cs", header + """
+                [Xunit.Collection(DesktopInputCollection.Name)]
+                public sealed class Presses
+                {
+                    [Xunit.Fact]
+                    public void Run() => Press();
+
+                    internal static void Press() => Tap();
+
+                    private static void Tap() => SetCursorPos(1, 1);
+
+                    [DllImport("user32.dll")]
+                    private static extern bool SetCursorPos(int x, int y);
+                }
+
+                public sealed class Strays
+                {
+                    [Xunit.Fact]
+                    public void Run() => Presses.Press();
+                }
+                """)],
+            [
+                ("SetCursorPos", "Planted.Presses", true),
+                (ThroughHelper("SetCursorPos", "Planted.Presses.Press()"), "Planted.Strays", false),
+            ]),
             _ => throw new ArgumentOutOfRangeException(nameof(route), route, "no such planted route"),
         };
     }
@@ -927,6 +957,7 @@ public sealed class DesktopInputCensus
     internal static List<Site> Sites(CSharpCompilation compilation, IReadOnlyCollection<(string File, SyntaxTree Tree)> sources)
     {
         (HashSet<string> names, List<Site> sites) = Imports(compilation, sources.ToDictionary(source => source.Tree, source => source.File));
+        var helpers = new List<(ISymbol Member, string Call)>();
         foreach ((string file, SyntaxTree tree) in sources)
         {
             SemanticModel? model = null;
@@ -956,16 +987,116 @@ public sealed class DesktopInputCensus
 
                 INamedTypeSymbol? type = TestTypeOf(name, model);
                 INamedTypeSymbol? open = type is null ? null : InheritableOf(name, model, type);
+                bool inCollection = open is null && type is not null && InTheCollection(type);
                 sites.Add(new Site(
                     file,
                     type?.ToDisplayString() ?? "<none>",
                     name.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
                     open is null ? call : $"{call} {InheritableType(open.ToDisplayString())}",
-                    open is null && type is not null && InTheCollection(type)));
+                    inCollection));
+                if (inCollection && MemberOf(name, model) is { } member)
+                {
+                    helpers.Add((member, call));
+                }
             }
         }
 
+        sites.AddRange(HelperSites(compilation, sources, helpers));
         return sites;
+    }
+
+    /// <summary>What a site says when a class outside the collection calls a collection
+    /// class's member that makes it.</summary>
+    private static string ThroughHelper(string call, string member) => $"{call} (through {member}, a helper of a collection class)";
+
+    /// <summary>
+    /// #1955 comment 7594325516 (1): a collection class's member that makes a site, or calls
+    /// one that does, runs outside the collection when a class outside it calls the member. The
+    /// members that make the collection's sites are followed through every reference to them in
+    /// <paramref name="sources"/>, by symbol: a reference from a class in the collection follows
+    /// the member it sits in, and a reference from any other class, or from a type another class
+    /// can inherit, is a site outside the collection. A constructor is referenced by the object
+    /// creations and the constructor initializers that bind to it.
+    /// </summary>
+    private static IEnumerable<Site> HelperSites(
+        CSharpCompilation compilation, IReadOnlyCollection<(string File, SyntaxTree Tree)> sources, List<(ISymbol Member, string Call)> reached)
+    {
+        var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var queue = new Queue<(ISymbol Member, string Call)>(reached.Where(item => seen.Add(item.Member)));
+        while (queue.Count > 0)
+        {
+            (ISymbol member, string call) = queue.Dequeue();
+            bool constructor = member is IMethodSymbol { MethodKind: MethodKind.Constructor };
+            foreach ((string file, SyntaxTree tree) in sources)
+            {
+                SemanticModel? model = null;
+                foreach (SyntaxNode reference in tree.GetRoot().DescendantNodes().Where(node => constructor
+                    ? node is BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax
+                    : node is SimpleNameSyntax simple && simple.Identifier.ValueText == member.Name))
+                {
+                    model ??= compilation.GetSemanticModel(tree);
+                    SymbolInfo info = model.GetSymbolInfo(reference);
+                    if ((info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is not { } bound
+                        || !SymbolEqualityComparer.Default.Equals(Normal(bound), member)
+                        || InNameOf(reference, model)
+                        || MemberOf(reference, model) is not { } referrer
+                        || SymbolEqualityComparer.Default.Equals(referrer, member))
+                    {
+                        continue;
+                    }
+
+                    INamedTypeSymbol? type = TestTypeOf(reference, model);
+                    if (type is not null && InheritableOf(reference, model, type) is null && InTheCollection(type))
+                    {
+                        if (seen.Add(referrer))
+                        {
+                            queue.Enqueue((referrer, call));
+                        }
+
+                        continue;
+                    }
+
+                    yield return new Site(
+                        file,
+                        type?.ToDisplayString() ?? "<none>",
+                        reference.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
+                        ThroughHelper(call, member.ToDisplayString()),
+                        false);
+                }
+            }
+        }
+    }
+
+    /// <summary>The member <paramref name="node"/> sits in, past any lambda or local function:
+    /// a method, a constructor, a property or event for its accessors, or a field for its
+    /// initializer; null outside every member.</summary>
+    private static ISymbol? MemberOf(SyntaxNode node, SemanticModel model)
+    {
+        ISymbol? symbol = model.GetEnclosingSymbol(node.SpanStart);
+        while (symbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction })
+        {
+            symbol = symbol.ContainingSymbol;
+        }
+
+        return symbol switch
+        {
+            IMethodSymbol { AssociatedSymbol: { } associated } => Normal(associated),
+            null or INamespaceSymbol or INamedTypeSymbol => null,
+            _ => Normal(symbol),
+        };
+    }
+
+    /// <summary>One symbol for a member however it is bound: its original definition, an
+    /// extension method's unreduced form, a partial method's defining part.</summary>
+    private static ISymbol Normal(ISymbol symbol)
+    {
+        if (symbol is not IMethodSymbol method)
+        {
+            return symbol.OriginalDefinition;
+        }
+
+        method = (method.ReducedFrom ?? method).OriginalDefinition;
+        return method.PartialDefinitionPart ?? method;
     }
 
     /// <summary>The desktop call <paramref name="method"/> imports, by its entry point, or null

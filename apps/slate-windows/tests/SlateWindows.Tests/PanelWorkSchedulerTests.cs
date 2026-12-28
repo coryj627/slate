@@ -529,6 +529,7 @@ public sealed class PanelWorkSchedulerTests
     /// if the post is made under the work lock the shutdown needs.</summary>
     private sealed class BlockingContext : SynchronizationContext
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         public ManualResetEventSlim Posting { get; } = new(false);
         public ManualResetEventSlim Release { get; } = new(false);
 
@@ -538,7 +539,7 @@ public sealed class PanelWorkSchedulerTests
             // The fact's `finally` releases it on every path. A 10 s timer here
             // let a runner stalled past it run the callback before the shutdown,
             // so the apply landed (#1851, #1765).
-            _ = Release.Wait(Parks.Bound);
+            _ = Parks.Hold(Release, _fact);
             d(state);
         }
     }

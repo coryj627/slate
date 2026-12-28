@@ -113,6 +113,7 @@ public sealed partial class CommandPaletteTests
     /// </summary>
     private sealed class PaletteShellHost : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly FixtureVault _fixture = FixtureVault.Create(1, "palette-shell");
         private readonly Func<bool> _priorOverlayProbe = CanvasSurfaceView.ShellOverlayIsOpen;
         private readonly List<ManualResetEventSlim> _gates = [];
@@ -350,7 +351,7 @@ public sealed partial class CommandPaletteTests
                 () =>
                 {
                     running.Set();
-                    bool released = gate.Wait(Parks.Bound);
+                    bool released = Parks.Hold(gate, _fact);
                     if (Volatile.Read(ref _holdTheLaneAtTeardown))
                     {
                         _ = Teardown.Hold();

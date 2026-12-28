@@ -21,7 +21,12 @@ namespace SlateWindows.Tests;
 /// </summary>
 internal sealed class WelcomeShell : IDisposable
 {
-    private static readonly TimeSpan ParkBound = TimeSpan.FromSeconds(30);
+    private readonly CancellationToken _fact = StaThread.Current;
+
+    /// <summary>How long the fact's thread pumps for a step of the open to
+    /// arrive or end. A parked phase waits for its release up to
+    /// <see cref="Parks.Bound"/>, past every fact's budget.</summary>
+    private static readonly TimeSpan PumpBound = TimeSpan.FromSeconds(30);
 
     /// <summary>How long <see cref="Dispose"/> pumps after the close for WPF
     /// to raise Unloaded through the closed window.</summary>
@@ -231,26 +236,26 @@ internal sealed class WelcomeShell : IDisposable
     /// <summary>Pump until a Files tree read waits at its gate.</summary>
     public void WaitForTheTreePark() =>
         Assert.True(
-            PumpedDispatcher.PumpUntil(() => _treeEntered.IsSet, ParkBound),
+            PumpedDispatcher.PumpUntil(() => _treeEntered.IsSet, PumpBound),
             "the Files tree never read on its worker");
 
     /// <summary>Pump until the open's session phase waits at its gate.</summary>
     public void WaitForTheOpenSessionPark() =>
         Assert.True(
-            PumpedDispatcher.PumpUntil(() => _openSessionEntered.IsSet, ParkBound),
+            PumpedDispatcher.PumpUntil(() => _openSessionEntered.IsSet, PumpBound),
             "the open never reached its open-session phase");
 
     /// <summary>Pump until the open's scan phase waits at its gate.</summary>
     public void WaitForTheScanPark() =>
         Assert.True(
-            PumpedDispatcher.PumpUntil(() => _scanEntered.IsSet, ParkBound),
+            PumpedDispatcher.PumpUntil(() => _scanEntered.IsSet, PumpBound),
             "the open never reached its scan phase");
 
     /// <summary>Pump until no open runs, then settle.</summary>
     public void WaitForTheOpenToEnd()
     {
         Assert.True(
-            PumpedDispatcher.PumpUntil(() => !Lifecycle.IsBusy && !Lifecycle.IsOpening, ParkBound),
+            PumpedDispatcher.PumpUntil(() => !Lifecycle.IsBusy && !Lifecycle.IsOpening, PumpBound),
             "the open never ended");
         Settle();
     }
@@ -270,9 +275,9 @@ internal sealed class WelcomeShell : IDisposable
         return changes;
     }
 
-    private static void Park(ManualResetEventSlim gate, string what)
+    private void Park(ManualResetEventSlim gate, string what)
     {
-        if (!gate.Wait(ParkBound))
+        if (!Parks.Hold(gate, _fact))
         {
             throw new TimeoutException($"{what} was never released");
         }
@@ -285,7 +290,7 @@ internal sealed class WelcomeShell : IDisposable
             ReleaseParks();
             ReleaseTheTree();
             // A window whose open still runs refuses its own close.
-            _ = PumpedDispatcher.PumpUntil(() => !Lifecycle.IsBusy, ParkBound);
+            _ = PumpedDispatcher.PumpUntil(() => !Lifecycle.IsBusy, PumpBound);
             Shell.Close();
             LetTheWindowGo();
         }

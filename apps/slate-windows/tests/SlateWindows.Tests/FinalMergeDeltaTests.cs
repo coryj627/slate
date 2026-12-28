@@ -461,6 +461,7 @@ public sealed class FinalMergeDeltaTests
     /// <see cref="Second"/> until <see cref="ReleaseSecond"/>.</summary>
     private sealed class ParkedLoads : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly PumpedSaveReentrancyTests.Host _host;
         private int _loads;
         private bool _firstRanOut;
@@ -485,7 +486,7 @@ public sealed class FinalMergeDeltaTests
                             break;
                         case 2:
                             Second.Set();
-                            _ = ReleaseSecond.Wait(Parks.Bound);
+                            _ = Parks.Hold(ReleaseSecond, _fact);
                             break;
                     }
                 }

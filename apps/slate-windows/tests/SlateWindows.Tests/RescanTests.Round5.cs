@@ -223,6 +223,7 @@ public sealed partial class RescanTests
     [Fact]
     public void AReloadedReadingNotesProjectionHoldsTheDocumentReSync() => RunSta(() => PumpedDispatcher.Run(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var w = new BackgroundReadingWorkspace("reading-reload-parked");
         File.WriteAllText(Path.Combine(w.Root, "host.md"), "# Host\n\n![[embedded]]\n\nChanged outside Slate.\n");
         using (var scan = new CancelToken())
@@ -235,7 +236,7 @@ public sealed partial class RescanTests
         w.HostTab.ReadingCreatedForTests = reading => reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
             return null;
         };
         using var cancellation = new CancellationTokenSource();
@@ -296,6 +297,7 @@ public sealed partial class RescanTests
     [Fact]
     public void AReloadedReadingNotesProjectionTakesTheRunsToken() => RunSta(() => PumpedDispatcher.Run(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var w = new BackgroundReadingWorkspace("reading-reload-cancelled");
         File.WriteAllText(Path.Combine(w.Root, "host.md"), "# Host\n\n![[embedded]]\n\nChanged outside Slate.\n");
         using (var scan = new CancelToken())
@@ -312,7 +314,7 @@ public sealed partial class RescanTests
             reading.FetchFaultForTests = () =>
             {
                 parked.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
                 return null;
             };
         };

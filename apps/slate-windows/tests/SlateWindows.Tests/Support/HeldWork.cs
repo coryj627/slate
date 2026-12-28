@@ -27,23 +27,41 @@ internal sealed class HeldWork : IDisposable
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Action<Action?> _install;
     private readonly TimeSpan _bound;
+    private readonly CancellationToken _fact;
+    private readonly TimeSpan _arrival;
     private int _entered;
     private int _inside;
     private int _timedOut;
     private int _uninstalled;
 
+    /// <summary>How long <see cref="WaitUntilEntered"/> waits for a worker
+    /// to reach the hold when the fact names no arrival limit, whatever the
+    /// hold's own limit: a fact whose work never starts fails in seconds,
+    /// not at the hold's limit.</summary>
+    internal static readonly TimeSpan ArrivalBound = TimeSpan.FromSeconds(10);
+
     /// <summary>Hold the work behind the seam <paramref name="install"/>
-    /// sets — at most <paramref name="bound"/> (10 s) per worker.</summary>
-    public HeldWork(Action<Action?> install, TimeSpan? bound = null)
+    /// sets, at most <paramref name="bound"/> per worker. The default is
+    /// <see cref="Parks.Bound"/>, past every fact's budget, so a hold does
+    /// not run out under a fact that is still running.
+    /// <paramref name="arrival"/> is how long <see cref="WaitUntilEntered"/>
+    /// waits for a worker, <see cref="ArrivalBound"/> by default; a fact
+    /// whose worker arrives only after slow setup names a longer one.</summary>
+    public HeldWork(Action<Action?> install, TimeSpan? bound = null, TimeSpan? arrival = null)
     {
         _install = install;
-        _bound = bound ?? TimeSpan.FromSeconds(10);
+        _bound = bound ?? Parks.Bound;
+        // The fact's timeout token, taken where the hold is built: a fact
+        // that times out lets its held worker go.
+        _fact = StaThread.Current;
+        _arrival = arrival ?? ArrivalBound;
         Hook = Wait;
         install(Hook);
     }
 
     /// <summary>The seam's hook: waits for <see cref="Release"/>, at most
-    /// the bound, and records a wait that ran out.</summary>
+    /// the bound or until its fact times out, and records a wait that
+    /// ended unreleased.</summary>
     public Action Hook { get; }
 
     /// <summary>Whether a worker has reached the hook.</summary>
@@ -55,7 +73,7 @@ internal sealed class HeldWork : IDisposable
         Volatile.Write(ref _entered, 1);
         try
         {
-            if (!_released.Task.Wait(_bound))
+            if (!Parks.Hold(_released.Task, _fact, _bound))
             {
                 Volatile.Write(ref _timedOut, 1);
             }
@@ -67,11 +85,11 @@ internal sealed class HeldWork : IDisposable
     }
 
     /// <summary>Fails the fact unless a worker reaches the hook within the
-    /// bound — so the fact's "not yet" assertions run against work that is
-    /// really held, not work that has not started.</summary>
+    /// hold's arrival limit, so the fact's "not yet" assertions run against
+    /// work that is really held, not work that has not started.</summary>
     public void WaitUntilEntered() =>
         Assert.True(
-            SpinWait.SpinUntil(() => Entered, _bound),
+            SpinWait.SpinUntil(() => Entered, _arrival),
             "the work never reached its hold");
 
     /// <summary>Let the held work go, and take the hook off its seam so

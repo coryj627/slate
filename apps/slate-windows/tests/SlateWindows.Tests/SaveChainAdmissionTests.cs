@@ -51,6 +51,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void AHistoryRestoreStartedUnderAnAdmittedSaveWaitsThenRestoresOverTheSavedBytes() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Vault("restore-behind-save", ("a.md", "v0\n"));
         (WorkspaceTabViewModel tab, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h);
         using var parked = new ManualResetEventSlim();
@@ -58,7 +59,7 @@ public sealed class SaveChainAdmissionTests
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -108,6 +109,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void AHistoryRestoreNeverSilencesTheSaveItWaitedFor() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Vault("restore-keeps-save", ("a.md", "v0\n"));
         (WorkspaceTabViewModel tab, HistoryVersionRow v1, _) = RestoreSetup(h);
         using var saveParked = new ManualResetEventSlim();
@@ -117,12 +119,12 @@ public sealed class SaveChainAdmissionTests
         tab.SaveWriteHookForTests = () =>
         {
             saveParked.Set();
-            _ = saveRelease.Wait(Parks.Bound);
+            _ = Parks.Hold(saveRelease, fact);
         };
         h.Workspace.HistoryRestoreHookForTests = () =>
         {
             restoreParked.Set();
-            _ = restoreRelease.Wait(Parks.Bound);
+            _ = Parks.Hold(restoreRelease, fact);
         };
         try
         {
@@ -167,6 +169,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void AHistoryRestoreThatFindsItsTabDirtyWhenItStartsRefusesAndWritesNothing() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Vault("restore-finds-dirty", ("a.md", "v0\n"));
         (WorkspaceTabViewModel tab, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h);
         using var parked = new ManualResetEventSlim();
@@ -174,7 +177,7 @@ public sealed class SaveChainAdmissionTests
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -485,6 +488,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void ASaveStartedUnderAnAdmittedRestoreWaitsForTheRestoresPublication() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Vault("save-behind-restore", ("a.md", "v0\n"));
         (WorkspaceTabViewModel tab, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h);
         using var parked = new ManualResetEventSlim();
@@ -492,7 +496,7 @@ public sealed class SaveChainAdmissionTests
         h.Workspace.HistoryRestoreHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -530,6 +534,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void ADirtySaveQueuedBehindARestoreReportsAConflictAndOverwritesNothing() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Vault("dirty-save-behind-restore", ("a.md", "v0\n"));
         (WorkspaceTabViewModel tab, HistoryVersionRow v1, _) = RestoreSetup(h);
         using var parked = new ManualResetEventSlim();
@@ -537,7 +542,7 @@ public sealed class SaveChainAdmissionTests
         h.Workspace.HistoryRestoreHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -567,6 +572,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void TheUnadmittedReloadStillKeepsATabWithAnAdmittedSave() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Vault("unadmitted-reload", ("a.md", "v0\n"));
         WorkspaceTabViewModel tab = h.Open("a.md");
         using var parked = new ManualResetEventSlim();
@@ -574,7 +580,7 @@ public sealed class SaveChainAdmissionTests
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -614,6 +620,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void ATemplatesSamePathReloadWaitsForTheNotesAdmittedSave() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Vault(
             "template-behind-save",
             ("Templates/Plain.md", "# {{title}}\n\nCafé {{cursor}}end\n"),
@@ -625,7 +632,7 @@ public sealed class SaveChainAdmissionTests
         ghost.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -1106,6 +1113,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void APanelToggleWhoseNoteIsRenamedBeforeItPublishesStillReconcilesTheRenamedTab() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using IDisposable envLock = EnvFaultLock.Acquire();
         const string path = "cb14-renamed-midflight.md";
         const string renamed = "cb14-renamed-after.md";
@@ -1118,7 +1126,7 @@ public sealed class SaveChainAdmissionTests
         tab.TaskToggleReadBackFaultForTests = () =>
         {
             entered.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb14-renamed-midflight");
         try
@@ -1167,6 +1175,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void APanelToggleThatFailsAfterItsWriteStillReconcilesATabRenamedBeforeItPublishes() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         const string path = "cb14-failed-renamed.md";
         const string renamed = "cb14-failed-renamed-after.md";
         using var h = new Vault("cb14-failed-renamed", (path, TaskNote));
@@ -1179,7 +1188,7 @@ public sealed class SaveChainAdmissionTests
         tab.TaskToggleBeforePublishForTests = () =>
         {
             entered.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -1223,6 +1232,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void APanelToggleThatSucceedsStillReconcilesATabRenamedBeforeItPublishes() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         const string path = "cb14-toggled-renamed.md";
         const string renamed = "cb14-toggled-renamed-after.md";
         (Vault h, WorkspaceTabViewModel a, WorkspaceTabViewModel b) = TwoTabsOnATaskNote("cb14-toggled-renamed", path);
@@ -1237,7 +1247,7 @@ public sealed class SaveChainAdmissionTests
             a.TaskToggleBeforePublishForTests = () =>
             {
                 entered.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
             };
             try
             {
@@ -1278,6 +1288,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void ARenamedTabsThrowingReconcileSentenceStillLetsTheCompletionSayItLanded() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using IDisposable envLock = EnvFaultLock.Acquire();
         const string path = "cb14-renamed-throws.md";
         const string renamed = "cb14-renamed-throws-after.md";
@@ -1299,7 +1310,7 @@ public sealed class SaveChainAdmissionTests
         tab.TaskToggleReadBackFaultForTests = () =>
         {
             entered.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb14-renamed-throws");
         try
@@ -2085,6 +2096,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void ASaveStartedUnderAnAdmittedPropertyWriteWaitsForItsCompletion() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var peers = new Peers("save-behind-prop");
         PropertyRowViewModel status = peers.Row("status");
         using var parked = new ManualResetEventSlim();
@@ -2096,7 +2108,7 @@ public sealed class SaveChainAdmissionTests
             {
                 _ = Interlocked.Increment(ref writes);
                 parked.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
             };
         }
         try
@@ -4377,6 +4389,7 @@ public sealed class SaveChainAdmissionTests
     [Fact]
     public void TeardownJoinsAnAdmittedRestoreAndPropertyWrite() => StaThread.RunPumped(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "admitted-teardown");
         File.WriteAllText(Path.Combine(fixture.Root, "a.md"), "v0\n");
         File.WriteAllText(Path.Combine(fixture.Root, "b.md"), Note);
@@ -4409,7 +4422,7 @@ public sealed class SaveChainAdmissionTests
         restoring.HistoryRestoreHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
             Thread.Sleep(200);
             Volatile.Write(ref workerFinished, true);
         };
@@ -4448,7 +4461,7 @@ public sealed class SaveChainAdmissionTests
         b.SaveWriteHookForTests = () =>
         {
             saveParked.Set();
-            _ = saveRelease.Wait(Parks.Bound);
+            _ = Parks.Hold(saveRelease, fact);
         };
         try
         {
@@ -4463,7 +4476,7 @@ public sealed class SaveChainAdmissionTests
             header.RefreshReadHookForTests = () =>
             {
                 readParked.Set();
-                _ = readRelease.Wait(Parks.Bound);
+                _ = Parks.Hold(readRelease, fact);
             };
             saveRelease.Set();
             Assert.True(PumpedDispatcher.PumpUntil(() => readParked.IsSet, Hold), "the save's header refresh never read");
@@ -4495,7 +4508,7 @@ public sealed class SaveChainAdmissionTests
         c.PropertyWriteHookForTests = () =>
         {
             writeParked.Set();
-            _ = writeRelease.Wait(Parks.Bound);
+            _ = Parks.Hold(writeRelease, fact);
             Thread.Sleep(200);
             Volatile.Write(ref writeFinished, true);
         };
@@ -8453,6 +8466,7 @@ public sealed class SaveChainAdmissionTests
     /// and property writes counted on both tabs.</summary>
     private sealed class Peers : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly ManualResetEventSlim _saveParked = new();
         private readonly ManualResetEventSlim _saveRelease = new();
         private readonly ManualResetEventSlim _readRelease = new();
@@ -8535,7 +8549,7 @@ public sealed class SaveChainAdmissionTests
             B.SaveWriteHookForTests = () =>
             {
                 _saveParked.Set();
-                _ = _saveRelease.Wait(Parks.Bound);
+                _ = Parks.Hold(_saveRelease, _fact);
             };
             Task<bool> save = B.SaveAsync(
                 onSaved: () => H.Workspace.RefreshPropertiesFor(B.Path),
@@ -8563,7 +8577,7 @@ public sealed class SaveChainAdmissionTests
             Properties.RefreshReadHookForTests = () =>
             {
                 HeaderReadParked.Set();
-                _ = _readRelease.Wait(Parks.Bound);
+                _ = Parks.Hold(_readRelease, _fact);
                 if (Volatile.Read(ref _holdTheHeaderReadAtTeardown) && Teardown.Hold())
                 {
                     throw new IOException("the header's read ran after the fixture's session was gone (test seam)");

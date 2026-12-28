@@ -673,6 +673,7 @@ public sealed class W2EditorInteractionTests
     [InlineData("dispose")]
     public void AFollowsResolveIsTrackedAndCancelledWhereEveryRequestIs(string retire) => RunOnSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using InteractionFixture fixture = InteractionFixture.Create("# Source\n\n![[target#Destination]]\n");
         using VaultSession session = ScannedSession(fixture);
         var announcements = new List<A11yEvent>();
@@ -691,7 +692,7 @@ public sealed class W2EditorInteractionTests
                 if (worker is EditorInteractionWorkerKind.EmbedPreview && parking.IsSet)
                 {
                     parked.Set();
-                    _ = release.Wait(Parks.Bound);
+                    _ = Parks.Hold(release, fact);
                 }
                 return null;
             });
@@ -872,6 +873,7 @@ public sealed class W2EditorInteractionTests
     [Fact]
     public void AFollowThatProvesTheEmbedAskedForAgainAsksForNothingMore() => RunOnSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using InteractionFixture fixture = InteractionFixture.Create("# Source\n\n![[target#Destination]]\n\nTail.\n");
         using VaultSession session = ScannedSession(fixture);
         var announcements = new List<A11yEvent>();
@@ -891,7 +893,7 @@ public sealed class W2EditorInteractionTests
                 {
                     _ = Interlocked.Increment(ref resolves);
                     parked.Set();
-                    _ = release.Wait(Parks.Bound);
+                    _ = Parks.Hold(release, fact);
                 }
 
                 return null;
@@ -960,6 +962,7 @@ public sealed class W2EditorInteractionTests
     [Fact]
     public void AFollowThatProvesARewrittenAltAsksForTheEmbedAsItIsNow() => RunOnSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         const string embed = "![[photo.png|Profit 2025]]";
         using InteractionFixture fixture = InteractionFixture.Create($"# Source\n\n{embed}\n\nTail.\n");
         File.WriteAllBytes(Path.Combine(fixture.Root, "photo.png"), new byte[16]);
@@ -979,7 +982,7 @@ public sealed class W2EditorInteractionTests
                 if (worker is EditorInteractionWorkerKind.EmbedPreview)
                 {
                     parked.Set();
-                    _ = release.Wait(Parks.Bound);
+                    _ = Parks.Hold(release, fact);
                 }
 
                 return null;
@@ -1039,6 +1042,7 @@ public sealed class W2EditorInteractionTests
     [InlineData("Sales", false)]
     public void AFollowToAMarkdownImageAsksForItsRewrittenAlt(string alt, bool sameLength) => RunOnSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         const string embed = "![[photo.png|Profit 2025]]";
         string image = $"![{alt} 2025](photo.png)";
         Assert.True(
@@ -1062,7 +1066,7 @@ public sealed class W2EditorInteractionTests
                 if (worker is EditorInteractionWorkerKind.EmbedPreview)
                 {
                     parked.Set();
-                    _ = release.Wait(Parks.Bound);
+                    _ = Parks.Hold(release, fact);
                 }
 
                 return null;
@@ -1693,6 +1697,7 @@ public sealed class W2EditorInteractionTests
     [Fact]
     public void Deactivation_DropsDelayedCitationAndTerminalFailureState()
     {
+        CancellationToken fact = StaThread.Current;
         using InteractionFixture fixture = InteractionFixture.Create(
             "![[target#Destination]]\n[@doe]\n");
         using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
@@ -1715,7 +1720,7 @@ public sealed class W2EditorInteractionTests
                 if (kind is EditorInteractionWorkerKind.Citation)
                 {
                     citationStarted.Set();
-                    if (!releaseCitation.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseCitation, fact))
                     {
                         Volatile.Write(ref citationRanOut, true);
                     }
@@ -1766,7 +1771,7 @@ public sealed class W2EditorInteractionTests
                 }
                 Interlocked.Increment(ref artifactAttempts);
                 artifactStarted.Set();
-                if (!releaseArtifact.Wait(Parks.Bound))
+                if (!Parks.Hold(releaseArtifact, fact))
                 {
                     Volatile.Write(ref artifactRanOut, true);
                 }
@@ -1798,6 +1803,7 @@ public sealed class W2EditorInteractionTests
     [Fact]
     public void Disposal_StopsAllWorkerRetryLoopsWithoutTerminalAnnouncement()
     {
+        CancellationToken fact = StaThread.Current;
         using InteractionFixture fixture = InteractionFixture.Create(
             "![[target#Destination]]\n[@doe]\n");
         using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
@@ -1827,7 +1833,7 @@ public sealed class W2EditorInteractionTests
                     }
                     Interlocked.Increment(ref attempts);
                     started.Set();
-                    if (!release.Wait(Parks.Bound))
+                    if (!Parks.Hold(release, fact))
                     {
                         Volatile.Write(ref ranOut, true);
                     }

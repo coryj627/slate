@@ -459,6 +459,7 @@ public sealed partial class CommandPaletteTests
     [Fact]
     public void TheUnsavedChangesPromptOnCloseHearsNothingFromThePalette() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(1, "palette-close-prompt");
         var lane = new CommandPaletteWorkLane();
         var announced = new List<A11yEvent>();
@@ -559,7 +560,7 @@ public sealed partial class CommandPaletteTests
                 () =>
                 {
                     running.Set();
-                    return gate.Wait(Parks.Bound);
+                    return Parks.Hold(gate, fact);
                 },
                 CancellationToken.None);
             Assert.True(running.Wait(TimeSpan.FromSeconds(10)), "the lane never picked up the parking item");

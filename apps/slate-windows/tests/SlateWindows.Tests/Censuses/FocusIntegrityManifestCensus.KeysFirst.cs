@@ -46,6 +46,13 @@
 // turn such a control off under the keys (a refresh's or a rescan's deselect,
 // an in-place change of item, a find bar's mode switch). This census does not
 // judge other drivers (#1955).
+//
+// The witness's limit: a keys-first or stays-on witness is checked for naming
+// the site and calling the recorder, not for the recorder's root being the
+// site's control or one of its ancestors (#1955
+// comment 7069935142). A witness that records the keys leaving some other
+// control passes. The owner accepted this as a limit on 2026-12-24 (plan 47
+// CB-46).
 
 using System.Text.RegularExpressions;
 using System.Windows.Controls;

@@ -96,6 +96,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ARescanNeverReloadsOverAnAdmittedSave() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("rescan-over-save", ("x.md", "x0\n"));
         WorkspaceTabViewModel x = h.Open("x.md");
         x.Text = "x0\nsaved\n";
@@ -104,7 +105,7 @@ public sealed partial class RescanTests
         x.SaveWrittenHookForTests = () =>
         {
             written.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -143,6 +144,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ARescansReseatKeepsATabWithAnAdmittedSave() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("reseat-over-save", ("x.md", "x0\n"));
         if (!h.VolumeAliasesCase())
         {
@@ -156,7 +158,7 @@ public sealed partial class RescanTests
         x.SaveWriteHookForTests = () =>
         {
             writing.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -192,6 +194,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ACloseDuringARescanSpeaksOnlyTheClosesLine() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using Harness h = DependentsHarness("close-line");
         var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool started = false;
@@ -200,7 +203,7 @@ public sealed partial class RescanTests
             if (publishing == "bases")
             {
                 started = true;
-                await never.Task;
+                await never.Task.WaitAsync(Parks.Bound, fact);
             }
 
             await publish();
@@ -209,9 +212,17 @@ public sealed partial class RescanTests
         h.Events.Clear();
 
         Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.PumpUntil(() => started, "the bases publication parking");
-        h.Lifecycle.CloseVault();
-        h.PumpUntil(() => run.IsCompleted, "the closed rescan ending");
+        try
+        {
+            h.PumpUntil(() => started, "the bases publication parking");
+            h.Lifecycle.CloseVault();
+            h.PumpUntil(() => run.IsCompleted, "the closed rescan ending");
+        }
+        finally
+        {
+            // The close abandons the parked publication: its seam ends here.
+            _ = never.TrySetCanceled();
+        }
 
         A11yEvent spoken = Assert.Single(h.Events);
         Assert.IsType<A11yEvent.VaultClosed>(spoken);
@@ -221,13 +232,16 @@ public sealed partial class RescanTests
     private static void ParkTheFirstStage(
         Reading.ReadingContentViewModel reading,
         ManualResetEventSlim parked,
-        ManualResetEventSlim release) =>
+        ManualResetEventSlim release)
+    {
+        CancellationToken fact = StaThread.Current;
         reading.FetchStageHookForTests = stage =>
         {
             if (!parked.IsSet)
             {
                 parked.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
             }
         };
+    }
 }

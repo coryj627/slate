@@ -186,6 +186,7 @@ public sealed class BasesQueriesTests : IDisposable
     [Fact]
     public void ARefreshEndingAfterTheWorkspacesDispatcherShutDownDropsItsPublicationWithoutHangingOrThrowing() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         var workspace = new WorkspaceViewModel(
             _session, _fixture.Root, () => [], _announced.Add, startInteractionBackgroundWork: true);
         using var reading = new ManualResetEventSlim();
@@ -197,7 +198,7 @@ public sealed class BasesQueriesTests : IDisposable
             workspace.QueriesRefreshReadForTests = () =>
             {
                 reading.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
             };
 
             workspace.RefreshBaseQueries();
