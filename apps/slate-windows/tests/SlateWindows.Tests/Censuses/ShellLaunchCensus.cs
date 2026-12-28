@@ -194,11 +194,33 @@ public sealed class ShellLaunchCensus
         { "a launch in the teardown", "[Fact] public void F() => GateJourney.Run(\"f\", \"logs\", () => { }, () => { Start(); });", "outside" },
         { "a launch in the evidence", "[Fact] public void F() => GateJourney.Run(() => { Start(); return (\"f\", \"logs\"); }, () => { }, () => { });", "outside" },
         { "a launch in the journey of the evidence overload", "[Fact] public void F() => GateJourney.Run(() => (\"f\", \"logs\"), () => { Start(); }, () => { });", "inside" },
+        { "a launch in a teardown named before the journey", "[Fact] public void F() => GateJourney.Run(\"f\", \"logs\", teardown: () => { Start(); }, journey: () => { });", "outside" },
+        { "a launch in a journey named after the teardown", "[Fact] public void F() => GateJourney.Run(\"f\", \"logs\", teardown: () => { }, journey: () => { Start(); });", "inside" },
         { "a launch a journey hands to a task", "[Fact] public void F() => GateJourney.Run(\"f\", \"logs\", () => { System.Threading.Tasks.Task.Run(() => { Start(); }); }, () => { });", "outside" },
         { "a helper also handed on as a method group", "private static void Open() => Start(); [Fact] public void F() => GateJourney.Run(\"f\", \"logs\", () => { Open(); }, () => { }); [Fact] public void G() { Action launch = Open; launch(); }", "outside" },
         { "a helper also handed on through its type", "private static void Open() => Start(); [Fact] public void F() => GateJourney.Run(\"f\", \"logs\", () => { Open(); }, () => { }); [Fact] public void G() { Action launch = Planted.Open; launch(); }", "outside" },
         { "a helper whose name is also read as text", "private static void Open() => Start(); [Fact] public void F() => GateJourney.Run(nameof(Open), \"logs\", () => { Open(); }, () => { });", "inside" },
     };
+
+    /// <summary>A start info started twice is read at each start: one inside
+    /// the journey does not answer for one after it.</summary>
+    [Fact]
+    public void AStartInfoStartedAgainAfterItsJourneyIsOutside()
+    {
+        CompilationUnitSyntax root = CSharpSyntaxTree.ParseText(
+            PlantedOpening.Replace(
+                "private static Process Start() { var start = new ProcessStartInfo(SlateWindowsExe()); return Process.Start(start)!; }\n",
+                string.Empty,
+                StringComparison.Ordinal)
+            + "[Fact] public void F() { var start = new ProcessStartInfo(SlateWindowsExe()); "
+            + "GateJourney.Run(\"f\", \"logs\", () => { Process.Start(start); }, () => { }); Process.Start(start); }\n}\n").GetCompilationUnitRoot();
+        Assert.DoesNotContain(root.GetDiagnostics(), diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
+        (int launches, IReadOnlyList<string> failures) = LaunchesOutsideAJourney([("Planted.cs", root)]);
+
+        Assert.Equal(1, launches);
+        Assert.Contains("launches outside a journey", Assert.Single(failures), StringComparison.Ordinal);
+    }
 
     /// <summary>The walk on a planted source sees each branch as it reads
     /// the gate's own: a launch inside a journey passes, any other fails.</summary>
