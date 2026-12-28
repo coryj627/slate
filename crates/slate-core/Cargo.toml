@@ -42,8 +42,11 @@ notify = { workspace = true }
 # Math: LaTeX → MathML → MathCAT speech + braille. `include-zip`
 # bundles MathCAT's rule files into the binary so we don't need a
 # runtime file search path. Locked picks per `05` §2.4.
+# From 0.7.8 `include-zip` embeds only the rule directories whose features
+# are on. `rules-all` keeps every one, as before (#2154); without it the
+# binary holds English and UEB only, and no Nemeth.
 pulldown-latex = "0.8"
-mathcat = { version = "0.7.7", default-features = false, features = ["include-zip"] }
+mathcat = { version = "0.7.8", default-features = false, features = ["include-zip", "rules-all"] }
 
 # Code: tree-sitter + the 15 compiled-in grammar set per `05` §6.4.
 tree-sitter = "0.27"

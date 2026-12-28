@@ -2762,12 +2762,12 @@ UEB: ⠁⠰⠒⠃
 === extra-expressions.txt:140
 source: a \mathbin{∶} b
 MathML: <math display="inline"><mi>a</mi><mo>∶</mo><mi>b</mi></math>
-ClearSpeak Terse: eigh  to b
-ClearSpeak Medium: eigh is to b
-ClearSpeak Verbose: eigh is to b
-SimpleSpeak Terse: eigh  to b
-SimpleSpeak Medium: eigh is to b
-SimpleSpeak Verbose: eigh is to b
+ClearSpeak Terse: ratio eigh to b
+ClearSpeak Medium: the ratio of eigh to b
+ClearSpeak Verbose: the ratio of eigh to b
+SimpleSpeak Terse: ratio eigh to b
+SimpleSpeak Medium: the ratio of eigh to b
+SimpleSpeak Verbose: the ratio of eigh to b
 Nemeth: ⠁⠀⠐⠂⠀⠃
 UEB: ⠁⠒⠃
 === extra-expressions.txt:141
@@ -2784,12 +2784,12 @@ UEB: ⠁⠀⠐⠶⠀⠃⠐⠖⠉⠸⠀⠰⠙⠀⠐⠶⠀⠰⠑
 === extra-expressions.txt:142
 source: \|x\|_2
 MathML: <math display="inline"><mi>∥</mi><mi>x</mi><msub><mi>∥</mi><mn>2</mn></msub></math>
-ClearSpeak Terse: parallel to x parallel to 2
-ClearSpeak Medium: is parallel to x is parallel to sub 2
-ClearSpeak Verbose: is parallel to x is parallel to sub 2
-SimpleSpeak Terse: parallel to x parallel to 2
-SimpleSpeak Medium: is parallel to x is parallel to sub 2
-SimpleSpeak Verbose: is parallel to x is parallel to sub 2
+ClearSpeak Terse: 2 norm x
+ClearSpeak Medium: 2 norm of x
+ClearSpeak Verbose: the 2 norm of x
+SimpleSpeak Terse: 2 norm x
+SimpleSpeak Medium: 2 norm of x
+SimpleSpeak Verbose: the 2 norm of x
 Nemeth: ⠫⠇⠀⠭⠫⠇⠰⠆
 UEB: ⠼⠇⠀⠭⠼⠇⠰⠢⠼⠃
 === extra-expressions.txt:143
@@ -2806,23 +2806,23 @@ UEB: ⠰⠰⠣⠸⠳⠭⠸⠳⠜⠢⠏
 === extra-expressions.txt:144
 source: ||x||_p
 MathML: <math display="inline"><mi>|</mi><mi>|</mi><mi>x</mi><mi>|</mi><msub><mi>|</mi><mi>p</mi></msub></math>
-ClearSpeak Terse: absolute value of absolute value of x; sub p
-ClearSpeak Medium: the absolute value of the absolute value of x; sub p
-ClearSpeak Verbose: the absolute value of the absolute value of x, end absolute value; end absolute value, sub p
-SimpleSpeak Terse: absolute value absolute value x end absolute value sub p
-SimpleSpeak Medium: the absolute value of the absolute value of x end absolute value sub p
-SimpleSpeak Verbose: the absolute value of the absolute value of x end absolute value sub p
+ClearSpeak Terse: p norm x
+ClearSpeak Medium: p norm of x
+ClearSpeak Verbose: the p norm of x
+SimpleSpeak Terse: p norm x
+SimpleSpeak Medium: p norm of x
+SimpleSpeak Verbose: the p norm of x
 Nemeth: ⠳⠳⠭⠳⠳⠰⠏
 UEB: ⠰⠰⠣⠸⠳⠸⠳⠭⠸⠳⠸⠳⠜⠢⠏
 === extra-expressions.txt:145
 source: \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}^2
 MathML: <math display="inline"><msup><mrow><mo stretchy="true">(</mo><mtable class="menv-arraylike"><mtr><mtd><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr><mtr><mtd><mn>3</mn></mtd><mtd><mn>4</mn></mtd></mtr></mtable><mo stretchy="true">)</mo></mrow><mn>2</mn></msup></math>
-ClearSpeak Terse: TEMP NAME the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
-ClearSpeak Medium: TEMP NAME of the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
-ClearSpeak Verbose: TEMP NAME of the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; end matrix squared
-SimpleSpeak Terse: TEMP NAME the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
-SimpleSpeak Medium: TEMP NAME of the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
-SimpleSpeak Verbose: TEMP NAME of the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; end matrix squared
+ClearSpeak Terse: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
+ClearSpeak Medium: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
+ClearSpeak Verbose: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; end matrix squared
+SimpleSpeak Terse: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
+SimpleSpeak Medium: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
+SimpleSpeak Verbose: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; end matrix squared
 Nemeth: ⠠⠷⠼⠂⠀⠼⠆⠀⣍⠒⠀⠼⠲⠠⠾⠘⠆
 UEB: ⠠⠐⠣⠼⠁⠀⠼⠃⠠⠐⠜⠸⠀⠠⠐⠣⠼⠉⠀⠼⠙⠠⠐⠜⠔⠼⠃
 === extra-expressions.txt:146
@@ -2839,12 +2839,12 @@ UEB: ⠠⠨⠣⠁⠀⠃⠠⠨⠜⠸⠀⠠⠨⠣⠉⠀⠙⠠⠨⠜⠰⠔⠠⠞
 === extra-expressions.txt:147
 source: \begin{bmatrix} a & b \\ c & d \end{bmatrix}^{-1}
 MathML: <math display="inline"><msup><mrow><mo stretchy="true">[</mo><mtable class="menv-arraylike"><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr><mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable><mo stretchy="true">]</mo></mrow><mrow><mi>−</mi><mn>1</mn></mrow></msup></math>
-ClearSpeak Terse: TEMP NAME the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1 power
-ClearSpeak Medium: TEMP NAME of the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1 power
-ClearSpeak Verbose: TEMP NAME of the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; end matrix to the negative 1 power
-SimpleSpeak Terse: TEMP NAME the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1
-SimpleSpeak Medium: TEMP NAME of the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1
-SimpleSpeak Verbose: TEMP NAME of the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; end matrix to the negative 1
+ClearSpeak Terse: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1 power
+ClearSpeak Medium: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1 power
+ClearSpeak Verbose: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; end matrix to the negative 1 power
+SimpleSpeak Terse: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1
+SimpleSpeak Medium: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1
+SimpleSpeak Verbose: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; end matrix to the negative 1
 Nemeth: ⠠⠈⠷⠁⠀⠰⠃⠀⣍⠉⠀⠙⠠⠈⠾⠘⠤⠂
 UEB: ⠠⠨⠣⠁⠀⠃⠠⠨⠜⠸⠀⠠⠨⠣⠉⠀⠰⠰⠙⠠⠨⠜⠔⠣⠐⠤⠼⠁⠜
 === extra-expressions.txt:148
