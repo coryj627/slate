@@ -897,13 +897,24 @@ Context 'handed-phase guards' {
         (Get-Calls 'StopVmForce').Count | Should -Be 0
         $journal.Vms.Count | Should -Be 1
     }
-    It 'keeps waiting while the job stays queued, then retries after three timeouts' {
+    It 'keeps waiting while the job stays queued, then retries at the pickup deadline, which comes before three timeouts (#2134)' {
         $world.Jobs['1'] = [pscustomobject]@{ id = 1; run_id = 10; status = 'queued'; conclusion = $null; runner_name = $null }
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(320)
         $journal.Vms.Count | Should -Be 1
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(920)
         $journal.Vms.Count | Should -Be 0
         $journal.Retries['1'].Count | Should -Be 1
+        @($logs) | Should -Contain "[warn] ${name}: discard (not started within 10 min of provisioning)"
+    }
+    It 'retries after three timeouts when the pickup deadline is set past them (#2134)' {
+        $config['PickupDeadlineMinutes'] = 30
+        $world.Jobs['1'] = [pscustomobject]@{ id = 1; run_id = 10; status = 'queued'; conclusion = $null; runner_name = $null }
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(320)
+        $journal.Vms.Count | Should -Be 1
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(920)
+        $journal.Vms.Count | Should -Be 0
+        $journal.Retries['1'].Count | Should -Be 1
+        @($logs) | Should -Contain "[warn] ${name}: discard (unclaimed while the job stays queued)"
     }
     It 'checks for a claim at most once a minute' {
         # Nothing changes between ticks, and each check is two API calls.
@@ -940,6 +951,99 @@ Context 'handed-phase guards' {
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(330)
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(340)
         (Get-Calls 'GetGuestError').Count | Should -Be $reads
+    }
+    It 'gives up a VM whose job has not started ten minutes after provisioning, deletes its runner before the VM goes, and retries the job (#2134)' {
+        # Provisioned at t0 and handed off at t0+10s: the pickup deadline is t0+600s, counted from provisioning.
+        $world.Jobs['1'] = [pscustomobject]@{ id = 1; run_id = 10; status = 'queued'; conclusion = $null; runner_name = $null }
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(590)
+        $journal.Vms.ContainsKey($name) | Should -BeTrue -Because 'the deadline has not come'
+        (Get-Calls 'RemoveRunner').Count | Should -Be 0
+        # Ten seconds later, inside the claim check's once-a-minute gate: the deadline does not wait for the gate.
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(600)
+        $journal.Vms.ContainsKey($name) | Should -BeFalse
+        $journal.Retries['1'].Count | Should -Be 1
+        (Get-Calls 'RemoveRunner').Count | Should -Be 1
+        (Get-Calls 'RemoveRunner')[0].Args[0] | Should -Be 77
+        $order = @($script:calls | ForEach-Object { $_.Name })
+        $order.IndexOf('RemoveRunner') | Should -BeLessThan $order.IndexOf('StopVmForce') -Because 'the runner goes first, so no job can start on a VM that is going'
+        (Get-Calls 'CommitCache').Count | Should -Be 0
+        @($logs) | Should -Contain "[warn] ${name}: discard (not started within 10 min of provisioning)"
+    }
+    It 'never gives up a VM whose runner takes a job while <Case> is checked: GitHub refuses to delete a busy runner, and the VM, its cache and its job stay (#2134)' -ForEach @(
+        @{ Case = 'the pickup deadline'; At = 600; Status = 'queued' }
+        @{ Case = 'a job no longer queued'; At = 320; Status = 'completed' }
+    ) {
+        $world.Jobs['1'] = [pscustomobject]@{ id = 1; run_id = 10; status = $Status; conclusion = $null; runner_name = $null }
+        # The host reads the runner idle; a job starts on it before the delete, so GitHub refuses the delete.
+        $adapters.RemoveRunner = { param($id) & $script:record 'RemoveRunner' @($id)
+                                   $script:world.Runner = [pscustomobject]@{ status = 'online'; busy = $true }
+                                   throw 'GitHub API 422: Runner is still running a job' }
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds($At)
+        (Get-Calls 'RemoveRunner').Count | Should -Be 1 -Because 'the VM goes only once its runner is deleted'
+        $journal.Vms.ContainsKey($name) | Should -BeTrue
+        (Get-Calls 'StopVmForce').Count | Should -Be 0
+        (Get-Calls 'DiscardCache').Count | Should -Be 0
+        (Get-Calls 'RemoveVm').Count | Should -Be 0
+        $journal.Retries.Count | Should -Be 0
+        ($logs -join "`n") | Should -Match ([regex]::Escape("${name}: ") + '.*GitHub did not confirm the delete of its runner, so the VM stays')
+        # A minute later the claim check reads the runner busy: the job keeps its VM.
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds($At + 60)
+        $journal.Vms[$name].Claimed | Should -BeTrue
+        (Get-Calls 'RemoveRunner').Count | Should -Be 1
+        (Get-Calls 'StopVmForce').Count | Should -Be 0
+    }
+    It 'past the pickup deadline with the delete refused, checks the VM once at the deadline and then at most once a minute (#2134)' {
+        $world.Jobs['1'] = [pscustomobject]@{ id = 1; run_id = 10; status = 'queued'; conclusion = $null; runner_name = $null }
+        # GitHub keeps refusing the delete, and the runner keeps reading idle.
+        $adapters.RemoveRunner = { param($id) & $script:record 'RemoveRunner' @($id); throw 'GitHub API 500: Server Error' }
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(590)
+        (Get-Calls 'GetRunner').Count | Should -Be 1
+        # Ten seconds after a check: the deadline's first check does not wait for the gate.
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(600)
+        (Get-Calls 'GetRunner').Count | Should -Be 2
+        (Get-Calls 'RemoveRunner').Count | Should -Be 1
+        foreach ($at in 610, 620, 630, 640, 650) {
+            Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds($at)
+        }
+        (Get-Calls 'GetRunner').Count | Should -Be 2 -Because 'after the deadline''s check, the claim check is once a minute again'
+        (Get-Calls 'GetJob').Count | Should -Be 2
+        (Get-Calls 'RemoveRunner').Count | Should -Be 1
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(660)
+        (Get-Calls 'GetRunner').Count | Should -Be 3
+        (Get-Calls 'RemoveRunner').Count | Should -Be 2
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(670)
+        (Get-Calls 'RemoveRunner').Count | Should -Be 2
+        $journal.Vms.ContainsKey($name) | Should -BeTrue
+        (Get-Calls 'StopVmForce').Count | Should -Be 0
+        $journal.Retries.Count | Should -Be 0
+    }
+    It 'at the pickup deadline, gives up a VM whose runner GitHub no longer has, and leaves the delete to the teardown (#2134)' {
+        $world.Jobs['1'] = [pscustomobject]@{ id = 1; run_id = 10; status = 'queued'; conclusion = $null; runner_name = $null }
+        $world.Runner = $null
+        $adapters.RemoveRunner = { param($id) & $script:record 'RemoveRunner' @($id); throw 'GitHub API 404: Not Found' }
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(600)
+        $journal.Vms.ContainsKey($name) | Should -BeFalse
+        $journal.Retries['1'].Count | Should -Be 1
+        (Get-Calls 'RemoveRunner').Count | Should -Be 1 -Because 'only the teardown''s own delete, whose 404 it logs and passes'
+        @($logs) | Should -Contain "[warn] ${name}: discard (not started within 10 min of provisioning)"
+        @($logs) | Should -Contain "[warn] ${name}: RemoveRunner: GitHub API 404: Not Found"
+        ($logs -join "`n") | Should -Not -Match 'did not confirm the delete'
+    }
+    It 'retries the job exactly once when GitHub refuses the delete and accepts it a minute later (#2134)' {
+        $world.Jobs['1'] = [pscustomobject]@{ id = 1; run_id = 10; status = 'queued'; conclusion = $null; runner_name = $null }
+        $script:refusals = 1
+        $adapters.RemoveRunner = { param($id) & $script:record 'RemoveRunner' @($id)
+                                   if ($script:refusals -gt 0) { $script:refusals--; throw 'GitHub API 500: Server Error' } }
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(600)
+        $journal.Vms.ContainsKey($name) | Should -BeTrue
+        (Get-Calls 'RemoveRunner').Count | Should -Be 1
+        $journal.Retries.Count | Should -Be 0
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(660)
+        $journal.Vms.ContainsKey($name) | Should -BeFalse
+        (Get-Calls 'RemoveRunner').Count | Should -Be 2 -Because 'one delete for each attempt, and none from the teardown once the runner is gone'
+        @((Get-Calls 'RemoveRunner') | ForEach-Object { $_.Args[0] }) | Should -Be @(77, 77)
+        (Get-Calls 'StopVmForce').Count | Should -Be 1
+        $journal.Retries['1'].Count | Should -Be 1
     }
 }
 

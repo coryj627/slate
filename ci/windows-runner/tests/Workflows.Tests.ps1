@@ -18,7 +18,9 @@
 # checks (#1699): contracts 34, 35 and 38's in the app job, each with the test
 # that shows it catching its drift, and the parity matrix's in the docs census
 # job, and over the license-header lane's run of the header script's tests
-# (#1959).
+# (#1959), and over each home limit against the host's clock: the latest
+# pickup plus the job's timeout-minutes inside its lane's MaxMinutes plus the
+# grace, every number read from the host's own files (#2134).
 # YAML parsing happens on push (GitHub refuses a malformed workflow at the
 # first run); these tests pin the routing contract, the delete switch, the
 # gate and the pause themselves, and the path filters that make
@@ -1366,6 +1368,87 @@ Describe 'windows-ci-pilot.yml home candidate' {
         # A hosted build spent about 44 minutes before its app tests, and they ran 75 minutes before 120 cancelled them
         # (run 48371539603, attempt 2). GitHub-hosted jobs stop at 360.
         [int]$limit.Groups['other'].Value | Should -Be 180
+    }
+}
+
+Describe 'home limits against the host''s clock (#2134)' {
+    # The host starts a VM's clock at provisioning and forces the VM off at its lane's MaxMinutes plus the grace. A
+    # job's own clock starts at its pickup, so GitHub times a home job out first only when the latest pickup plus the
+    # job's timeout-minutes is at most MaxMinutes plus the grace. Every number here is the host's own: config.json
+    # as the loop loads it, the grace from the module, and each routed workflow's limits.
+    BeforeAll {
+        $script:hostModule = Join-Path $PSScriptRoot '..' 'SlateCiHost.psm1'
+        Import-Module $hostModule -Force
+        $script:hostConfig = Get-CiHostConfig -Path (Join-Path $PSScriptRoot '..' 'config.json')
+        $script:hostAst = [System.Management.Automation.Language.Parser]::ParseFile($hostModule, [ref]$null, [ref]$null)
+    }
+    It 'gives every routed job on a home label its timeout-minutes after the latest pickup, inside its lane''s MaxMinutes plus the grace' {
+        # The grace: Test-VmExpired's GraceMinutes default, which no call of it overrides.
+        $expired = $hostAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-VmExpired' }, $true)
+        $expired | Should -Not -BeNullOrEmpty
+        $graceParameter = @($expired.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'GraceMinutes' })
+        $graceParameter.Count | Should -Be 1
+        $grace = [int]$graceParameter[0].DefaultValue.Value
+        $calls = @($hostAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-VmExpired' }, $true))
+        $calls.Count | Should -BeGreaterThan 0
+        foreach ($call in $calls) { $call.Extent.Text | Should -Not -Match '-GraceMinutes' -Because 'the loop forces a VM off at the default grace' }
+        # The latest pickup, in whole minutes: the unclaimed wait's bound (the heartbeat timeout, three unclaimed
+        # timeouts from the handoff, and the once-a-minute claim check), or the pickup deadline when it is shorter.
+        $pickup = [int][math]::Ceiling(([int]$hostConfig.HeartbeatTimeoutSeconds + 3 * [int]$hostConfig.UnclaimedTimeoutSeconds + 60) / 60)
+        if ($hostConfig.Contains('PickupDeadlineMinutes')) { $pickup = [math]::Min($pickup, [int]$hostConfig.PickupDeadlineMinutes) }
+        $found = @()
+        $over = @()
+        $unread = @()
+        foreach ($path in @($hostConfig.RoutedWorkflows)) {
+            # Comment lines go first, as in the pilot's limit fact: an outdented one would end a job's block early.
+            $code = (Get-Content -Raw (Join-Path $PSScriptRoot '..' '..' '..' $path)) -replace '(?m)^[ \t]*#[^\n]*\n', ''
+            $jobsKey = [regex]::Match($code, '(?m)^jobs:[ \t]*\r?$')
+            $jobsKey.Success | Should -BeTrue -Because "$path has its jobs"
+            $jobs = $code.Substring($jobsKey.Index)
+            foreach ($key in [regex]::Matches($jobs, '(?m)^  (?<job>[A-Za-z0-9_-]+):[ \t]*\r?$')) {
+                $job = $key.Groups['job'].Value
+                $block = Get-JobBlock $jobs $job
+                $runsOn = [regex]::Match($block, '(?m)^    runs-on: (?<value>.+?)[ \t]*\r?$')
+                $label = $null
+                if ($runsOn.Success) { $label = [regex]::Match($runsOn.Groups['value'].Value, 'slate-win-(?<lane>[a-z]+)') }
+                if ($null -eq $label -or -not $label.Success) {
+                    # A home label the scan cannot tie to the job's single-line runs-on (a block-form runs-on, or a
+                    # label anywhere else in the job) would be a home job whose margin goes unread.
+                    if ($block.Contains('slate-win-')) { $unread += "$path job ${job}: names slate-win- outside a single-line runs-on" }
+                    continue
+                }
+                $lane = $label.Groups['lane'].Value
+                $hostConfig.Lanes.Contains($lane) | Should -BeTrue -Because "$path job $job names the home lane $lane"
+                # The predicate that picks the home label, for a limit that depends on it.
+                $homePick = [regex]::Match($runsOn.Groups['value'].Value, '^\$\{\{ (?<predicate>.+?) && ''slate-win-[a-z]+'' \|\| ')
+                # GitHub's own limit for a job without one.
+                $minutes = 360
+                $limit = [regex]::Match($block, '(?m)^    timeout-minutes: (?<value>.+?)[ \t]*\r?$')
+                if ($limit.Success) {
+                    $value = $limit.Groups['value'].Value
+                    $homeLimit = [regex]::Match($value, '^\$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| \d+ \}\}$')
+                    if ($value -match '^\d+$') { $minutes = [int]$value }
+                    elseif ($homeLimit.Success -and $homePick.Success -and $homeLimit.Groups['predicate'].Value -ceq $homePick.Groups['predicate'].Value) {
+                        $minutes = [int]$homeLimit.Groups['home'].Value
+                    } else {
+                        $unread += "$path job ${job}: timeout-minutes '$value' is neither a number nor chosen by the predicate that picks its home label"
+                        continue
+                    }
+                }
+                $cap = [int]$hostConfig.Lanes[$lane].MaxMinutes
+                $found += "$path $job"
+                if ($pickup + $minutes -gt $cap + $grace) {
+                    $over += "$path job $job (lane $lane): $pickup + $minutes = $($pickup + $minutes) > $cap + $grace"
+                }
+            }
+        }
+        ($unread -join '; ') | Should -BeNullOrEmpty -Because 'every home job''s runs-on and limit are read, none skipped'
+        foreach ($expected in '.github/workflows/windows.yml rust-tests', '.github/workflows/windows.yml windows', '.github/workflows/windows.yml windows-model-shard',
+            '.github/workflows/windows.yml flaui', '.github/workflows/nightly.yml windows-full-stress', '.github/workflows/windows-ci-pilot.yml build-app',
+            '.github/workflows/windows-ci-pilot.yml model-shard', '.github/workflows/windows-ci-pilot.yml shell') {
+            $found | Should -Contain $expected -Because 'the scan reads every routed job that can run on a home label'
+        }
+        ($over -join '; ') | Should -BeNullOrEmpty -Because "the latest pickup is $pickup min and the grace $grace min, and GitHub must time a home job out before the host forces its VM off"
     }
 }
 
