@@ -98,10 +98,7 @@ public sealed partial class SearchFieldPublicationTests
         string? missed = arranged.Missed();
         Assert.True(missed is null, missed);
         Assert.False(arranged.Grid.IsEditSessionOpen, $"after the switch ({route}) Notes.base's cell edit is still open");
-        SettleUntil(
-            host,
-            () => host.Read(EditedNote).Contains("status: doing", StringComparison.Ordinal),
-            $"after the switch ({route}) {EditedNote}'s status was never written as doing");
+        TheDraftIsWritten(host, $"after the switch ({route})");
         DrainTheBase(host, arranged.Edited);
         SettleUntil(
             host,
@@ -174,10 +171,7 @@ public sealed partial class SearchFieldPublicationTests
         string? missed = arranged.Missed();
         Assert.True(missed is null, missed);
         Assert.False(arranged.Grid.IsEditSessionOpen, "after the click Notes.base's cell edit is still open");
-        SettleUntil(
-            host,
-            () => host.Read(EditedNote).Contains("status: doing", StringComparison.Ordinal),
-            $"after the click {EditedNote}'s status was never written as doing");
+        TheDraftIsWritten(host, "after the click");
         DrainTheBase(host, arranged.Edited);
         SettleUntil(host, () => host.Announced.Any(IsACellOutcome), "after the click the base never said the cell's outcome");
         var saved = Assert.IsType<A11yEvent.BasesCellSaved>(Assert.Single(host.Announced, IsACellOutcome));
@@ -241,10 +235,7 @@ public sealed partial class SearchFieldPublicationTests
             took && Keyboard.FocusedElement is DependencyObject focused && Above<TabControl>(focused) is { } control && control.Items.Contains(noteTab),
             $"premise: the link refused the keys, or they went on to {Describe(Keyboard.FocusedElement)}, not into the second group");
         Assert.False(grid.IsEditSessionOpen, "after the link took the keys Notes.base's cell edit is still open");
-        SettleUntil(
-            host,
-            () => host.Read(EditedNote).Contains("status: doing", StringComparison.Ordinal),
-            $"after the link took the keys {EditedNote}'s status was never written as doing");
+        TheDraftIsWritten(host, "after the link took the keys");
         DrainTheBase(host, notes);
         SettleUntil(host, () => host.Announced.Any(IsACellOutcome), "after the link took the keys the base never said the cell's outcome");
         var saved = Assert.IsType<A11yEvent.BasesCellSaved>(Assert.Single(host.Announced, IsACellOutcome));
@@ -833,6 +824,24 @@ public sealed partial class SearchFieldPublicationTests
             "premise: Show Previous Tab did not bring Notes.base back in the same surface");
         DrainTheBase(host, notes);
         return new BasesTabs(group, surface, notes, notesTab, other, otherTab);
+    }
+
+    /// <summary>The edited note holds the draft once the base has said how the edit ended. The
+    /// note is not read before that: a save replaces it, and Windows refuses the replacement
+    /// while anything has the note open, so a wait that reads it again and again can refuse the
+    /// save it waits for (#1974). A miss names every event the shell announced since the switch:
+    /// an edit that ended as a cancel, a write that failed and a write that never ran each say
+    /// something else.</summary>
+    private static void TheDraftIsWritten(ShownShell host, string after)
+    {
+        PumpedDispatcher.PumpUntil(
+            () => host.Announced.Any(e => IsACellOutcome(e) || e is A11yEvent.BasesCellEditFailed or A11yEvent.BasesCellEditCanceled),
+            TimeSpan.FromSeconds(20));
+        Assert.True(
+            host.Read(EditedNote).Contains("status: doing", StringComparison.Ordinal),
+            $"{after} {EditedNote}'s status was never written as doing; the shell announced [{string.Join("; ", host.Announced)}] and the keys are on {Describe(Keyboard.FocusedElement)}");
+        host.Settle();
+        host.Settle();
     }
 
     /// <summary>The reader on <paramref name="path"/>'s row opens the cell edit in the column
