@@ -2229,7 +2229,7 @@ The evidence lives in three places, for three lengths of time:
 | Evidence | Where | Kept |
 |---|---|---|
 | The timeout's message | the job's log | 90 days |
-| The dump and the TRX | the artifact `slate-windows-app-results-<run>-<attempt>` | 7 days |
+| The dump and the TRX | the artifact `slate-windows-app-results-<run>-<attempt>`, in the folder of the part that ran the fact (`scripts/windows/unit-test-parts.json`) | 7 days |
 | The host's side | `C:\slate-ci\logs\orchestrator-<yyyy-MM-dd>.log` | 30 days |
 
 The host's log exists on the host alone and is deleted after 30 days

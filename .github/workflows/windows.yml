@@ -1002,6 +1002,14 @@ jobs:
       # gains a secret, a token or an id-token grant.
       # #1945: the census tier runs only the tests tagged tier=census, the
       # ones that read the census-only paths; the full lane runs them all.
+      #
+      # The suite runs in parts, one test process for each part of
+      # scripts/windows/unit-test-parts.json, at once and from the one build:
+      # one process alone mostly waits, and took 62 to 67 minutes. The file
+      # says which class runs where. The script fails the step when a listed
+      # test has no result or two parts ran it, and when a test skips on a
+      # desktop of its part's own. Each part's log, results and dumps are in
+      # slate-app-results\<part>.
       - name: Test
         env:
           SLATE_STA_DUMP_DIR: '${{ runner.temp }}\slate-app-results'
@@ -1012,18 +1020,17 @@ jobs:
           TEST_FILTER: ${{ needs.changes.outputs.scope == 'census' && 'tier=census&FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark' || 'FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark' }}
         run: >-
           pwsh -NoProfile -File scripts/windows/guard-device-state.ps1 --
+          python -I scripts/windows/run_tests_in_parts.py scripts/windows/unit-test-parts.json
+          "$env:TEST_FILTER" "${{ runner.temp }}\slate-app-results"
           dotnet test apps/slate-windows/tests/SlateWindows.Tests/SlateWindows.Tests.csproj
           --configuration Release --no-build
-          --filter "$env:TEST_FILTER"
-          --logger "trx;LogFileName=slate-windows-app.trx"
-          --results-directory "${{ runner.temp }}\slate-app-results"
           --blame-hang-timeout 10m --blame-hang-dump-type mini
 
       # #1945: a filter that matches nothing passes, so the results must show
       # that every type scripts/check_windows_census_trait.py requires the
       # trait on ran. In both scopes, so a full run exercises the check too.
       - name: Every test type that reads a census-only path ran
-        run: python -I scripts/check_windows_census_trait.py --trx '${{ runner.temp }}\slate-app-results\slate-windows-app.trx'
+        run: python -I scripts/check_windows_census_trait.py --trx '${{ runner.temp }}\slate-app-results'
 
       # #1331: the device-state guard both test steps run under, and the
       # field-pass launcher, are tested where they run: on Windows, through
@@ -1048,6 +1055,8 @@ jobs:
           python -I -m unittest discover -v -s scripts/tests -p test_foreground_sampler.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -I -m unittest discover -v -s scripts/tests -p test_wer_dumps.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I -m unittest discover -v -s scripts/tests -p test_run_tests_in_parts.py
 
       - name: Stop the foreground sampler and show what held the foreground (#1680)
         if: ${{ always() }}
