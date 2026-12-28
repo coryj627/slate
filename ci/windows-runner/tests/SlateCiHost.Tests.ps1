@@ -532,6 +532,34 @@ Describe 'Get-CiHostConfig' {
         $cfg | ConvertTo-Json -Depth 5 | Set-Content $p
         { Get-CiHostConfig -Path $p } | Should -Throw '*BreakerCooldownSeconds*'
     }
+    It 'reads a pickup deadline of 10 minutes, from the repository config and by default when the file predates the key, and rejects a bad value (#2134)' {
+        (Get-CiHostConfig -Path (Join-Path $PSScriptRoot '..' 'config.json')).PickupDeadlineMinutes | Should -Be 10
+        $cfg = Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json -AsHashtable
+        $cfg.Remove('PickupDeadlineMinutes')
+        $p = Join-Path $TestDrive 'old-pickup.json'; $cfg | ConvertTo-Json -Depth 5 | Set-Content $p
+        (Get-CiHostConfig -Path $p).PickupDeadlineMinutes | Should -Be 10
+        foreach ($bad in 0, 2.5, 'soon') {
+            $cfg['PickupDeadlineMinutes'] = $bad
+            $cfg | ConvertTo-Json -Depth 5 | Set-Content $p
+            { Get-CiHostConfig -Path $p } | Should -Throw '*PickupDeadlineMinutes*' -Because "$bad"
+        }
+    }
+    It 'refuses a pickup deadline that does not outlast the heartbeat timeout by more than two minutes (#2134)' {
+        $cfg = Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json -AsHashtable
+        $p = Join-Path $TestDrive 'short-pickup.json'
+        # 180 s for the heartbeat, then 120 s for the runner to start and take its job: 5 minutes leaves none, 6 do.
+        $cfg['PickupDeadlineMinutes'] = 5
+        $cfg | ConvertTo-Json -Depth 5 | Set-Content $p
+        { Get-CiHostConfig -Path $p } | Should -Throw '*PickupDeadlineMinutes*HeartbeatTimeoutSeconds*'
+        $cfg['PickupDeadlineMinutes'] = 6
+        $cfg | ConvertTo-Json -Depth 5 | Set-Content $p
+        (Get-CiHostConfig -Path $p).PickupDeadlineMinutes | Should -Be 6
+        # A longer heartbeat timeout needs a longer deadline: 480 s and 120 s fill the default 10 minutes.
+        $cfg['PickupDeadlineMinutes'] = 10
+        $cfg['HeartbeatTimeoutSeconds'] = 480
+        $cfg | ConvertTo-Json -Depth 5 | Set-Content $p
+        { Get-CiHostConfig -Path $p } | Should -Throw '*PickupDeadlineMinutes*HeartbeatTimeoutSeconds*'
+    }
 }
 
 Describe 'Journal' {
@@ -855,6 +883,8 @@ Describe 'Test-RecentlyAt' {
         @{ Case = 'null'; Value = $null; Expected = $false }
         @{ Case = 'an empty string'; Value = ''; Expected = $false }
         @{ Case = 'a value that does not parse'; Value = 'garbage'; Expected = $false }
+        @{ Case = 'one second in the future, as after a clock set back'; Value = '2026-10-11T12:00:01.0000000+00:00'; Expected = $false }
+        @{ Case = 'this instant'; Value = '2026-10-11T12:00:00.0000000+00:00'; Expected = $true }
         @{ Case = '59 s ago'; Value = '2026-10-11T11:59:01.0000000+00:00'; Expected = $true }
         @{ Case = '60 s ago'; Value = '2026-10-11T11:59:00.0000000+00:00'; Expected = $false }
         @{ Case = '61 s ago'; Value = '2026-10-11T11:58:59.0000000+00:00'; Expected = $false }
