@@ -84,7 +84,7 @@ internal sealed partial class FilesSidebarViewModel
                 $"Links in {failed.Count} "
                 + $"{(failed.Count == 1 ? "note" : "notes")} could not "
                 + "be updated.",
-                A11yPriority.High));
+                A11yPriority.Medium));
         }
 
         return report.Rewritten
@@ -313,7 +313,7 @@ internal sealed partial class FilesSidebarViewModel
 
     /// <summary>The mutation result channel (codex round 1): Status
     /// carries the sentence PLUS any failure detail (the paths stay
-    /// inspectable); speech carries the sentence only — the High
+    /// inspectable); speech carries the sentence only, since the
     /// failure announcement already spoke, and reading a path list
     /// aloud twice is noise.</summary>
     private void ReportMutationResult(string sentence)

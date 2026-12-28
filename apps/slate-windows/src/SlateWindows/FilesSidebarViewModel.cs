@@ -4359,7 +4359,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         HoldStatusForPendingPublication();
 
         // W0.5-3 residue: Windows sidebar availability/error copy.
-        _announce(new A11yEvent.HostComposed(message, A11yPriority.High));
+        _announce(new A11yEvent.HostComposed(message, A11yPriority.Medium));
     }
 
     /// <summary>A result, shown and said. <paramref name="priority"/> is
