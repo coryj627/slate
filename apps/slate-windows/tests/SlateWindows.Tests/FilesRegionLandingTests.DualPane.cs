@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
+using uniffi.slate_uniffi;
 
 namespace SlateWindows.Tests;
 
