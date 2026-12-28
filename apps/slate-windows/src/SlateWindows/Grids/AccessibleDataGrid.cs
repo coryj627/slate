@@ -152,6 +152,11 @@ internal sealed class AccessibleDataGrid : UserControl
         _grid.ContextMenuOpening += OnContextMenuOpening;
         _grid.LoadingRow += OnLoadingRow;
         _grid.UnloadingRow += OnUnloadingRow;
+        // Plan 47 CB-46 (#2177): a view that leaves the window's tree with a cell edit open (a
+        // split, a split collapsing, a vault's close) ends the edit as a cancel, and a grid that
+        // comes back is read-only again.
+        Unloaded += (_, _) => EndTheEditTheTreeTookAway();
+        Loaded += (_, _) => RestoreAfterTheTreeTookTheEdit();
         // W7-7 PR 4 (#1247, R-5; codex round 5): a publication under the
         // keys — rows filling the empty grid that is its own stop, or a Bind
         // that destroyed the reader's cell and left the keys on the bare grid
@@ -1808,7 +1813,88 @@ internal sealed class AccessibleDataGrid : UserControl
         };
     }
 
-    private void CommitEdit(string text, GridEditCommitNavigation navigation)
+    /// <summary>Plan 47 CB-46 (#2177): ends an open edit by committing its text, as Enter
+    /// does, for a surface whose tab is switched away from. The keys go back to the edited cell
+    /// while the grid holds them: in WPF's default order a switch shows the next tab's content
+    /// before its header takes the keys, so they are still in the editor here. When they have
+    /// left the grid already, nothing takes them back.</summary>
+    internal void CommitTheEditBeforeAnotherDocument()
+    {
+        if (_editing && _activeEditor is { } editor)
+        {
+            CommitEdit(editor.Text, GridEditCommitNavigation.Leave, refocus: _grid.IsKeyboardFocusWithin);
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2177): ends an open edit as a cancel, for a surface whose tab is
+    /// closed, before WPF takes the grid out of the window's tree with the cell still editing.
+    /// The draft is dropped and the host says the edit was canceled.</summary>
+    internal void CancelTheEditBeforeItLeaves()
+    {
+        if (!_editing)
+        {
+            return;
+        }
+        Action? cancel = _editCancel;
+        _committing = true;
+        try
+        {
+            _grid.CancelEdit();
+        }
+        finally
+        {
+            _committing = false;
+        }
+        EndEditCore(refocus: false);
+        cancel?.Invoke();
+    }
+
+    /// <summary>Whether an edit ended as the grid left the window's tree, so the grid is made
+    /// read-only again, and a render held for the edit runs, if it comes back.</summary>
+    private bool _editTakenByTheTree;
+
+    /// <summary>Plan 47 CB-46 (#2177): an edit still open when the grid has left the window's
+    /// tree (its view replaced by a split, a split collapsing or a vault's close) ends as a
+    /// cancel. WPF has rebuilt the editing cell for no row by then, so the grid itself is left
+    /// alone until it comes back.</summary>
+    private void EndTheEditTheTreeTookAway()
+    {
+        if (!_editing)
+        {
+            return;
+        }
+        Action? cancel = _editCancel;
+        _editing = false;
+        _pendingDraft = null;
+        _editTakenByTheTree = true;
+        if (_activeEditor is { } editor)
+        {
+            editor.PreviewKeyDown -= OnEditorKeyDown;
+            _activeEditor = null;
+        }
+        cancel?.Invoke();
+    }
+
+    private void RestoreAfterTheTreeTookTheEdit()
+    {
+        if (!_editTakenByTheTree)
+        {
+            return;
+        }
+        _editTakenByTheTree = false;
+        if (!_editing)
+        {
+            _grid.IsReadOnly = true;
+            EditSessionEnded?.Invoke();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2177): whether an ending WPF makes itself, as the keys leave the
+    /// editor, commits the draft. The host answers; with no answer, or false, it cancels, as
+    /// before.</summary>
+    internal Func<bool>? NativeEndingCommits { get; set; }
+
+    private void CommitEdit(string text, GridEditCommitNavigation navigation, bool refocus = true)
     {
         if (!_editing)
         {
@@ -1832,7 +1918,7 @@ internal sealed class AccessibleDataGrid : UserControl
         {
             _committing = false;
         }
-        EndEditCore();
+        EndEditCore(refocus);
         if (item is not null && columnIndex >= 0)
         {
             commit?.Invoke(item, columnIndex, text, navigation);
@@ -1844,7 +1930,7 @@ internal sealed class AccessibleDataGrid : UserControl
     /// row*columnCount+column sequence, clamped at both ends.</summary>
     internal void MoveCurrentCell(GridEditCommitNavigation navigation)
     {
-        if (navigation == GridEditCommitNavigation.Stay
+        if (navigation is GridEditCommitNavigation.Stay or GridEditCommitNavigation.Leave
             || _grid.CurrentCell.Item is not { } item
             || !_items.Contains(item)
             || _grid.Columns.Count == 0)
@@ -1884,12 +1970,30 @@ internal sealed class AccessibleDataGrid : UserControl
         // on ANY cell bypassing the edit policy).
         if (_editing && !_committing)
         {
-            EndEditCore();
+            // Plan 47 CB-46 (#2177): WPF's own commit as the keys leave for another tab is a
+            // tab switch, which commits the draft when the host says so. WPF has dropped the
+            // current cell by now, so the row and column come from the ending itself. The row is
+            // read before the edit ends, and is one the grid still shows.
+            if (e.EditAction == DataGridEditAction.Commit
+                && _activeEditor is { } editor
+                && _editCommit is { } commit
+                && NativeEndingCommits?.Invoke() == true
+                && e.Row.Item is { } item
+                && _items.Contains(item)
+                && _grid.Columns.IndexOf(e.Column) is int columnIndex and >= 0)
+            {
+                string text = editor.Text;
+                EndEditCore(refocus: false, insideTheGridsEnding: true);
+                commit(item, columnIndex, text, GridEditCommitNavigation.Leave);
+                return;
+            }
+
+            EndEditCore(insideTheGridsEnding: true);
             _editCancel?.Invoke();
         }
     }
 
-    private void EndEditCore()
+    private void EndEditCore(bool refocus = true, bool insideTheGridsEnding = false)
     {
         _editing = false;
         _grid.IsReadOnly = true;
@@ -1901,10 +2005,27 @@ internal sealed class AccessibleDataGrid : UserControl
         // Focus returns to the CELL, not the grid (the reader's
         // position is what must survive an edit — the sort-restore
         // precedent).
-        if (_grid.CurrentCell.Item is { } item
+        if (refocus
+            && _grid.CurrentCell.Item is { } item
             && _grid.CurrentCell.Column is { } column)
         {
             _ = FocusCellElement(item, column);
+        }
+        if (insideTheGridsEnding)
+        {
+            // Plan 47 CB-46 (#2177): inside WPF's own ending a render held for the edit would
+            // clear the columns under the cell WPF is still ending, and WPF would go on with a
+            // cell that has no row. The render waits until WPF has finished.
+            _ = Dispatcher.InvokeAsync(
+                () =>
+                {
+                    if (!_editing)
+                    {
+                        EditSessionEnded?.Invoke();
+                    }
+                },
+                System.Windows.Threading.DispatcherPriority.Send);
+            return;
         }
         EditSessionEnded?.Invoke();
     }
@@ -2140,6 +2261,10 @@ internal enum GridEditCommitNavigation
     Stay,
     Next,
     Previous,
+
+    /// <summary>Plan 47 CB-46 (#2177): the reader left the edit by a tab switch. Nothing
+    /// moves, and a refused draft does not open the edit again.</summary>
+    Leave,
 }
 
 /// <summary>A substrate column: text cells generated from the column's
