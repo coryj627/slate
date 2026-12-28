@@ -57,8 +57,9 @@ public sealed class TestHostCrashDumpCensus
     /// lost its test process that way with no dump. Windows Error Reporting
     /// still sees such a crash, so each job that runs the suite arms its
     /// LocalDumps for the test processes before its test step, full dumps
-    /// into the folder it uploads, or reads back what the golden image armed
-    /// (#1903). The model shards had no arm before CB-43. The step is its name
+    /// into a staging folder beside its results that no upload takes, or
+    /// reads back what the golden image armed (#1903). The model shards had
+    /// no arm before CB-43. The step is its name
     /// and the script's call, nothing else: no <c>if:</c>,
     /// <c>continue-on-error:</c> or <c>env:</c> can skip or soften it.</summary>
     [Theory]
@@ -101,11 +102,12 @@ public sealed class TestHostCrashDumpCensus
         Assert.Equal(Array.IndexOf(steps, ArmStep) - 1, Array.IndexOf(steps, EndBuildServersStep));
     }
 
-    /// <summary>On a home VM WER writes into the folder the golden image
-    /// armed, which no upload takes, so after the test step each job moves
-    /// the dumps written in its test window into the folder it uploads (a
-    /// dump written before, by a Build process, stays on the VM: the plan
-    /// lead's ruling of 2026-11-29). It runs whatever the test step did, and
+    /// <summary>WER writes where no upload takes: on Namespace into the
+    /// staging folder the arm made beside the results, on a home VM into
+    /// the folder the golden image armed. So after the test step each job
+    /// moves the dumps written in its test window into the folder it
+    /// uploads (a dump written before, by a Build process, stays where it
+    /// is: the ruling of 2026-11-29). It runs whatever the test step did, and
     /// directly before the upload that carries the folder: in the shard,
     /// before the report upload, whose dumps are kept out, so the failed
     /// attempt's evidence carries them.</summary>

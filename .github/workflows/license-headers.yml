@@ -20,6 +20,7 @@ on:
       - '**/*.cs'
       - 'scripts/check-license-headers.sh'
       - 'scripts/apply-license-header.py'
+      - 'scripts/tests/test_apply_license_header.py'
       - '.github/workflows/license-headers.yml'
 
 permissions:
@@ -51,7 +52,8 @@ jobs:
     name: SPDX header present on every .rs/.swift
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
-    # No native toolchain or paid cache needed: bash and git suffice.
+    # No native toolchain or paid cache needed: bash, git and the
+    # image's python3 suffice.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -59,6 +61,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # #1959: the fixer's own tests run before the check, so a fixer
+      # that rewrites a file's line endings fails the lane.
+      - name: Test the header script
+        run: python3 -I -m unittest discover -v -s scripts/tests -p test_apply_license_header.py
 
       - name: Run check
         run: ./scripts/check-license-headers.sh
