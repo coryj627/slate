@@ -5173,7 +5173,10 @@ public sealed class TestWaitCensus
     // FactAttribute); a lambda handed as the body to StaThread.Run or
     // RunPumped, or to a member that hands its own delegate parameter to one
     // of them (one level); a lambda handed to PumpedDispatcher.Run or to an
-    // xUnit Assert method; a method that implements IDisposable.Dispose or
+    // xUnit Assert method; a lambda handed as the journey or the teardown to
+    // the gate's GateJourney.Run, which runs both on the calling thread, when
+    // the call itself stands where no park does (#1955); a method that
+    // implements IDisposable.Dispose or
     // IAsyncDisposable.DisposeAsync. Everything else is a park: a seam
     // lambda, a worker, a local function, a member of a double.
     //
@@ -6278,6 +6281,11 @@ public sealed class TestWaitCensus
         public static bool IsStaRun(IMethodSymbol method) =>
             method.Name is "Run" or "RunPumped" && IsMemberOf(method, "StaThread", "SlateWindows.Tests");
 
+        /// <summary>#1955: the gate's launch-and-teardown seam, which runs a
+        /// journey and its teardown on the thread that calls it.</summary>
+        public static bool IsGateJourneyRun(IMethodSymbol method) =>
+            method.Name == "Run" && IsMemberOf(method, "GateJourney", "SlateWindows.AccessibilityTests");
+
         private static bool IsPumpedRun(IMethodSymbol method) =>
             method.Name == "Run" && IsMemberOf(method, "PumpedDispatcher", "SlateWindows.Tests");
 
@@ -6670,6 +6678,12 @@ public sealed class TestWaitCensus
             if (IsStaRun(declared))
             {
                 return parameter?.Name == "body";
+            }
+            if (IsGateJourneyRun(declared))
+            {
+                // The seam runs both on the thread that calls it, so they
+                // are on the fact's thread only where the call is.
+                return parameter?.Name is "journey" or "teardown" && !IsParked(taking);
             }
             return parameter is not null && StaWrappers().Contains((declared, parameter.Ordinal));
         }
@@ -10250,6 +10264,11 @@ public sealed class TestWaitCensus
         { "a 30 s wait in a theory body", UnitProject, "[Theory] [InlineData(1)] public void F(int n) { _ = gate.Wait(TimeSpan.FromSeconds(30)); }", "clean" },
         { "in a lambda handed straight to StaThread.Run", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.Run(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
         { "in a lambda handed to StaThread.Run<T>", UnitProject, "[Fact] public void F() { int n = SlateWindows.Tests.StaThread.Run<int>(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); return 1; }); Assert.Equal(1, n); }", "clean" },
+        { "in a lambda handed to GateJourney.Run as its journey", GateProject, "[Fact] public void F() => SlateWindows.AccessibilityTests.GateJourney.Run(\"f\", \"logs\", () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }, () => { });", "clean" },
+        { "in a lambda handed to GateJourney.Run as its teardown", GateProject, "[Fact] public void F() => SlateWindows.AccessibilityTests.GateJourney.Run(\"f\", \"logs\", () => { }, () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
+        { "in a journey handed to GateJourney.Run from a helper", GateProject, "void Helper() => SlateWindows.AccessibilityTests.GateJourney.Run(\"f\", \"logs\", () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }, () => { });", "5a" },
+        { "in the evidence a fact hands GateJourney.Run", GateProject, "[Fact] public void F() => SlateWindows.AccessibilityTests.GateJourney.Run(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); return (\"f\", \"logs\"); }, () => { }, () => { });", "5a" },
+        { "a seam lambda inside a GateJourney.Run journey", GateProject, "[Fact] public void F() => SlateWindows.AccessibilityTests.GateJourney.Run(\"f\", \"logs\", () => { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }; }, () => { });", "5a" },
         { "a seam lambda inside a RunSta body", UnitProject, "[Fact] public void F() => RunSta(() => { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }; });", "5a" },
         { "in a local function inside a fact", UnitProject, "[Fact] public void F() { void Hold() { _ = gate.Wait(TimeSpan.FromSeconds(30)); } Hold(); }", "5a" },
         { "in a lambda handed to a two-level wrapper", UnitProject, "[Fact] public void F() => RunStaTwice(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "5a" },
