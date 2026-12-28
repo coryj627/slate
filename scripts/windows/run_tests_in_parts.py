@@ -107,7 +107,11 @@ def main(argv: list[str]) -> int:
             running.remove(entry)
             name, own, process, trx = entry
             print(trx.with_name("test.log").read_text(encoding="utf-8", errors="replace"))
-            rows = list(ElementTree.parse(trx).iterfind(".//{*}UnitTestResult")) if trx.exists() else []
+            try:
+                rows = list(ElementTree.parse(trx).iterfind(".//{*}UnitTestResult")) if trx.exists() else []
+            except (ElementTree.ParseError, OSError) as failure:  # the other parts still run to their end
+                rows = []
+                problems.append(f"part {name} left results that cannot be read: {failure}")
             skipped = [row.get("testName") for row in rows if row.get("outcome") == "NotExecuted"]
             print(f"part {name}: exit {process.returncode}, {len(rows)} results, {len(skipped)} skipped, "
                   f"{(time.monotonic() - began) / 60:.1f} min", flush=True)
