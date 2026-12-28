@@ -629,6 +629,528 @@ public sealed class ReadingSvgEmbedDecodeTests
         });
     }
 
+    /// <summary>#1955 (46-71): a second open of an unchanged note places its
+    /// SVG embed's image without decoding it again, since the reading view
+    /// keeps a decode by its bytes. The second tab's card shows the image and
+    /// says no sentence.</summary>
+    [Fact]
+    public void ASecondOpenOfAnUnchangedNoteDoesNotDecodeItsSvgAgain()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-svg-embed-kept-reopen");
+        string svg = FilledSvg("teal");
+        File.WriteAllText(Path.Combine(fixture.Root, "pic.svg"), svg);
+        File.WriteAllText(Path.Combine(fixture.Root, "host.md"), "![[pic.svg]]\n");
+        WithAKeptDecodeCache(fixture.Root, (session, bodies, cache) =>
+        {
+            using (WorkspaceTabViewModel first = ReadingTab(session, "host.md"))
+            {
+                Assert.Single(
+                    BlocksOf(Assert.IsType<ReadingContentViewModel>(first.Reading).Document!.Blocks),
+                    PlacesADecodedImage);
+            }
+            using WorkspaceTabViewModel second = ReadingTab(session, "host.md");
+            FlowDocument document = Assert.IsType<ReadingContentViewModel>(second.Reading).Document!;
+
+            Assert.Equal(new[] { svg }, bodies);
+            Assert.Equal(new[] { string.Empty }, CardSentences(document, "pic.svg"));
+            Assert.Single(BlocksOf(document.Blocks), PlacesADecodedImage);
+            Assert.Equal(1, cache.Count);
+        });
+    }
+
+    /// <summary>#1955 (46-71): an SVG whose file changes is decoded again. The
+    /// cache keys a decode by its bytes, never by the embed's path, so the
+    /// new bytes miss it, reach the decoder, and the card places an
+    /// image.</summary>
+    [Fact]
+    public void AChangedSvgIsDecodedAgain()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-svg-embed-kept-changed");
+        string before = FilledSvg("navy");
+        string after = FilledSvg("maroon");
+        File.WriteAllText(Path.Combine(fixture.Root, "pic.svg"), before);
+        File.WriteAllText(Path.Combine(fixture.Root, "host.md"), "![[pic.svg]]\n");
+        WithAKeptDecodeCache(fixture.Root, (session, bodies, cache) =>
+        {
+            using WorkspaceTabViewModel tab = ReadingTab(session, "host.md");
+            ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(tab.Reading);
+            Assert.Equal(new[] { before }, bodies);
+
+            File.WriteAllText(Path.Combine(fixture.Root, "pic.svg"), after);
+            reading.Refresh();
+
+            Assert.Equal(new[] { before, after }, bodies);
+            Assert.Equal(new[] { string.Empty }, CardSentences(reading.Document!, "pic.svg"));
+            Assert.Single(BlocksOf(reading.Document!.Blocks), PlacesADecodedImage);
+            Assert.Equal(2, cache.Count);
+        });
+    }
+
+    /// <summary>#1955 (46-71, the slow note of 6996638109.1): a kept decode
+    /// costs its projection no decoding time, so it shows even once the
+    /// projection's deadline is spent, where a decode would say the deadline's
+    /// sentence. The refresh is a memo hit: the kept image takes the pixels
+    /// the first decode took.</summary>
+    [Fact]
+    public void AKeptSvgShowsPastASpentDecodeDeadline()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-svg-embed-kept-deadline");
+        string svg = FilledSvg("olive");
+        File.WriteAllText(Path.Combine(fixture.Root, "pic.svg"), svg);
+        File.WriteAllText(Path.Combine(fixture.Root, "host.md"), "![[pic.svg]]\n");
+        WithAKeptDecodeCache(fixture.Root, (session, bodies, _) =>
+        {
+            using WorkspaceTabViewModel tab = ReadingTab(session, "host.md");
+            ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(tab.Reading);
+            FlowDocument opened = reading.Document!;
+            Assert.Single(BlocksOf(opened.Blocks), PlacesADecodedImage);
+
+            EditorInteractionCoordinator.SvgProjectionDecodeDeadlineMillisecondsForTests = 0;
+            try
+            {
+                reading.Refresh();
+            }
+            finally
+            {
+                EditorInteractionCoordinator.SvgProjectionDecodeDeadlineMillisecondsForTests = null;
+            }
+
+            Assert.Equal(new[] { svg }, bodies);
+            Assert.Equal(new[] { string.Empty }, CardSentences(reading.Document!, "pic.svg"));
+            Assert.Same(opened, reading.Document);
+        });
+    }
+
+    /// <summary>#1955 (46-71): the cache holds no more entries than its bound.
+    /// One more drops the least recently used. A hit makes an entry the most
+    /// recently used; an entry whose pixels do not fit the room asked for is
+    /// no hit and stays where it was.</summary>
+    [Fact]
+    public void TheDecodeCacheDropsItsLeastRecentlyUsedEntryPastItsEntryBound()
+    {
+        StaThread.Run(() =>
+        {
+            System.Windows.Media.ImageSource image = EditorInteractionCoordinator.DecodeImage(TinyPng)!;
+            var cache = new ReadingSvgDecodeCache(maximumEntries: 2, maximumPixels: 1_000);
+            cache.Add("a", image, 1, cache.Generation);
+            cache.Add("b", image, 1, cache.Generation);
+            Assert.True(cache.TryGet("a", long.MaxValue, out _, out _));
+            Assert.False(cache.TryGet("b", 0, out _, out _));
+            cache.Add("c", image, 1, cache.Generation);
+
+            Assert.Equal(2, cache.Count);
+            Assert.False(cache.TryGet("b", long.MaxValue, out _, out _));
+            Assert.True(cache.TryGet("a", long.MaxValue, out _, out _));
+            Assert.True(cache.TryGet("c", long.MaxValue, out _, out _));
+        });
+    }
+
+    /// <summary>#1955 (46-71): the cache holds no more pixels than its bound,
+    /// the app's being 8,000,000. Past it the least
+    /// recently used go, and an image larger than the whole bound is not
+    /// kept.</summary>
+    [Fact]
+    public void TheDecodeCacheHoldsNoMorePixelsThanItsBound()
+    {
+        Assert.Equal(8_000_000, ReadingSvgDecodeCache.MaximumPixels);
+        StaThread.Run(() =>
+        {
+            System.Windows.Media.ImageSource image = EditorInteractionCoordinator.DecodeImage(TinyPng)!;
+            var cache = new ReadingSvgDecodeCache(maximumEntries: 10, maximumPixels: 100);
+            cache.Add("a", image, 60, cache.Generation);
+            cache.Add("b", image, 30, cache.Generation);
+            cache.Add("c", image, 40, cache.Generation);
+
+            Assert.False(cache.TryGet("a", long.MaxValue, out _, out _));
+            Assert.Equal(70, cache.Pixels);
+
+            cache.Add("d", image, 101, cache.Generation);
+            Assert.False(cache.TryGet("d", long.MaxValue, out _, out _));
+            Assert.Equal(2, cache.Count);
+            Assert.Equal(70, cache.Pixels);
+        });
+    }
+
+    /// <summary>#1955 (46-71): the decoder's image holds the PNG it was read
+    /// from; the cache keeps a frozen copy of its pixels alone, so its bound
+    /// counts all an entry holds.</summary>
+    [Fact]
+    public void AKeptImageHoldsItsPixelsWithoutThePngItWasReadFrom()
+    {
+        StaThread.Run(() =>
+        {
+            var decoded = Assert.IsType<System.Windows.Media.Imaging.BitmapImage>(
+                EditorInteractionCoordinator.DecodeImage(TinyPng));
+            Assert.NotNull(decoded.StreamSource);
+            var cache = new ReadingSvgDecodeCache();
+            cache.Add("a", decoded, 1, cache.Generation);
+
+            Assert.True(cache.TryGet("a", long.MaxValue, out System.Windows.Media.ImageSource? kept, out _));
+            Assert.False(kept is System.Windows.Media.Imaging.BitmapImage { StreamSource: not null });
+            var pixels = Assert.IsAssignableFrom<System.Windows.Media.Imaging.BitmapSource>(kept);
+            Assert.True(pixels.IsFrozen);
+            Assert.Equal((decoded.PixelWidth, decoded.PixelHeight), (pixels.PixelWidth, pixels.PixelHeight));
+        });
+    }
+
+    /// <summary>#1955 (46-71): a clear advances the
+    /// cache's generation. An add read before it keeps nothing; one read
+    /// after it is kept.</summary>
+    [Fact]
+    public void TheDecodeCacheKeepsNothingReadBeforeItsLastClear()
+    {
+        StaThread.Run(() =>
+        {
+            System.Windows.Media.ImageSource image = EditorInteractionCoordinator.DecodeImage(TinyPng)!;
+            var cache = new ReadingSvgDecodeCache();
+            long before = cache.Generation;
+            cache.Clear();
+            cache.Add("a", image, 1, before);
+
+            Assert.Equal(0, cache.Count);
+
+            cache.Add("a", image, 1, cache.Generation);
+            Assert.True(cache.TryGet("a", long.MaxValue, out _, out _));
+        });
+    }
+
+    /// <summary>The facts that turn the process's own cache on or close a
+    /// vault. Any vault close in the process empties that cache, and a
+    /// parallel fact that disposes a <see cref="VaultLifecycleViewModel"/>
+    /// closes one; while the cache is on, a parallel fact's projection would
+    /// use it. So these run alone
+    /// (<see cref="ReadingSvgProcessCacheCollection"/>).</summary>
+    [Collection(nameof(ReadingSvgProcessCacheCollection))]
+    public sealed class TheProcessCache
+    {
+        /// <summary>#1955 (46-71): the app's own route. A projection that sets no
+        /// cache of its own, on a background refresh, uses the process's cache,
+        /// so a second open of the note places the SVG the first decoded. The
+        /// SVG's bytes are this fact's alone, since the process cache outlives
+        /// it.</summary>
+        [Fact]
+        public void ABackgroundRefreshPlacesAnSvgTheProcessCacheKept()
+        {
+            using FixtureVault fixture = FixtureVault.Create(0, "reading-svg-embed-process-cache");
+            File.WriteAllText(
+                Path.Combine(fixture.Root, "pic.svg"),
+                "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+                + "<!-- ReadingSvgEmbedDecodeTests.ABackgroundRefreshPlacesAnSvgTheProcessCacheKept -->"
+                + "<rect width='8' height='8' fill='teal'/></svg>");
+            File.WriteAllText(Path.Combine(fixture.Root, "host.md"), "![[pic.svg]]\n");
+            var decoded = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            ReadingContentViewModel.EmbedSvgDecodeProbeForTests = decoded.Enqueue;
+            ReadingSvgDecodeCache.ProcessCacheOffForTests = false;
+            try
+            {
+                StaThread.RunPumped(() =>
+                {
+                    using VaultSession session = Scanned(fixture.Root);
+                    for (int open = 1; open <= 2; open++)
+                    {
+                        using var tab = new WorkspaceTabViewModel(
+                            session,
+                            new WorkspaceTabState(
+                                Guid.NewGuid(),
+                                new WorkspaceItemState(WorkspaceItemKind.Markdown, "host.md")),
+                            startInteractionBackgroundWork: true);
+                        tab.ToggleViewMode();
+                        ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(tab.Reading);
+                        Assert.True(
+                            PumpedDispatcher.PumpUntil(
+                                () => !reading.IsLoading && reading.Document is not null,
+                                UnhurriedSvgDecodes.LandingWait()),
+                            "the projection never landed");
+                        Assert.Single(BlocksOf(reading.Document!.Blocks), PlacesADecodedImage);
+                    }
+                });
+
+                Assert.Equal(new[] { "pic.svg" }, decoded);
+            }
+            finally
+            {
+                ReadingContentViewModel.EmbedSvgDecodeProbeForTests = null;
+                ReadingSvgDecodeCache.EmptyForVaultClose();
+                UnhurriedSvgDecodes.LetEveryRealDecodeFinish();
+            }
+        }
+
+        /// <summary>#1955 (46-71): closing the vault empties
+        /// the process's cache, so no kept image outlives the vault it was read
+        /// from.</summary>
+        [Fact]
+        public async Task AVaultCloseEmptiesTheProcessCache()
+        {
+            using FixtureVault fixture = FixtureVault.Create(0, "reading-svg-embed-cache-vault-close");
+            string vault = Path.Combine(fixture.Root, "vault");
+            Directory.CreateDirectory(vault);
+            ReadingSvgDecodeCache process = ReadingSvgDecodeCache.ProcessForTests;
+            using VaultLifecycleViewModel lifecycle = Lifecycle(fixture.Root);
+            try
+            {
+                await lifecycle.OpenVaultAsync(vault);
+                StaThread.Run(() => process.Add(
+                    nameof(AVaultCloseEmptiesTheProcessCache),
+                    EditorInteractionCoordinator.DecodeImage(TinyPng)!,
+                    1,
+                    process.Generation));
+                Assert.True(process.TryGet(nameof(AVaultCloseEmptiesTheProcessCache), long.MaxValue, out _, out _));
+
+                lifecycle.CloseVault();
+
+                Assert.Equal(0, process.Count);
+            }
+            finally
+            {
+                ReadingSvgDecodeCache.EmptyForVaultClose();
+            }
+        }
+
+        /// <summary>#1955 (46-71): a decode still running
+        /// when the vault closes is not kept. The close empties the process's
+        /// cache while the decode is parked; released, the decode still places
+        /// its image, and the cache stays empty. A second open decodes again
+        /// and that decode is kept, so the fact does not pass for a cache that
+        /// keeps nothing. The note is read through a session of its own and a
+        /// second vault is the one closed: a close empties the process's cache
+        /// whichever vault it closes.</summary>
+        [Fact]
+        public async Task ADecodeStillRunningWhenTheVaultClosesIsNotKept()
+        {
+            using FixtureVault fixture = FixtureVault.Create(0, "reading-svg-embed-cache-close-mid-decode");
+            string notes = Path.Combine(fixture.Root, "notes");
+            string vault = Path.Combine(fixture.Root, "vault");
+            Directory.CreateDirectory(notes);
+            Directory.CreateDirectory(vault);
+            string svg = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+                + "<!-- ReadingSvgEmbedDecodeTests.ADecodeStillRunningWhenTheVaultClosesIsNotKept -->"
+                + "<rect width='8' height='8' fill='teal'/></svg>";
+            File.WriteAllText(Path.Combine(notes, "pic.svg"), svg);
+            File.WriteAllText(Path.Combine(notes, "host.md"), "![[pic.svg]]\n");
+            string key = ReadingSvgDecodeCache.KeyOf(System.Text.Encoding.UTF8.GetBytes(svg));
+            ReadingSvgDecodeCache process = ReadingSvgDecodeCache.ProcessForTests;
+            var bodies = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            bool ranOut = false;
+            using VaultLifecycleViewModel lifecycle = Lifecycle(fixture.Root);
+            ReadingSvgDecodeCache.ProcessCacheOffForTests = false;
+            try
+            {
+                await lifecycle.OpenVaultAsync(vault);
+                Task opened = Task.Run(() => StaThread.Run(() =>
+                {
+                    using VaultSession session = Scanned(notes);
+                    var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
+                    EditorInteractionCoordinator.SvgDecodeSlotsForTests = slots;
+                    // The wait outlasts the park, so the decode ends only
+                    // once the fact releases it.
+                    EditorInteractionCoordinator.SvgDecodeBudgetMillisecondsForTests =
+                        (int)Parks.Bound.TotalMilliseconds;
+                    EditorInteractionCoordinator.SvgDecodeBodyForTests = (bytes, reserve) =>
+                    {
+                        bodies.Enqueue(System.Text.Encoding.UTF8.GetString(bytes));
+                        entered.Set();
+                        if (!release.Wait(Parks.Bound))
+                        {
+                            Volatile.Write(ref ranOut, true);
+                        }
+
+                        return reserve(64 * 4) ? TinyPng : null;
+                    };
+                    try
+                    {
+                        using (WorkspaceTabViewModel held = ReadingTab(session, "host.md"))
+                        {
+                            Assert.Single(
+                                BlocksOf(Assert.IsType<ReadingContentViewModel>(held.Reading).Document!.Blocks),
+                                PlacesADecodedImage);
+                        }
+                        Assert.False(
+                            process.TryGet(key, long.MaxValue, out _, out _),
+                            "the decode that ended after the vault closed was kept");
+
+                        using WorkspaceTabViewModel again = ReadingTab(session, "host.md");
+                        Assert.Single(
+                            BlocksOf(Assert.IsType<ReadingContentViewModel>(again.Reading).Document!.Blocks),
+                            PlacesADecodedImage);
+                        Assert.Equal(new[] { svg, svg }, bodies);
+                        Assert.True(
+                            process.TryGet(key, long.MaxValue, out _, out _),
+                            "the decode made after the vault closed was not kept");
+                    }
+                    finally
+                    {
+                        EditorInteractionCoordinator.SvgDecodeBodyForTests = null;
+                        EditorInteractionCoordinator.SvgDecodeBudgetMillisecondsForTests = null;
+                        EditorInteractionCoordinator.SvgDecodeSlotsForTests = null;
+                        Assert.True(
+                            SpinWait.SpinUntil(() => Volatile.Read(ref slots.Live) == 0, TimeSpan.FromSeconds(10)),
+                            "a decoder never ended");
+                    }
+                }));
+                Assert.True(entered.Wait(UnhurriedSvgDecodes.LandingWait()), "the decode never started");
+
+                lifecycle.CloseVault();
+                release.Set();
+
+                await opened;
+                Assert.False(Volatile.Read(ref ranOut), "the held decode ran out before its release");
+            }
+            finally
+            {
+                release.Set();
+                ReadingSvgDecodeCache.EmptyForVaultClose();
+                UnhurriedSvgDecodes.LetEveryRealDecodeFinish();
+            }
+        }
+
+        /// <summary>#1955 (46-71): a refresh that began before
+        /// the vault closed keeps nothing it decodes after the close. The
+        /// refresh is held in its embed stage, before the SVG resolves and
+        /// is decoded, while a vault closes; released, it decodes the SVG's
+        /// new bytes and places the image, and the cache does not hold them.
+        /// A refresh after the close decodes them again and keeps them, so
+        /// the fact does not pass for a cache that keeps nothing.</summary>
+        [Fact]
+        public async Task ARefreshThatBeganBeforeTheVaultClosedKeepsNothing()
+        {
+            using FixtureVault fixture = FixtureVault.Create(0, "reading-svg-embed-cache-refresh-across-close");
+            string notes = Path.Combine(fixture.Root, "notes");
+            string vault = Path.Combine(fixture.Root, "vault");
+            Directory.CreateDirectory(notes);
+            Directory.CreateDirectory(vault);
+            string before = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+                + "<!-- ReadingSvgEmbedDecodeTests.ARefreshThatBeganBeforeTheVaultClosedKeepsNothing -->"
+                + "<rect width='8' height='8' fill='navy'/></svg>";
+            string after = before.Replace("navy", "maroon", StringComparison.Ordinal);
+            File.WriteAllText(Path.Combine(notes, "pic.svg"), before);
+            File.WriteAllText(Path.Combine(notes, "host.md"), "![[pic.svg]]\n");
+            string key = ReadingSvgDecodeCache.KeyOf(System.Text.Encoding.UTF8.GetBytes(after));
+            ReadingSvgDecodeCache process = ReadingSvgDecodeCache.ProcessForTests;
+            var bodies = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            bool ranOut = false;
+            using VaultLifecycleViewModel lifecycle = Lifecycle(fixture.Root);
+            ReadingSvgDecodeCache.ProcessCacheOffForTests = false;
+            try
+            {
+                await lifecycle.OpenVaultAsync(vault);
+                Task refreshed = Task.Run(() => StaThread.Run(() =>
+                {
+                    using VaultSession session = Scanned(notes);
+                    var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
+                    EditorInteractionCoordinator.SvgDecodeSlotsForTests = slots;
+                    EditorInteractionCoordinator.SvgDecodeBodyForTests = (bytes, reserve) =>
+                    {
+                        bodies.Enqueue(System.Text.Encoding.UTF8.GetString(bytes));
+                        return reserve(64 * 4) ? TinyPng : null;
+                    };
+                    try
+                    {
+                        using WorkspaceTabViewModel tab = ReadingTab(session, "host.md");
+                        ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(tab.Reading);
+                        File.WriteAllText(Path.Combine(notes, "pic.svg"), after);
+                        reading.EmbedFaultForTests = () =>
+                        {
+                            entered.Set();
+                            if (!release.Wait(Parks.Bound))
+                            {
+                                Volatile.Write(ref ranOut, true);
+                            }
+
+                            return null;
+                        };
+
+                        reading.Refresh();
+
+                        reading.EmbedFaultForTests = null;
+                        Assert.Single(BlocksOf(reading.Document!.Blocks), PlacesADecodedImage);
+                        Assert.False(
+                            process.TryGet(key, long.MaxValue, out _, out _),
+                            "the refresh that began before the vault closed kept its decode");
+
+                        reading.Refresh();
+
+                        Assert.Equal(new[] { before, after, after }, bodies);
+                        Assert.True(
+                            process.TryGet(key, long.MaxValue, out _, out _),
+                            "the refresh after the vault closed did not keep its decode");
+                    }
+                    finally
+                    {
+                        EditorInteractionCoordinator.SvgDecodeBodyForTests = null;
+                        EditorInteractionCoordinator.SvgDecodeSlotsForTests = null;
+                        Assert.True(
+                            SpinWait.SpinUntil(() => Volatile.Read(ref slots.Live) == 0, TimeSpan.FromSeconds(10)),
+                            "a decoder never ended");
+                    }
+                }));
+                Assert.True(entered.Wait(UnhurriedSvgDecodes.LandingWait()), "the refresh never reached its embeds");
+
+                lifecycle.CloseVault();
+                release.Set();
+
+                await refreshed;
+                Assert.False(Volatile.Read(ref ranOut), "the held refresh ran out before its release");
+            }
+            finally
+            {
+                release.Set();
+                ReadingSvgDecodeCache.EmptyForVaultClose();
+                UnhurriedSvgDecodes.LetEveryRealDecodeFinish();
+            }
+        }
+
+        /// <summary>A vault lifecycle that asks nothing and says nothing, with
+        /// its recent-vaults store under <paramref name="root"/>.</summary>
+        private static VaultLifecycleViewModel Lifecycle(string root) =>
+            new(
+                pickVault: () => Task.FromResult<string?>(null),
+                enqueueUi: action => action(),
+                confirmRemoveMissingRecent: path => Task.FromResult(true),
+                recentVaultsStore: new RecentVaultsStore(Path.Combine(root, "device-state", "recent-vaults.json")),
+                announce: spoken => { });
+    }
+
+    /// <summary>Runs <paramref name="body"/> on an STA thread with its own
+    /// decoder slots and its own decode cache. Each decode's body is counted
+    /// by its document and hands back a one-pixel PNG for the 64 pixels an
+    /// 8x8 SVG reserves.</summary>
+    private static void WithAKeptDecodeCache(
+        string root,
+        Action<VaultSession, System.Collections.Concurrent.ConcurrentQueue<string>, ReadingSvgDecodeCache> body)
+    {
+        var bodies = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        StaThread.Run(() =>
+        {
+            using VaultSession session = Scanned(root);
+            var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
+            var cache = new ReadingSvgDecodeCache();
+            EditorInteractionCoordinator.SvgDecodeSlotsForTests = slots;
+            EditorInteractionCoordinator.SvgDecodeBodyForTests = (bytes, reserve) =>
+            {
+                bodies.Enqueue(System.Text.Encoding.UTF8.GetString(bytes));
+                return reserve(64 * 4) ? TinyPng : null;
+            };
+            ReadingSvgDecodeCache.ForTests = cache;
+            try
+            {
+                body(session, bodies, cache);
+            }
+            finally
+            {
+                ReadingSvgDecodeCache.ForTests = null;
+                EditorInteractionCoordinator.SvgDecodeBodyForTests = null;
+                EditorInteractionCoordinator.SvgDecodeSlotsForTests = null;
+                Assert.True(
+                    SpinWait.SpinUntil(() => Volatile.Read(ref slots.Live) == 0, TimeSpan.FromSeconds(10)),
+                    "a decoder never ended");
+            }
+        });
+    }
+
     /// <summary>The 8x8 test SVG in a fill of its own, so its bytes are its
     /// own (#1635 remembers a decode by its bytes).</summary>
     private static string FilledSvg(string fill) =>
@@ -901,3 +1423,11 @@ public sealed class ReadingSvgEmbedDecodeTests
         return session;
     }
 }
+
+/// <summary>#1955 (46-71): the facts on the reading view's process-wide SVG
+/// decode cache run alone. A vault close anywhere in the process empties it,
+/// so a parallel fact's close could empty it between two of a fact's opens;
+/// and while a fact has it on, a parallel fact's projection would use
+/// it.</summary>
+[CollectionDefinition(nameof(ReadingSvgProcessCacheCollection), DisableParallelization = true)]
+public sealed class ReadingSvgProcessCacheCollection;

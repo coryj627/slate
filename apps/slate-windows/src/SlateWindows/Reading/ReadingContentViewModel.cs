@@ -815,6 +815,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         string path = _tab.Path;
         long revision = _tab.EditorSession?.Revision ?? -1;
         ulong sessionGeneration = _session.InteractionGeneration();
+        // #1955 (46-71): the SVG decode cache and its
+        // generation are read once, as the refresh starts, and every fetch
+        // attempt hands them to the cache's Add. A vault close after this
+        // advances the generation, so nothing this refresh decodes is kept.
+        ReadingSvgDecodeCache? decodeCache = ReadingSvgDecodeCache.Current;
+        long decodeGeneration = decodeCache?.Generation ?? 0;
         RetireFetch();
         var cancel = new CoreRequestCancellation();
         _fetchCancel = cancel;
@@ -829,7 +835,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             try
             {
-                FetchResult fetched = FetchGuarded(_session, path, text, cancel.Token);
+                FetchResult fetched = FetchGuarded(
+                    _session, path, text, cancel.Token, decodeCache, decodeGeneration);
                 // Its terminal publication settles the waiters (round 3,
                 // finding 3).
                 Publish(generation, path, revision, sessionGeneration, fetched, cancellation);
@@ -885,7 +892,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
                 {
                     try
                     {
-                        fetched = FetchGuarded(_session, path, text, cancel.Token);
+                        fetched = FetchGuarded(
+                            _session, path, text, cancel.Token, decodeCache, decodeGeneration);
                         break;
                     }
                     catch (Exception exception) when (
@@ -1052,7 +1060,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     internal bool ObservesEditorForTests => _observedDocument is not null;
 
     private FetchResult FetchGuarded(
-        VaultSession session, string path, string text, CancelToken cancel)
+        VaultSession session,
+        string path,
+        string text,
+        CancelToken cancel,
+        ReadingSvgDecodeCache? decodeCache,
+        long decodeGeneration)
     {
         // The refresh's first stage boundary (Fetch's own) checks the token,
         // a rescan's cancellation included: the fault seam runs for every
@@ -1061,7 +1074,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             throw fault;
         }
-        return Fetch(session, path, text, cancel);
+        return Fetch(session, path, text, cancel, decodeCache, decodeGeneration);
     }
 
     /// <summary>
@@ -1219,7 +1232,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// close drains the fetch (<see cref="WhenRefreshWorkDrained"/>) before
     /// the session goes.</remarks>
     private FetchResult Fetch(
-        VaultSession session, string path, string text, CancelToken cancel)
+        VaultSession session,
+        string path,
+        string text,
+        CancelToken cancel,
+        ReadingSvgDecodeCache? decodeCache,
+        long decodeGeneration)
     {
         // Records ownership is inherent here — they are fetched for the
         // captured path inside the gated refresh, and publication
@@ -1278,7 +1296,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             text, citations, records);
         FetchStage(cancel, "embeds");
         ReadingEmbedArtifact[] embeds = FetchEmbedResolutions(
-            session, path, records, inlines, cancel);
+            session, path, records, inlines, cancel, decodeCache, decodeGeneration);
         ThrowIfCancelled(cancel);
         // The artifact digest hashes the COMPLETE artifact sets, so
         // it belongs here on the fetch task, not on the dispatcher at
@@ -1320,7 +1338,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         string path,
         OutgoingLink[] records,
         ReadingBlockInlines[] inlines,
-        CancelToken cancel)
+        CancelToken cancel,
+        ReadingSvgDecodeCache? refreshDecodeCache,
+        long refreshDecodeGeneration)
     {
         var keys = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1444,7 +1464,33 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
                 && resolution?.Resolution is EmbedResolution.Image image
                 && EditorInteractionCoordinator.IsSvgImage(image.Bytes, image.Mime))
             {
-                if (svgPixels <= 0)
+                // #1955 (46-71): an SVG this vault's reading views decoded
+                // before from the same bytes is placed again without a decode,
+                // so it costs no decoding time and shows past a spent deadline.
+                // It takes the pixels it took the first time, so the
+                // projection's identity is unchanged; one the pool can no
+                // longer hold goes the way it went before. The hash is charged
+                // to the deadline, as the decoder's is (#1610), so no path
+                // hashes for free.
+                // The cache and its generation are the ones the refresh read
+                // as it started.
+                ReadingSvgDecodeCache? decodeCache = svgPixels > 0 ? refreshDecodeCache : null;
+                string? decodeKey = null;
+                long decodeGeneration = refreshDecodeGeneration;
+                if (decodeCache is not null)
+                {
+                    long hashing = System.Diagnostics.Stopwatch.GetTimestamp();
+                    decodeKey = ReadingSvgDecodeCache.KeyOf(image.Bytes);
+                    svgDeadline.Charge(System.Diagnostics.Stopwatch.GetElapsedTime(hashing));
+                }
+                if (decodeKey is not null
+                    && decodeCache!.TryGet(
+                        decodeKey, svgPixels, out System.Windows.Media.ImageSource? kept, out long keptPixels))
+                {
+                    svgPixels -= keptPixels;
+                    imageDecode = new ReadingEmbedImageDecode(kept, null, ReservedPixels: keptPixels);
+                }
+                else if (svgPixels <= 0)
                 {
                     // The pool is spent, so the SVG never enters the decoder;
                     // but one the decoder remembers as timed out, or one past
@@ -1481,6 +1527,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
                         out bool budgetSpent,
                         out string? decodeFailure);
                     imageDecode = new ReadingEmbedImageDecode(decoded, decodeFailure, budgetSpent, reserved);
+                    if (decodeKey is not null && decoded is not null)
+                    {
+                        decodeCache!.Add(decodeKey, decoded, reserved, decodeGeneration);
+                    }
                 }
                 ThrowIfCancelled(cancel);
             }

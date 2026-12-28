@@ -902,6 +902,69 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 PR 46-25b: an edit above the reader's task
+    /// list moves the list to a later
+    /// block. A separate list with the same task ("twin") stood at the index
+    /// the reader's list stood at, with as many like check boxes, so the keys
+    /// went to the inserted task; with the paragraphs below the list taken
+    /// away in the same edit ("balanced"), the note kept its number of blocks
+    /// and the block at that index kept its text. A block is now matched by
+    /// its index only where every block keeps its text, in order; otherwise
+    /// the child must be alone of its kind in the old document and in the new
+    /// blocks. Two like tasks stand in the new ones, so the keys land on the
+    /// view, in one focus change. A line inserted above ("moved") leaves the
+    /// task alone of its kind, so the keys follow it to its new
+    /// block.</summary>
+    [Theory]
+    [InlineData("twin")]
+    [InlineData("balanced")]
+    [InlineData("moved")]
+    public void AnInsertionAboveTheReadersListGivesTheKeysOnlyToATaskAloneOfItsKind(string inserted)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open($"cb46-keys-above-{inserted}", "Tasks.\n\n- [ ] same task\n\nAfter one.\n\nAfter two.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            CheckBox held = ElementsOf<CheckBox>(surface.Document).Single();
+            int blocks = surface.Document.Blocks.Count;
+            Assert.True(held.Focus(), "premise: the task's check box took the keys");
+            Assert.True(PumpedDispatcher.PumpUntil(() => held.IsKeyboardFocused), "premise: the task's check box holds the keys");
+            Window window = Window.GetWindow(surface)!;
+            var moves = new List<IInputElement>();
+            KeyboardFocusChangedEventHandler record = (_, e) => moves.Add(e.NewFocus);
+            Keyboard.AddGotKeyboardFocusHandler(window, record);
+
+            string text = harness.Tab.Text;
+            int at = text.IndexOf("- [ ] same task", StringComparison.Ordinal);
+            if (inserted == "balanced")
+            {
+                int below = text.IndexOf("\nAfter one.", StringComparison.Ordinal);
+                harness.Tab.EditorDocument!.Replace(below, text.Length - below, string.Empty);
+            }
+            harness.Tab.EditorDocument!.Insert(at, inserted == "moved" ? "A line above the list.\n\n" : "- [ ] same task\n\nBetween the lists.\n\n");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Keyboard.RemoveGotKeyboardFocusHandler(window, record);
+
+            CheckBox[] boxes = [.. ElementsOf<CheckBox>(surface.Document)];
+            Assert.Equal(inserted == "moved" ? 1 : 2, boxes.Length);
+            Assert.DoesNotContain(held, boxes);
+            Assert.True(inserted != "balanced" || surface.Document.Blocks.Count == blocks, "premise: the balanced edit kept the number of blocks");
+            IInputElement expected = inserted == "moved" ? boxes[0] : surface;
+            string KeysOnTask() => Keyboard.FocusedElement switch
+            {
+                CheckBox box when inserted != "moved" && ReferenceEquals(box, boxes[0]) => "the inserted list's task",
+                CheckBox => "the reader's task",
+                { } other => other.GetType().Name,
+                null => "nothing",
+            };
+            Assert.True(
+                ReferenceEquals(expected, Keyboard.FocusedElement),
+                $"the redraw left the keys on {KeysOnTask()}, not on {(inserted == "moved" ? "the reader's task" : "the view")}");
+            Assert.Equal(new IInputElement[] { expected }, moves);
+        });
+    }
+
     /// <summary>Plan 47 CB-46 PR 46-25b: a callout's title is a line, not an
     /// element that takes the keys (its element folds through Invoke, and its
     /// only focusable part is a link in it). A reader on the title has the
@@ -963,6 +1026,111 @@ public sealed class ReadingCalloutTests
             Assert.DoesNotContain(ElementsOf<Hyperlink>(surface.Document), link => link.Tag is ReadingInlineRunKind.Wikilink { Target: "Nowhere" });
             Assert.Same(surface, Keyboard.FocusedElement);
             Assert.Equal(new IInputElement[] { surface }, moves);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: the note for the
+    /// Copy code facts. An outer callout holds an inner one with a code block
+    /// and then a code block of its own, so both Copy code links stand in one
+    /// top-level block, with the one destination every Copy code link
+    /// has.</summary>
+    private static string CopyCodeNote(string inner, string outer) =>
+        "Before.\n\n> [!note]+ Outer\n> Outer body.\n>\n> > [!tip]+ Inner\n> > ```\n> > " + inner
+        + "\n> > ```\n>\n> ```\n> " + outer + "\n> ```\n\nAfter.\n";
+
+    private static Hyperlink[] CopyCodeLinks(ReadingSurface surface) =>
+        [.. ElementsOf<Hyperlink>(surface.Document).Where(link => ReadingSemantics.IsCodeCopy(link))];
+
+    /// <summary>What holds the keys, for a message: a Copy code link by the
+    /// code it copies.</summary>
+    private static string KeysOn() => Keyboard.FocusedElement switch
+    {
+        Hyperlink { Tag: string code } => $"the Copy code link of {code.Trim()}",
+        { } other => other.GetType().Name,
+        null => "nothing",
+    };
+
+    /// <summary>Gives <paramref name="held"/> the keys, then folds the inner
+    /// callout through its element, as a screen reader's collapse does (the
+    /// fold moves no keys itself), and returns each focus change the fold
+    /// made.</summary>
+    private static List<IInputElement> FoldTheInnerCalloutUnder(ReadingDiagramTests.StageHarness harness, Hyperlink held)
+    {
+        ReadingSurface surface = harness.Surface;
+        Assert.True(held.Focus(), "premise: the Copy code link took the keys");
+        Assert.True(PumpedDispatcher.PumpUntil(() => held.IsKeyboardFocused), "premise: the Copy code link holds the keys");
+        Window window = Window.GetWindow(surface)!;
+        var moves = new List<IInputElement>();
+        KeyboardFocusChangedEventHandler record = (_, e) => moves.Add(e.NewFocus);
+        Keyboard.AddGotKeyboardFocusHandler(window, record);
+        int applies = harness.Applies;
+
+        ReadingCalloutPeer peer = CalloutPeers(surface).Single(candidate => candidate.GetName().Contains("Inner", StringComparison.Ordinal));
+        ((IExpandCollapseProvider)peer.GetPattern(PatternInterface.ExpandCollapse)).Collapse();
+        PumpedDispatcher.Drain();
+        Keyboard.RemoveGotKeyboardFocusHandler(window, record);
+
+        Assert.True(harness.Applies > applies, "premise: the fold redrew the view");
+        Assert.True(CalloutOf(surface, "Inner").Folded, "premise: the inner callout folded");
+        Assert.True(CopyCodeLinks(surface).Length == 1, "premise: the fold took the inner block's Copy code link away");
+        return moves;
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: the keys on the
+    /// inner block's Copy code link, and a fold of the inner callout that
+    /// takes that link away. Every Copy code link has the one destination, so
+    /// the outer block's link stood first among links to it: the keys went
+    /// there, and Enter copied the other block's code. A link is now told
+    /// apart by its payload, the code it copies ("unlike"), and where links
+    /// like it repeat ("twin": both blocks hold the same code) it is found
+    /// only where its block holds as many as before. Neither match is
+    /// certain, so the keys land on the view, in one focus change.</summary>
+    [Theory]
+    [InlineData("unlike")]
+    [InlineData("twin")]
+    public void AFoldThatTakesAwayTheCopyCodeLinkWithTheKeysLandsThemOnTheView(string blocks)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open($"cb46-copy-gone-{blocks}", CopyCodeNote("alpha()", blocks == "twin" ? "alpha()" : "beta()"), hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Hyperlink[] links = CopyCodeLinks(surface);
+            Assert.Equal(2, links.Length);
+
+            List<IInputElement> moves = FoldTheInnerCalloutUnder(harness, links[0]);
+
+            Assert.True(ReferenceEquals(surface, Keyboard.FocusedElement), $"the fold left the keys on {KeysOn()}, not on the view");
+            Assert.Equal(new IInputElement[] { surface }, moves);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b, the guard: the
+    /// keys on the outer block's Copy code link, the one link in its block
+    /// that copies its code, come back to it when a fold takes the inner
+    /// block's link away, in one focus change, and Enter there copies its own
+    /// code. Main found the link by its place among links to the one
+    /// destination, which the fold moved, and gave the keys to the
+    /// view.</summary>
+    [Fact]
+    public void AFoldBesideAUniqueCopyCodeLinkGivesItTheKeysBack()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-copy-kept", CopyCodeNote("alpha()", "beta()"), hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Hyperlink held = CopyCodeLinks(surface).Single(link => link.Tag is string code && code.Contains("beta", StringComparison.Ordinal));
+
+            List<IInputElement> moves = FoldTheInnerCalloutUnder(harness, held);
+
+            Hyperlink fresh = Assert.Single(CopyCodeLinks(surface));
+            Assert.False(ReferenceEquals(held, fresh), "premise: the fold replaced the link");
+            Assert.True(ReferenceEquals(fresh, Keyboard.FocusedElement), $"the fold left the keys on {KeysOn()}, not on the outer block's Copy code link");
+            Assert.Equal(new IInputElement[] { fresh }, moves);
+
+            var copied = new List<string>();
+            harness.Model.ClipboardForTests = copied.Add;
+            PressEnterOnTheKeys(surface);
+            Assert.Contains("beta()", Assert.Single(copied), StringComparison.Ordinal);
         });
     }
 

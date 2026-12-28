@@ -986,9 +986,18 @@ internal sealed class ReadingSurface : RichTextBox
     /// where the child holding the keys stands now, to take them back once the
     /// merge has put it in the document. A child is found again by what it is
     /// (<see cref="KeyHolderIdentity"/>) and by its place among its likes in
-    /// its top-level block at the same index. A child that is not a link is
-    /// found only where its block holds as many likes as before, so a task, a
-    /// formula or a diagram added beside it never takes its keys. Null when
+    /// its top-level block at the same index, and only where that block holds
+    /// as many likes as before, so a task, a formula, a diagram or a link like
+    /// it added beside it, or a like taken away before it, never takes its
+    /// keys (so a fold that takes a Copy code link away never gives its
+    /// keys to another block's). The index names the same block only where
+    /// every block of the document keeps its text, in order (a preference
+    /// change, or a redraw with nothing edited; a fold changes the folded
+    /// callout's text). After any other change the child is found only when
+    /// it is alone of its kind in the old document and in the new blocks
+    /// (a separate list with the same task, inserted
+    /// above, can stand at the index of the reader's list and take the keys,
+    /// and a removal below can keep the number of blocks and that block's text). Null when
     /// the view itself, or nothing in it, holds the keys, or when the built
     /// blocks hold no such child: it is gone, its block changed shape, or its
     /// block is in a chunk the stream appends later. That chunk lands in a
@@ -1008,31 +1017,65 @@ internal sealed class ReadingSurface : RichTextBox
         DependencyObject[] before = [.. LikesIn(top, identity)];
         int place = Array.IndexOf(before, holder);
         int index = Document.Blocks.TakeWhile(block => !ReferenceEquals(block, top)).Count();
-        if (place < 0 || built.Blocks.ElementAtOrDefault(index) is not { } incoming)
+        if (place < 0)
         {
             return null;
         }
-        DependencyObject[] after = [.. LikesIn(incoming, identity)];
-        return place < after.Length && (holder is Hyperlink || after.Length == before.Length)
-            ? after[place]
-            : null;
+        if (SameBlockTexts(built, Document))
+        {
+            DependencyObject[] after = [.. LikesIn(built.Blocks.ElementAt(index), identity)];
+            return place < after.Length && after.Length == before.Length ? after[place] : null;
+        }
+        DependencyObject[] shown = [.. LikesIn(Document, identity).Take(2)];
+        DependencyObject[] arriving = [.. LikesIn(built, identity).Take(2)];
+        return shown.Length == 1 && arriving.Length == 1 ? arriving[0] : null;
     }
 
-    /// <summary>What a child that takes the keys is, to find its like in a new
-    /// build: a link by its destination, which a heal leaves as it was (its
-    /// run kind's Resolved changes); a formula by its source; a diagram by its
-    /// fence's source; any other element (a task's check box) by its type and
-    /// its accessible name, a task's text.</summary>
-    private static (string Kind, string Target)? KeyHolderIdentity(object element) => element switch
+    /// <summary>Whether <paramref name="built"/> holds as many top-level
+    /// blocks as <paramref name="shown"/>, each with the text of the shown
+    /// block in its place: the counts first, then the texts in order, up to
+    /// the first difference. A long note's first chunk holds fewer blocks than
+    /// the whole note shown, so it is not the same.</summary>
+    private static bool SameBlockTexts(FlowDocument built, FlowDocument shown)
     {
-        Hyperlink link => (nameof(Hyperlink), link.NavigateUri?.OriginalString ?? string.Empty),
-        ReadingMathElement formula => (nameof(ReadingMathElement), formula.Source),
+        if (built.Blocks.Count != shown.Blocks.Count)
+        {
+            return false;
+        }
+        for (Block? fresh = built.Blocks.FirstBlock, old = shown.Blocks.FirstBlock; fresh is not null && old is not null; fresh = fresh.NextBlock, old = old.NextBlock)
+        {
+            if (!string.Equals(TextOfBlock(fresh), TextOfBlock(old), StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static string TextOfBlock(Block block) => new TextRange(block.ContentStart, block.ContentEnd).Text;
+
+    /// <summary>What a child that takes the keys is, to find its like in a new
+    /// build: a link by its kind, its destination and its payload, the Tag it
+    /// carries (the code a Copy code link copies, which every Copy code link's
+    /// one destination leaves out; a run's kind, with a wikilink's Resolved
+    /// set aside, since a heal changes it and leaves the destination as it
+    /// was); a formula by its source; a diagram by its fence's source; any
+    /// other element (a task's check box) by its type and its accessible name,
+    /// a task's text.</summary>
+    private static (string Kind, string Target, object? Payload)? KeyHolderIdentity(object element) => element switch
+    {
+        Hyperlink link => (
+            link.GetType().FullName ?? string.Empty,
+            link.NavigateUri?.OriginalString ?? string.Empty,
+            link.Tag is uniffi.slate_uniffi.ReadingInlineRunKind.Wikilink wikilink ? wikilink with { Resolved = false } : link.Tag),
+        ReadingMathElement formula => (nameof(ReadingMathElement), formula.Source, null),
         ReadingDiagramElement diagram => (
             nameof(ReadingDiagramElement),
             LogicalTreeHelper.GetParent(diagram) is InlineUIContainer { Parent: Paragraph paragraph }
                 ? ReadingSemantics.DiagramSourceOf(paragraph) ?? string.Empty
-                : string.Empty),
-        UIElement { Focusable: true } other => (other.GetType().FullName ?? string.Empty, AutomationProperties.GetName(other)),
+                : string.Empty,
+            null),
+        UIElement { Focusable: true } other => (other.GetType().FullName ?? string.Empty, AutomationProperties.GetName(other), null),
         _ => null,
     };
 
@@ -1054,7 +1097,7 @@ internal sealed class ReadingSurface : RichTextBox
     /// <summary>The children under <paramref name="root"/> that
     /// <see cref="KeyHolderIdentity"/> calls <paramref name="identity"/>, in
     /// document order.</summary>
-    private static IEnumerable<DependencyObject> LikesIn(DependencyObject root, (string Kind, string Target) identity)
+    private static IEnumerable<DependencyObject> LikesIn(DependencyObject root, (string Kind, string Target, object? Payload) identity)
     {
         foreach (object child in LogicalTreeHelper.GetChildren(root))
         {
@@ -1062,7 +1105,7 @@ internal sealed class ReadingSurface : RichTextBox
             {
                 continue;
             }
-            if (KeyHolderIdentity(element) is { } found && found == identity)
+            if (KeyHolderIdentity(element) is { } found && found.Equals(identity))
             {
                 yield return element;
             }
