@@ -542,6 +542,8 @@ Context 'settle' {
         (Get-Calls 'CommitCache').Count | Should -Be 0
         $journal.Vms[$name].PendingCommit | Should -BeTrue
         ($logs -join "`n") | Should -Match "waits until sibling $sibling"
+        # The sibling runs its job: an unclaimed VM is given up ten minutes after provisioning (#2134).
+        $journal.Vms[$sibling].Claimed = $true
         $apiCallsBefore = (Get-Calls 'GetJob').Count + (Get-Calls 'GetRun').Count
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddMinutes(21)
         (Get-Calls 'CommitCache').Count | Should -Be 0
@@ -600,6 +602,8 @@ Context 'settle' {
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddMinutes(20)
         $journal.Vms[$name].PendingCommit | Should -BeTrue
         @(Get-FreeSlots -Config $config -Journal $journal).Count | Should -Be 1
+        # The sibling runs its job: an unclaimed VM is given up ten minutes after provisioning (#2134).
+        $journal.Vms[$sibling].Claimed = $true
         $world.Queued = @((New-QueuedJob 3 12 'app'))
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddMinutes(21)
         $journal.Vms.Count | Should -Be 3

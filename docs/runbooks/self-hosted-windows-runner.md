@@ -1096,11 +1096,26 @@ This checks how `Get-VM` reports a VM that no longer exists, as
   nothing else needs to know it. Under `home-only` the spec expected app
   then shell in one slot, and rust then both model shards in the other.
 - **Time caps.** `MaxMinutes` in `ci/windows-runner/config.json` is 70 for
-  rust, 100 for app and model, and 30 for shell. Ten minutes past its lane's
-  cap, counted from provisioning, the loop forces a VM off and discards it
-  without a retry. No routed job's `timeout-minutes` exceeds its lane's cap,
-  so GitHub times a job out first. If you raise a timeout, raise the cap
-  with it (see "Re-running setup").
+  rust, 100 for app and model, and 45 for shell. The grace is 10 minutes:
+  `GraceMinutes` of `Test-VmExpired` in `SlateCiHost.psm1`. At its lane's
+  cap plus the grace, counted from provisioning, the loop forces a VM off
+  and discards it without a retry. A job's own clock starts later, when a
+  runner picks it up, and the pickup deadline bounds that wait:
+  `PickupDeadlineMinutes` in `config.json`, 10, also counted from
+  provisioning. The loop checks an unclaimed VM on the first tick at or
+  after the deadline, then once a minute. A VM whose runner has not
+  started a job by then is given up and its job retried. The loop deletes
+  the runner before it stops the VM. GitHub has been seen to refuse (422)
+  the delete of a runner that is running a job, though its docs do not say
+  so, and that refusal is why a job that starts during the check keeps its
+  VM. The loop refuses a deadline that does not outlast
+  `HeartbeatTimeoutSeconds` by more than 120 s, the time a runner needs to
+  start after its handoff. The rule: for every routed job on a home label,
+  the pickup deadline plus its `timeout-minutes` is at most its lane's
+  `MaxMinutes` plus the grace, so GitHub times the job out first.
+  `Workflows.Tests.ps1` derives that margin from these files and stops on
+  any job past it. If you raise a timeout, raise the cap with it (see
+  "Re-running setup").
 - **Disk.** The golden disk is about 40 GB. Each cache parent grows to at
   most 60 GB, and each live child to about 15 GB. Plan for 200 GB. Monthly,
   with the loop paused (see "Pausing and draining"), compact each parent.
@@ -1832,8 +1847,20 @@ and `"status": "401"`. Rotate it before then.
 - **`discard (unclaimed and the admitted job is no longer queued)`.** No job
   claimed the runner within 5 minutes, and the job went elsewhere or was
   cancelled.
+- **`discard (not started within <n> min of provisioning)`.** No job
+  started on the runner within `PickupDeadlineMinutes` (10) of the VM's
+  provisioning while its job stayed queued (see "Time caps"). The job is
+  retried.
 - **`discard (unclaimed while the job stays queued)`.** The runner did not
-  take its job within 15 minutes. The job is retried.
+  take its job within 15 minutes of the handoff. The pickup deadline comes
+  first, so this shows only with a deadline set past it. The job is
+  retried.
+- **`<vm>: <reason>, but GitHub did not confirm the delete of its runner, so the VM stays: …`.**
+  The loop was giving the VM up, and deletes its runner first. The delete
+  threw: GitHub refused it, as it has been seen to do for a runner that is
+  running a job, or the API did not answer. The VM keeps running. The loop
+  checks it again a minute later and marks it claimed once GitHub reports
+  its runner busy.
 - **`expired after <n> min + grace; forcing off`.** The VM still ran 10
   minutes past its lane's cap, counted from provisioning. It is discarded
   and its job is not retried.

@@ -124,9 +124,9 @@ Describe 'windows.yml routing through the router' {
         $limit.Groups['predicate'].Value | Should -BeExactly (Get-Predicate 'app-pool') -Because 'the predicate its runs-on uses'
         $block | Should -MatchExactly ('(?m)^    runs-on: ' + [regex]::Escape("`${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || ")) -Because 'the limit and the runner are chosen by one predicate, so they cannot disagree'
         $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
-        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md), so GitHub times a home job out before the host forces its VM off'
-        # The host's clock starts at provisioning, not at the job's start, and a handed-off runner may wait up to 15
-        # minutes for its claim: 80 keeps about 30 minutes between GitHub's limit and the host's 110.
+        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'a home limit stays inside its lane''s cap; the margin fact holds it to the rule in full: the pickup deadline plus the limit is at most the cap plus the grace (docs/runbooks/self-hosted-windows-runner.md, "Time caps")'
+        # The host's clock starts at provisioning, not at the job's start, and a job not started within the pickup
+        # deadline of 10 minutes gives its VM up: 80 keeps 20 minutes between GitHub's limit and the host's 110 (#2134).
         [int]$limit.Groups['home'].Value | Should -Be 80 -Because 'a home run keeps the margin it had before (#2122)'
         [int]$limit.Groups['vendor'].Value | Should -Be 120
     }
@@ -1363,7 +1363,7 @@ Describe 'windows-ci-pilot.yml home candidate' {
         # Only the build job's limit is an expression. Every other limit is a number, and its value is that job's own.
         @([regex]::Matches($code, $key) | Where-Object { $_.Groups['value'].Value.Contains('${{') }).Count | Should -Be 1 -Because 'no other job or step takes an expression-valued limit, a copy of the build job''s included'
         $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
-        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md)'
+        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'a home limit stays inside its lane''s cap; the margin fact holds it to the rule in full: the pickup deadline plus the limit is at most the cap plus the grace (docs/runbooks/self-hosted-windows-runner.md, "Time caps")'
         [int]$limit.Groups['home'].Value | Should -Be 100 -Because 'home keeps its limit; the host''s clock is #2134'
         # A hosted build spent about 44 minutes before its app tests, and they ran 75 minutes before 120 cancelled them
         # (run 48371539603, attempt 2). GitHub-hosted jobs stop at 360.

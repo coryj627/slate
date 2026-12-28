@@ -13,6 +13,13 @@ Set-StrictMode -Version Latest
 
 $script:DefaultLanes = @('rust', 'app', 'model', 'shell')
 
+# The time a runner needs after its handoff to start and take its job, with
+# room to spare (#2134): 71 s from handoff to claimed in the runbook's sample
+# log, plus a tick, rounded up to two minutes. The pickup deadline must
+# outlast the heartbeat timeout by more than this, or a VM handed off late
+# would be given up before its runner could start.
+$script:PickupMarginSeconds = 120
+
 function Get-LaneFromLabels {
     # Exactly one slate-win-<lane> label selects a lane; zero or two mean
     # the job is not ours (a PR can put any label it likes in runs-on).
@@ -623,9 +630,11 @@ function Get-CiHostConfig {
     }
     $config['LogRetentionDays'] = [int]$days
     # The health breaker (overflow spec OR-D4): failures in a row that make
-    # the host publish "not serving", and for how long. Older files
-    # predate both keys.
-    foreach ($pair in @(@('BreakerFailures', 3), @('BreakerCooldownSeconds', 900))) {
+    # the host publish "not serving", and for how long. The pickup deadline
+    # (#2134): the minutes from provisioning within which a handed-off
+    # runner must start a job, or its VM is given up and the job retried.
+    # Older files predate all three keys.
+    foreach ($pair in @(@('BreakerFailures', 3), @('BreakerCooldownSeconds', 900), @('PickupDeadlineMinutes', 10))) {
         $key = $pair[0]
         if (-not $config.Contains($key)) { $config[$key] = $pair[1] }
         $value = $config[$key]
@@ -633,6 +642,12 @@ function Get-CiHostConfig {
             throw "config ${Path}: $key must be a whole number, 1 or more"
         }
         $config[$key] = [int]$value
+    }
+    # A VM can wait HeartbeatTimeoutSeconds for its heartbeat before the
+    # handoff, and its runner then needs PickupMarginSeconds to start.
+    $pickupSeconds = [int]$config.PickupDeadlineMinutes * 60
+    if ($pickupSeconds -le [int]$config.HeartbeatTimeoutSeconds + $script:PickupMarginSeconds) {
+        throw "config ${Path}: PickupDeadlineMinutes ($($config.PickupDeadlineMinutes) min) must outlast HeartbeatTimeoutSeconds ($($config.HeartbeatTimeoutSeconds) s) by more than $($script:PickupMarginSeconds) s, the time a runner needs to start after its handoff"
     }
     if (-not ($config.Lanes -is [System.Collections.IDictionary])) { throw "config ${Path}: Lanes must be an object" }
     foreach ($lane in @($config.Lanes.Keys)) {
@@ -948,6 +963,32 @@ function Remove-ActiveVm {
     $Journal.Vms.Remove($Name)
 }
 
+function Remove-UnclaimedVm {
+    # The one way an unclaimed VM is given up (#2134): its runner first,
+    # then the VM. The caller has just read the runner idle and the job not
+    # on it, but a job can still start on the runner before the VM goes.
+    # GitHub has been seen to refuse (422) the delete of a runner that is
+    # running a job; its REST docs do not say so. That refusal is what
+    # makes the delete the check that cannot race: once it succeeds no job
+    # can start on the runner and the VM can go; when it throws, refused or
+    # not answered, the VM stays and a later check reads the runner again.
+    # A runner GitHub no longer has ($null from GetRunner) is left to
+    # Remove-ActiveVm.
+    [CmdletBinding()]
+    param($Config, $Journal, [hashtable]$Adapters, [string]$Name, $Runner, [string]$Reason, [bool]$Retry, [datetimeoffset]$Now)
+    $vm = $Journal.Vms[$Name]
+    if ($null -ne $Runner -and $vm.RunnerId) {
+        try {
+            $null = & $Adapters.RemoveRunner $vm.RunnerId
+        } catch {
+            & $Adapters.Log 'warn' "${Name}: $Reason, but GitHub did not confirm the delete of its runner, so the VM stays: $_"
+            return
+        }
+        $vm.RunnerId = $null
+    }
+    Remove-ActiveVm -Config $Config -Journal $Journal -Adapters $Adapters -Name $Name -Reason $Reason -Retry $Retry -Now $Now
+}
+
 function Test-SiblingRunning {
     # Merge-VHD cannot write a cache parent while another VM holds a child
     # of it open, so a commit waits until every same-lane sibling is Off.
@@ -1214,11 +1255,26 @@ function Update-ActiveVm {
         $handedAt = ConvertTo-DateTimeOffset -Value $vm.HandedAt
         $waited = ($Now - $handedAt).TotalSeconds
         $timeout = [int]$Config.UnclaimedTimeoutSeconds
-        if ($waited -ge $timeout) {
+        # The pickup deadline (#2134), counted from provisioning as the
+        # expiry above is: a job not started by then gives its VM up, so the
+        # latest pickup plus a routed job's timeout-minutes stays inside
+        # MaxMinutes plus the grace. A config without it (a hand-built one;
+        # Get-CiHostConfig defaults it) has no deadline.
+        $deadline = [int]$Config['PickupDeadlineMinutes']
+        $deadlineAt = $startedAt.AddMinutes($deadline)
+        $due = $deadline -ge 1 -and $Now -ge $deadlineAt
+        if ($due -or $waited -ge $timeout) {
             # Once a minute, not every tick: nothing changes between ticks and
             # each check is two API calls (ClaimCheckedAt; index syntax, see
             # above; a value that does not parse counts as never checked).
-            if (Test-RecentlyAt -Value $vm['ClaimCheckedAt'] -Now $Now -WithinSeconds 60) { return }
+            # The first check at or after the deadline does not wait for the
+            # gate, so the deadline holds to the tick; after it, once a minute
+            # again, so a delete GitHub keeps refusing, or an API that does
+            # not answer, costs a check a minute, not one a tick.
+            $gateShut = Test-RecentlyAt -Value $vm['ClaimCheckedAt'] -Now $Now -WithinSeconds 60
+            # A value the gate read is one that parses, so this cannot throw.
+            if ($gateShut -and $due) { $gateShut = (ConvertTo-DateTimeOffset -Value $vm['ClaimCheckedAt']) -ge $deadlineAt }
+            if ($gateShut) { return }
             $vm['ClaimCheckedAt'] = $Now.ToString('o')
             $runner = & $Adapters.GetRunner $vm.RunnerId
             if ($null -ne $runner -and $runner.busy) {
@@ -1238,9 +1294,12 @@ function Update-ActiveVm {
                 return
             }
             if ($null -eq $job -or $job.status -ne 'queued') {
-                Remove-ActiveVm -Config $Config -Journal $Journal -Adapters $Adapters -Name $Name -Reason 'unclaimed and the admitted job is no longer queued' -Retry $false -Now $Now
+                Remove-UnclaimedVm -Config $Config -Journal $Journal -Adapters $Adapters -Name $Name -Runner $runner -Reason 'unclaimed and the admitted job is no longer queued' -Retry $false -Now $Now
+            } elseif ($due) {
+                Remove-UnclaimedVm -Config $Config -Journal $Journal -Adapters $Adapters -Name $Name -Runner $runner -Reason "not started within $deadline min of provisioning" -Retry $true -Now $Now
             } elseif ($waited -ge 3 * $timeout) {
-                Remove-ActiveVm -Config $Config -Journal $Journal -Adapters $Adapters -Name $Name -Reason 'unclaimed while the job stays queued' -Retry $true -Now $Now
+                # Reached only with a deadline set past three timeouts.
+                Remove-UnclaimedVm -Config $Config -Journal $Journal -Adapters $Adapters -Name $Name -Runner $runner -Reason 'unclaimed while the job stays queued' -Retry $true -Now $Now
             }
         }
     }
