@@ -1197,6 +1197,9 @@ internal sealed partial class FilesSidebarViewModel
             || !string.Equals(_paneFolder, folder, StringComparison.Ordinal)
             || _paneListings != pane.Listing)
         {
+            // Plan 47 CB-46 (46-50b, #2110): a listing made since the refresh
+            // was asked took the order the tree showed then.
+            FollowTheTreesOrder();
             return;
         }
 
@@ -1208,6 +1211,10 @@ internal sealed partial class FilesSidebarViewModel
         else
         {
             HostLog.Write(HostDiagnosticEvent.SidebarTreeRefreshFailed, listing.Failure!);
+            // Plan 47 CB-46 (46-50b, #2110): the rows it keeps take the order
+            // the tree now shows, so a sort, a grouping or a pin that asked
+            // this publication reorders the pane even when its read fails.
+            ReorderThePane();
         }
     }
 
@@ -1234,7 +1241,9 @@ internal sealed partial class FilesSidebarViewModel
 
         var kept = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
         var desired = new List<FileTreeNodeViewModel>();
-        foreach (FileTreeNodeViewModel fresh in level.FileNodes)
+        // Plan 47 CB-46 (46-50b, #2110): in the tree's order, the pins first.
+        _paneListedOn = level.ListedOn;
+        foreach (FileTreeNodeViewModel fresh in InThePanesOrder(folder, level.FileNodes))
         {
             if (current.Remove(RowKey(fresh, folder), out FileTreeNodeViewModel? row)
                 && !row.IsPlaceholder
@@ -1268,13 +1277,20 @@ internal sealed partial class FilesSidebarViewModel
             : null;
         if (keysRow is not null && !kept.Contains(keysRow))
         {
-            int at = DualPaneFiles.IndexOf(keysRow);
+            // Plan 47 CB-46 (46-50b, #2110): the nearest row that stayed is
+            // read in the new order, where the gone row would sit in it, so a
+            // publication that also reorders the rows never lands the keys
+            // at the far end of the list.
+            List<FileTreeNodeViewModel> placed = keysRow.IsPlaceholder
+                ? [.. DualPaneFiles]
+                : [.. InThePanesOrder(folder, desired.Where(row => !row.IsPlaceholder).Append(keysRow))];
+            int at = placed.IndexOf(keysRow);
             _paneLanding =
                 (_keysOnList == KeysRowList.DualPane && _keysOnKey is { } key
                     ? desired.FirstOrDefault(row => !row.IsPlaceholder && string.Equals(row.Path, key, StringComparison.Ordinal))
                     : null)
-                ?? DualPaneFiles.Skip(at + 1).FirstOrDefault(kept.Contains)
-                ?? DualPaneFiles.Take(at).LastOrDefault(kept.Contains);
+                ?? placed.Skip(at + 1).FirstOrDefault(kept.Contains)
+                ?? placed.Take(at).LastOrDefault(kept.Contains);
         }
 
         for (int index = DualPaneFiles.Count - 1; index >= 0; index--)
@@ -1285,24 +1301,11 @@ internal sealed partial class FilesSidebarViewModel
             }
         }
 
-        var selected = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
-        if (SelectedNode is { } selection && kept.Contains(selection))
-        {
-            _ = selected.Add(selection);
-        }
-
-        if (PaneMarkProbe?.Invoke() is { } marked && kept.Contains(marked))
-        {
-            _ = selected.Add(marked);
-        }
-
-        var keys = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
-        if (keysRow is not null && kept.Contains(keysRow))
-        {
-            _ = keys.Add(keysRow);
-        }
-
-        OrderLevel(DualPaneFiles, desired, selected, keys, moved: null, attachNew: null);
+        OrderPaneRows(
+            desired,
+            SelectedNode is { } selection && kept.Contains(selection) ? selection : null,
+            keysRow is not null && kept.Contains(keysRow) ? keysRow : null,
+            PaneMarkProbe?.Invoke() is { } marked && kept.Contains(marked) ? marked : null);
         // A row left at an old path is gone from the pane now, so it leaves
         // the record; the filter's results keep theirs.
         _goneRows.IntersectWith(DualPaneFiles.Concat(FilterResults));
@@ -1315,6 +1318,177 @@ internal sealed partial class FilesSidebarViewModel
         _paneRowsNowAt = null;
         _paneListings++;
         KeysRowsChanged();
+    }
+
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): the day the dual pane's rows
+    /// were last listed, which puts them in their date groups
+    /// (<see cref="InThePanesOrder"/>) while the tree has not listed the
+    /// pane's folder.</summary>
+    private DateTime _paneListedOn = DateTime.Today;
+
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): <paramref name="files"/>, the
+    /// files of <paramref name="folder"/>, which the dual pane lists, in the
+    /// order the tree shows that folder's notes
+    /// (<see cref="PlacesInTheTree"/>), so the two agree on a day and on
+    /// modified times that changed since either was listed. A folder the tree
+    /// has not listed takes the order the tree would list it in
+    /// (<see cref="FilesInTheTreesOrder"/>) with the sidebar's sort, grouping
+    /// and pins as they are now: the pins first, or with Group by date on, the
+    /// date groups Today first, the pins first in each, with no group rows. A
+    /// file the tree does not show in a folder it listed follows the file that
+    /// order puts before it.</summary>
+    private IEnumerable<FileTreeNodeViewModel> InThePanesOrder(string folder, IEnumerable<FileTreeNodeViewModel> files)
+    {
+        IEnumerable<FileTreeNodeViewModel> ordered = FilesInTheTreesOrder(files, CaptureDirectoryOrdering(), _paneListedOn);
+        Dictionary<string, int> places = PlacesInTheTree(folder);
+        if (places.Count == 0)
+        {
+            return ordered;
+        }
+
+        var placed = new List<(FileTreeNodeViewModel Row, int Place, bool Follows)>();
+        int last = -1;
+        foreach (FileTreeNodeViewModel row in ordered)
+        {
+            bool shown = places.TryGetValue(row.Path, out int place);
+            last = shown ? place : last;
+            placed.Add((row, last, !shown));
+        }
+
+        return placed.OrderBy(item => item.Place).ThenBy(item => item.Follows).Select(item => item.Row);
+    }
+
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): the place of each note the tree
+    /// shows in <paramref name="folder"/>, by its path, through its date groups
+    /// when it has them; empty while the tree has not listed the
+    /// folder.</summary>
+    private Dictionary<string, int> PlacesInTheTree(string folder)
+    {
+        var places = new Dictionary<string, int>(StringComparer.Ordinal);
+        IEnumerable<FileTreeNodeViewModel>? level = RootNodes;
+        for (string at = string.Empty; level is not null && !string.Equals(at, folder, StringComparison.Ordinal);)
+        {
+            FileTreeNodeViewModel? next = level.FirstOrDefault(row => row.IsDirectory
+                && (string.Equals(row.Path, folder, StringComparison.Ordinal)
+                    || folder.StartsWith(row.Path + "/", StringComparison.Ordinal)));
+            at = next?.Path ?? at;
+            level = next?.Children;
+        }
+
+        foreach (FileTreeNodeViewModel row in (level ?? []).SelectMany(row => row.IsGroupHeader ? row.Children : Enumerable.Repeat(row, 1)))
+        {
+            if (row is { IsDirectory: false, IsPlaceholder: false })
+            {
+                _ = places.TryAdd(row.Path, places.Count);
+            }
+        }
+
+        return places;
+    }
+
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): the dual pane's rows become
+    /// <paramref name="desired"/> by the tree's move rule
+    /// (<see cref="OrderLevel"/>). The selected row anchors first, then the
+    /// row the keys are on, then the list's mark, so they keep their
+    /// containers and the keys stay where they are; a mark that cannot keep
+    /// its place moves, and the list lets it go without a word. A row the keys
+    /// are on that the new order takes past the selected row, in either
+    /// direction, does not anchor, since the list would let go of a selected
+    /// row that moved: the keys' row is put back in a new container, and
+    /// the pane's own landing puts the keys back on it once, as it puts them
+    /// on a survivor when a relist takes their row away. The landing is named
+    /// before any row leaves, as a relist names it
+    /// (<see cref="ReconcileThePane"/>).</summary>
+    private void OrderPaneRows(
+        IReadOnlyList<FileTreeNodeViewModel> desired,
+        FileTreeNodeViewModel? selection,
+        FileTreeNodeViewModel? keysRow,
+        FileTreeNodeViewModel? mark)
+    {
+        var first = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        var then = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        if (selection is not null && DualPaneFiles.Contains(selection))
+        {
+            _ = first.Add(selection);
+        }
+
+        if (keysRow is not null && DualPaneFiles.Contains(keysRow) && !PassesTheSelection(keysRow))
+        {
+            _ = first.Add(keysRow);
+        }
+
+        if (mark is not null && DualPaneFiles.Contains(mark))
+        {
+            _ = then.Add(mark);
+        }
+
+        HashSet<FileTreeNodeViewModel> staying = RowsThatStay(DualPaneFiles, desired, first, then);
+        if (keysRow is not null && DualPaneFiles.Contains(keysRow) && !staying.Contains(keysRow))
+        {
+            _paneLanding = keysRow;
+        }
+
+        OrderLevel(DualPaneFiles, desired, first, then, moved: null, attachNew: null);
+
+        bool PassesTheSelection(FileTreeNodeViewModel row)
+        {
+            if (selection is null || ReferenceEquals(row, selection) || !first.Contains(selection))
+            {
+                return false;
+            }
+
+            List<FileTreeNodeViewModel> next = [.. desired];
+            return (DualPaneFiles.IndexOf(row) < DualPaneFiles.IndexOf(selection))
+                != (next.IndexOf(row) < next.IndexOf(selection));
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): a pin or an unpin of the note
+    /// at <paramref name="path"/>, once the tree shows it, puts the dual pane's
+    /// rows in the order the pins now give, in memory, when the pane lists the
+    /// note (<see cref="ReorderThePane"/>). A pin that asks a refresh instead
+    /// leaves the pane to that publication's relist
+    /// (<see cref="RelistThePane"/>), which lists the pane in the same
+    /// order.</summary>
+    private void ReorderThePaneForPin(string path)
+    {
+        if (DualPaneFiles.Any(row => row is { IsPlaceholder: false, IsGroupHeader: false }
+            && string.Equals(row.Path, path, StringComparison.Ordinal)))
+        {
+            ReorderThePane();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): the dual pane's rows take the
+    /// order the tree now shows their folder in, if the tree has listed it,
+    /// after a publication that did not relist the pane or a load that listed
+    /// the folder. A folder the tree has not listed keeps the order it was
+    /// listed in.</summary>
+    private void FollowTheTreesOrder()
+    {
+        if (IsDualPaneEnabled && _paneFolder is { } folder && PlacesInTheTree(folder).Count > 0)
+        {
+            ReorderThePane();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): the dual pane's rows, in
+    /// memory, in the order the tree's sort, grouping and pins now give
+    /// (<see cref="InThePanesOrder"/>), by the tree's move rule
+    /// (<see cref="OrderPaneRows"/>); every row stays the same row, and the
+    /// overflow row stays last.</summary>
+    private void ReorderThePane()
+    {
+        List<FileTreeNodeViewModel> desired =
+        [
+            .. InThePanesOrder(_paneFolder ?? string.Empty, DualPaneFiles.Where(row => !row.IsPlaceholder)),
+            .. DualPaneFiles.Where(row => row.IsPlaceholder),
+        ];
+        OrderPaneRows(
+            desired,
+            SelectedNode,
+            KeysRowProbe?.Invoke(),
+            PaneMarkProbe?.Invoke());
     }
 
     /// <summary>Plan 47 CB-46 (46-50a, #2110): what a refresh asks its worker

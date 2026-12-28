@@ -322,6 +322,16 @@ class CheckFacts(unittest.TestCase):
                                  ("docs/plans/38_notification_dispatcher_contracts.md", "scripts/a11y_trigger_ledger.py")):
             self.assertIn(script, reads.get(document, set()), reads)
 
+    def test_the_census_scans_the_canvas_and_graph_ledger_generators_the_app_job_checks(self):
+        # #1955: the app job checks contracts 34 and 35's trigger ledgers, so the docs trigger reads their
+        # generators for the documents they name.
+        workflow_text = (trigger.REPO / trigger.WORKFLOW).read_text(encoding="utf-8")
+        reads, unparsed = trigger.script_reads(trigger.REPO, workflow_text)
+        self.assertEqual([], unparsed)
+        for document, script in (("docs/plans/34_canvas_contracts.md", "scripts/canvas_trigger_ledger.py"),
+                                 ("docs/plans/35_graph_contracts.md", "scripts/graph_trigger_ledger.py")):
+            self.assertIn(script, reads.get(document, set()), reads)
+
     def test_a_chain_with_a_non_literal_segment_is_skipped_whole(self):
         # Read as its literal prefix, such a chain would name the folder docs/plans, which the lane's list does not
         # cover and must not (test_the_lane_trigger_names_no_top_level_plan_glob). scripts/check_windows_census_trait.py

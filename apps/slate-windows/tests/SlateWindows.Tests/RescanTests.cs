@@ -742,6 +742,7 @@ public sealed partial class RescanTests
     [Fact]
     public void AParkedCanvasReloadHoldsTheSentence() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("canvas-parked", ("board.canvas", OneNodeCanvas));
         WorkspaceTabViewModel tab = h.Open("board.canvas");
         CanvasDocumentViewModel board = Assert.IsType<CanvasDocumentViewModel>(tab.Canvas);
@@ -753,22 +754,31 @@ public sealed partial class RescanTests
             if (kind == "canvas")
             {
                 reloadStarted = true;
-                await parked.Task;
+                // Bounded, and the fact's timeout ends it: the fact asserts the
+                // run's end and its sentence on its own thread after PumpUntil.
+                await parked.Task.WaitAsync(Parks.Bound, fact);
             }
 
             await reload();
         };
-        h.Write("board.canvas", TwoNodeCanvas);
+        try
+        {
+            h.Write("board.canvas", TwoNodeCanvas);
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.PumpUntil(() => reloadStarted, "the canvas reload starting");
-        h.Settle();
+            Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.PumpUntil(() => reloadStarted, "the canvas reload starting");
+            h.Settle();
 
-        Assert.False(run.IsCompleted);
-        Assert.Empty(h.Events);
+            Assert.False(run.IsCompleted);
+            Assert.Empty(h.Events);
 
-        parked.SetResult();
-        h.PumpUntil(() => run.IsCompleted, "the rescan finishing");
+            parked.SetResult();
+            h.PumpUntil(() => run.IsCompleted, "the rescan finishing");
+        }
+        finally
+        {
+            _ = parked.TrySetResult();
+        }
         Assert.NotNull(board.RowFor("added"));
         Assert.Equal(["Files refreshed. 1 new or changed, 0 removed."], h.Spoken);
     });
@@ -1094,6 +1104,7 @@ public sealed partial class RescanTests
     [InlineData("graph")]
     public void AParkedDependentPublicationHoldsTheSentence(string kind) => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using Harness h = DependentsHarness($"{kind}-parked");
         var parked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool started = false;
@@ -1102,22 +1113,31 @@ public sealed partial class RescanTests
             if (publishing == kind)
             {
                 started = true;
-                await parked.Task;
+                // Bounded, and the fact's timeout ends it: the fact asserts the
+                // run's end and its sentence on its own thread after PumpUntil.
+                await parked.Task.WaitAsync(Parks.Bound, fact);
             }
 
             await publish();
         };
-        h.Write("embedded.md", "Embedded after, changed outside Slate.\n");
+        try
+        {
+            h.Write("embedded.md", "Embedded after, changed outside Slate.\n");
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.PumpUntil(() => started, $"the {kind} publication starting");
-        h.Settle();
+            Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.PumpUntil(() => started, $"the {kind} publication starting");
+            h.Settle();
 
-        Assert.False(run.IsCompleted);
-        Assert.Empty(h.Events);
+            Assert.False(run.IsCompleted);
+            Assert.Empty(h.Events);
 
-        parked.SetResult();
-        h.PumpUntil(() => run.IsCompleted, "the rescan finishing");
+            parked.SetResult();
+            h.PumpUntil(() => run.IsCompleted, "the rescan finishing");
+        }
+        finally
+        {
+            _ = parked.TrySetResult();
+        }
         Assert.Equal([Explicit1], h.Spoken);
     });
 

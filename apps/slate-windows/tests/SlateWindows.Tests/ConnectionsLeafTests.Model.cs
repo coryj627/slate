@@ -2071,48 +2071,57 @@ public sealed partial class ConnectionsLeafTests
     }
 
     /// <summary>Release a held completion only after the production teardown's
-    /// volatile retirement barrier. Dispose still runs on its owner thread;
-    /// the bounded helper is retained and joined before its gate can disappear.
+    /// volatile retirement barrier. Retire sets the barrier, then installs the
+    /// empty publication on the thread that retires the leaf, so the handler
+    /// below releases the fetch there, and no thread waits for the barrier.
     /// The production five-second fallback remains unchanged.</summary>
     private static void DisposeModelWorkspace(Host host, ParkedFetch? parked, Action disposeWorkspace)
     {
         if (parked is null || parked.Gate.IsSet)
         {
             // Ordinary routes already released and settled their fetch.
-            // Only a gate still holding work needs the retirement helper.
+            // Only a gate still holding work needs the retirement release.
             disposeWorkspace();
             return;
         }
-        using var stop = new CancellationTokenSource();
-        Task<bool> release = Task.Factory.StartNew(() =>
+        ParkedFetch held = parked;
+        bool observedRetirement = false;
+        void ReleaseIfRetired()
         {
-            _ = SpinWait.SpinUntil(
-                () => host.Leaf.IsRetired || stop.IsCancellationRequested,
-                Parks.Bound);
-            bool retired = host.Leaf.IsRetired;
-            parked.Gate.Set();
-            return retired;
-        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        bool observedRetirement;
+            if (host.Leaf.IsRetired)
+            {
+                observedRetirement = true;
+                held.Gate.Set();
+            }
+        }
+        Action<ConnectionsPublicationInstall> onInstalled = _ => ReleaseIfRetired();
+        host.Leaf.PublicationInstalled += onInstalled;
         try
         {
+            // A leaf retired before this call raises no further install.
+            ReleaseIfRetired();
             disposeWorkspace();
         }
         finally
         {
-            // Also unwind a drive that throws before retiring: its helper
-            // must stop, and the held worker must finish before case cleanup.
-            // Retire on the owner first, so failure cleanup cannot publish
-            // the held completion while draining it.
-            if (!host.Leaf.IsRetired)
+            // Stop listening first, so only the dispose path's own
+            // retirement counts as observed. Then unwind a drive that throws
+            // before retiring: retire on the owner, so failure cleanup cannot
+            // publish the held completion while draining it, and release the
+            // held worker even if that retirement throws.
+            host.Leaf.PublicationInstalled -= onInstalled;
+            try
             {
-                host.Leaf.Retire();
+                if (!host.Leaf.IsRetired)
+                {
+                    host.Leaf.Retire();
+                }
             }
-            stop.Cancel();
-            parked.Gate.Set();
-            Assert.True(release.Wait(TimeSpan.FromSeconds(10)), "the shutdown release helper did not finish");
-            observedRetirement = release.GetAwaiter().GetResult();
-            host.Settle();
+            finally
+            {
+                parked.Gate.Set();
+                host.Settle();
+            }
         }
         Assert.True(observedRetirement, "the shutdown fetch was released without observing retirement");
     }
@@ -2230,7 +2239,7 @@ public sealed partial class ConnectionsLeafTests
     }
 
     [Fact]
-    public void TheShutdownModelJoinsItsReleaseHelperWhenTheDriveThrowsBeforeRetirement()
+    public void TheShutdownModelReleasesItsFetchWhenTheDriveThrowsBeforeRetirement()
     {
         using GraphVault vault = GraphVault.Copy("model-driver-unwind");
         PumpedDispatcher.Run(() =>

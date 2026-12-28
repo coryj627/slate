@@ -424,6 +424,9 @@ internal sealed partial class FilesSidebarViewModel
 
         if (LevelHolding(RootNodes, path) is not { } level)
         {
+            // Plan 47 CB-46 (46-50b, #2110): the dual pane can list a folder
+            // the tree has not, so its row of the note moves all the same.
+            ReorderThePaneForPin(path);
             return;
         }
 
@@ -445,6 +448,9 @@ internal sealed partial class FilesSidebarViewModel
         ];
         var moved = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
         OrderLevel(level, desired, ReaderRows(), RowAndFoldersOf(keysRow?.Row), moved, attachNew: null);
+        // Plan 47 CB-46 (46-50b, #2110): the dual pane lists its folder in the
+        // tree's order, so it follows the level the step just ordered.
+        ReorderThePaneForPin(path);
         ReconcileSelectionAfterPublication(place, treeRow, keysRow, listRowFile: null, moved);
     }
 
@@ -518,9 +524,18 @@ internal sealed partial class FilesSidebarViewModel
     /// a pin asks the refresh until then. After a stale-pin prune the record
     /// still holds the pin the prune dropped (CB41-1), so a level published
     /// then marks the tree mixed too; the next pin asked that refresh
-    /// already.</summary>
-    private void NoteLevelPublished(DirectoryOrdering listedWith)
+    /// already. Plan 47 CB-46 (46-50b, #2110): the dual pane, when it lists
+    /// <paramref name="folder"/> or a folder under it, takes the order the
+    /// level shows.</summary>
+    private void NoteLevelPublished(string folder, DirectoryOrdering listedWith)
     {
+        if (_paneFolder is { } listed
+            && (string.Equals(listed, folder, StringComparison.Ordinal)
+                || listed.StartsWith(folder + "/", StringComparison.Ordinal)))
+        {
+            FollowTheTreesOrder();
+        }
+
         if (_shownOrdering is { } shown
             && (shown.SortMode != listedWith.SortMode
                 || shown.GroupByDate != listedWith.GroupByDate

@@ -1179,6 +1179,7 @@ public sealed partial class SearchFieldPublicationTests
     [Fact]
     public void MoveToKeepsTheViewWhileFoldersLoad() => Sta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new ShownShell(NestedFolders(60));
         WindowActivation.Activate(host.Shell);
         using var files = new FilesSidebar(host);
@@ -1187,7 +1188,9 @@ public sealed partial class SearchFieldPublicationTests
         // page lands when the fact lets one listing run.
         files.Model.BeforeMoveToPageForTesting = (parent, _) =>
         {
-            if (parent.Length > 0 && !gate.Wait(Parks.Bound))
+            // The fact's timeout token ends the wait too, so a fact that
+            // times out lets its listing go.
+            if (parent.Length > 0 && !gate.Wait(Parks.Bound, fact))
             {
                 throw new TimeoutException("the fact never let this folder listing run");
             }
@@ -1248,13 +1251,16 @@ public sealed partial class SearchFieldPublicationTests
     [Fact]
     public void MoveToKeepsTheKeysOnARowWhileFoldersLoad() => Sta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new ShownShell(NestedFolders(60));
         WindowActivation.Activate(host.Shell);
         using var files = new FilesSidebar(host);
         using var gate = new SemaphoreSlim(0);
         files.Model.BeforeMoveToPageForTesting = (parent, _) =>
         {
-            if (parent.Length > 0 && !gate.Wait(Parks.Bound))
+            // The fact's timeout token ends the wait too, so a fact that
+            // times out lets its listing go.
+            if (parent.Length > 0 && !gate.Wait(Parks.Bound, fact))
             {
                 throw new TimeoutException("the fact never let this folder listing run");
             }

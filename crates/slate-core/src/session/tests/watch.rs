@@ -360,6 +360,85 @@ fn an_external_write_after_a_slate_write_still_calls_back() {
     );
 }
 
+/// Whether nothing holds the coalescer any more, so nothing is left running.
+/// The platform's own thread can hold it for the length of one late event
+/// (`CoalescerSink` upgrades its weak reference), so this asks for up to a
+/// second. That the stop waits for the coalescer's thread is
+/// `a_stop_returns_only_after_the_callback_on_the_thread`'s to prove.
+fn let_go(coalescer: &std::sync::Weak<super::super::watch::WatchCoalescer>) -> bool {
+    eventually(Duration::from_secs(1), || coalescer.upgrade().is_none())
+}
+
+/// Holds each callback open until its fact lets it go; a fact that fails
+/// drops its sender, which lets it go too.
+struct Holding {
+    entered: std::sync::mpsc::Sender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl VaultEventListener for Holding {
+    fn on_error(&self, _code: EventErrorCode, _path: String, _message: String) {}
+
+    fn on_file_change(&self, _event: FileChangeEvent) {}
+
+    fn on_external_change(&self) {
+        let _ = self.entered.send(());
+        let _ = self.release.lock().unwrap().recv();
+    }
+}
+
+/// Run `stop` on a thread of its own while the coalescer's thread is inside a
+/// callback: it must not return before that callback does.
+fn returns_only_after_the_callback(stop: impl FnOnce(Arc<VaultSession>) + Send + 'static) {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let Live {
+        session,
+        recorder: _recorder,
+        tmp,
+        _switch,
+    } = live(&[]);
+    let (entered, callback) = channel();
+    let (let_the_callback_go, release) = channel();
+    session.register_event_listener(Arc::new(Holding {
+        entered,
+        release: Mutex::new(release),
+    }));
+    write(tmp.path(), "outside.md", "# Made outside Slate\n");
+    callback
+        .recv_timeout(DELIVERY)
+        .expect("the callback never ran");
+
+    let (tell, told) = channel();
+    let stopping = std::thread::spawn(move || {
+        tell.send("stopping").unwrap();
+        stop(session);
+        let _ = tell.send("stopped");
+    });
+    assert_eq!(told.recv_timeout(DELIVERY), Ok("stopping"));
+    assert_eq!(
+        told.recv_timeout(Duration::from_millis(500)),
+        Err(RecvTimeoutError::Timeout),
+        "the stop returned while its thread was still inside a callback"
+    );
+
+    drop(let_the_callback_go);
+    assert_eq!(told.recv_timeout(DELIVERY), Ok("stopped"));
+    stopping.join().unwrap();
+}
+
+/// §4.3: `stop_watching` joins the coalescer's thread, so no callback runs
+/// after it returns.
+#[test]
+fn a_stop_returns_only_after_the_callback_on_the_thread() {
+    returns_only_after_the_callback(|session| session.stop_watching());
+}
+
+/// §4.3: so does dropping the session.
+#[test]
+fn a_drop_returns_only_after_the_callback_on_the_thread() {
+    returns_only_after_the_callback(drop);
+}
+
 /// §4.3: dropping the session mid-burst stops the platform watch, joins the
 /// coalescer within a bound, and no callback follows.
 #[test]
@@ -381,10 +460,7 @@ fn dropping_the_session_joins_the_coalescer_and_stops_the_watch() {
         "the drop took {:?}",
         dropping.elapsed()
     );
-    assert!(
-        coalescer.upgrade().is_none(),
-        "the coalescer thread was joined"
-    );
+    assert!(let_go(&coalescer), "something still holds the coalescer");
 
     std::thread::sleep(MID_BURST.quiet + Duration::from_millis(500));
     write(tmp.path(), "after.md", "# After\n");
@@ -404,10 +480,7 @@ fn stop_watching_stops_the_thread_and_no_callback_follows() {
         .watch_has_open_burst_for_tests()));
 
     live.session.stop_watching();
-    assert!(
-        coalescer.upgrade().is_none(),
-        "the coalescer thread was joined"
-    );
+    assert!(let_go(&coalescer), "something still holds the coalescer");
     assert!(!live.session.watch_is_live_for_tests());
     std::thread::sleep(MID_BURST.quiet + Duration::from_millis(500));
     write(live.tmp.path(), "after.md", "# After\n");

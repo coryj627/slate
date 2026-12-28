@@ -237,7 +237,7 @@ internal sealed partial class FilesSidebarViewModel
             }
 
             node.ReplaceChildren(level.Nodes);
-            NoteLevelPublished(ordering);
+            NoteLevelPublished(node.Path, ordering);
             // Dispatcher publication boundary (codex round 7): the
             // authoritative checks project over the whole published
             // subtree, UI-thread-only.
@@ -344,7 +344,7 @@ internal sealed partial class FilesSidebarViewModel
                             // the folder loaded.
                             SortListedRows(outcome.Children, ordering);
                             node.ReplaceChildren(outcome.Children);
-                            NoteLevelPublished(ordering);
+                            NoteLevelPublished(node.Path, ordering);
                             // Dispatcher publication boundary (codex
                             // round 7): recursive check projection.
                             ProjectBatchChecksOnto(outcome.Children);

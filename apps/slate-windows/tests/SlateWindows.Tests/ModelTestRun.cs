@@ -163,9 +163,9 @@ internal sealed class ModelTestRun<TCell> : IDisposable
     /// whole case took 0.60 s on the loaded host that issue records. One
     /// bounded wait that runs to its bound holds a phase for about 70 s
     /// (a settle is a 10 s pump and two drains of 30 s each), and a case
-    /// that is failing can hold one for up to about 165 s while it unwinds
-    /// (the 10 s wait for its release helper, the production teardown's 5 s
-    /// fallback, and two settles). Five minutes is above all of these.</summary>
+    /// that fails can hold one for up to about 155 s while it unwinds (the
+    /// production teardown's 5 s fallback and two settles). Five minutes is
+    /// above all of these.</summary>
     internal static TimeSpan StallBound { get; } = TimeSpan.FromMinutes(5);
 
     /// <summary>The stall bound in flusher ticks, or null for never. Ticks

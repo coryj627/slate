@@ -17,7 +17,8 @@
 # sends it home, and 120 minutes on Namespace, and over the generated-table
 # checks (#1699): contracts 34, 35 and 38's in the app job, each with the test
 # that shows it catching its drift, and the parity matrix's in the docs census
-# job.
+# job, and over the license-header lane's run of the header script's tests
+# (#1959).
 # YAML parsing happens on push (GitHub refuses a malformed workflow at the
 # first run); these tests pin the routing contract, the delete switch, the
 # gate and the pause themselves, and the path filters that make
@@ -471,7 +472,8 @@ Describe 'windows.yml generated tables' {
     # against its generator after the build, because each generator reads the built Windows tree. Contract 38's census
     # compares a ledger row's sites as a set, so a row placed by hand passed until the lane ran the generator's own
     # --check. Each check has a unit test that shows it catching its drift. The parity matrix is checked in the docs
-    # census job (#1946), which the census tier runs too.
+    # census job (#1946), which the census tier runs too. Contracts 34 and 35 carry trigger ledgers too (#1955),
+    # checked beside contract 38's; their generators run no dotnet, so neither check is under the device-state guard.
     BeforeAll {
         $script:tableSteps = Get-Steps (Get-JobBlock $windows 'windows')
         $script:ledgerStep = "Verify contract 38's trigger ledger is the generator's output"
@@ -503,6 +505,8 @@ Describe 'windows.yml generated tables' {
         $checks = [ordered]@{
             "Verify contract 34's reconciliation tables are the generator's output" = 'python -I scripts/canvas_reconciliation.py --check'
             "Verify contract 35's reconciliation tables are the generator's output" = 'python -I scripts/graph_reconciliation.py --check'
+            "Verify contract 34's trigger ledger is the generator's output"         = 'python -I scripts/canvas_trigger_ledger.py --check'
+            "Verify contract 35's trigger ledger is the generator's output"         = 'python -I scripts/graph_trigger_ledger.py --check'
             # #1699: the generator runs one fact of the Release unit build, so the check is under the device-state guard.
             $ledgerStep                                                             = 'pwsh -NoProfile -File scripts/windows/guard-device-state.ps1 -- python -I scripts/a11y_trigger_ledger.py --check'
         }
@@ -514,16 +518,19 @@ Describe 'windows.yml generated tables' {
         $order = @('Build', 'Set up Python (the reconciliation checks)') + @($checks.Keys) + @('Test') | ForEach-Object { Get-StepIndex $tableSteps $_ }
         $order | Should -Be @($order | Sort-Object) -Because 'each generator reads the built tree, and a stale table fails before the unit suite spends its minutes'
         Assert-NothingSoftensTheJob 'windows'
-        # The census tier (#1945) runs the app job too, and the ledger lists Mac construction sites. Said by name, so
+        # The census tier (#1945) runs the app job too, and each ledger lists Mac construction sites. Said by name, so
         # the reason outlives an edit of the only-lines pin above.
-        $ledger = @(Get-NamedStep $tableSteps $ledgerStep)[0]
-        $ledger | Should -Not -Match '(?m)^        if:' -Because 'a Mac-only pull request moves ledger rows, and it runs the census tier'
-        $ledger | Should -Not -Match 'outputs\.scope' -Because 'a Mac-only pull request moves ledger rows, and it runs the census tier'
+        foreach ($name in "Verify contract 34's trigger ledger is the generator's output", "Verify contract 35's trigger ledger is the generator's output", $ledgerStep) {
+            $ledger = @(Get-NamedStep $tableSteps $name)[0]
+            $ledger | Should -Not -Match '(?m)^        if:' -Because "a Mac-only pull request moves ledger rows, and it runs the census tier: $name"
+            $ledger | Should -Not -Match 'outputs\.scope' -Because "a Mac-only pull request moves ledger rows, and it runs the census tier: $name"
+        }
     }
-    It 'tests that each check catches its drift: a stale pointer and a reordered row' {
+    It 'tests that each check catches its drift: a stale pointer, a reordered row, and a moved or edited row' {
         $tests = [ordered]@{
-            'Test that the reconciliation checks catch a stale pointer' = 'test_reconciliation_check_flags_a_stale_pointer.py'
-            'Test that the ledger check catches a reordered row'        = 'test_a11y_trigger_ledger_check_flags_a_reordered_row.py'
+            'Test that the reconciliation checks catch a stale pointer'                = 'test_reconciliation_check_flags_a_stale_pointer.py'
+            'Test that the ledger check catches a reordered row'                       = 'test_a11y_trigger_ledger_check_flags_a_reordered_row.py'
+            'Test that the canvas and graph ledger checks catch a moved or edited row' = 'test_canvas_trigger_ledger.py'
         }
         foreach ($name in $tests.Keys) {
             $step = @(Get-NamedStep $tableSteps $name)
@@ -1526,6 +1533,38 @@ Describe 'pr-gate.yml' {
         $gate | Should -Not -Match '(?m)^[ \t]*(?:- )?if:'
         $gate | Should -Not -Match 'secrets\.'
         $gate | Should -Not -Match 'actions/checkout'
+    }
+}
+
+Describe 'license-headers.yml' {
+    # #1959: the header script's own tests run in the lane that runs its check, before the check, and a change to
+    # the tests starts the lane. windows-runner-tests.yml lists license-headers.yml, so a change to it runs these.
+    BeforeAll {
+        $script:headers = Get-Content -Raw (Join-Path $wf 'license-headers.yml')
+        $script:headerSteps = Get-Steps (Get-JobBlock $headers 'check')
+        function Get-HeaderStep([string]$Name) {
+            @($headerSteps | Where-Object { $_ -match ('(?m)\A      - name: ' + [regex]::Escape($Name) + '[ \t]*\r?$') })
+        }
+    }
+    It 'runs the header script''s tests before the check, as only their name and command' {
+        $name = 'Test the header script'
+        $step = @(Get-HeaderStep $name)
+        $step.Count | Should -Be 1 -Because "the check job has one step named $name"
+        # Its own lines, comments and blank lines aside: no if:, continue-on-error:, shell: or env: of its own.
+        $own = @($step[0] -split '\r?\n' | Where-Object { $_ -match '\S' -and $_ -notmatch '^[ \t]*#' } | ForEach-Object { $_.TrimEnd() })
+        $own | Should -BeExactly @("      - name: $name", '        run: python3 -I -m unittest discover -v -s scripts/tests -p test_apply_license_header.py') -Because 'nothing may skip or soften the tests'
+        $check = @(Get-HeaderStep 'Run check')
+        $check.Count | Should -Be 1 -Because 'the check job has one step named Run check'
+        [array]::IndexOf($headerSteps, $step[0]) | Should -BeLessThan ([array]::IndexOf($headerSteps, $check[0])) -Because 'a broken fixer fails before the check reads the tree'
+        (Get-JobBlock $headers 'check') | Should -Not -Match '(?m)^    (continue-on-error|defaults):' -Because 'a failed test must fail the job'
+        $headers | Should -Not -Match '(?m)^defaults:' -Because 'a workflow-wide default shell could swallow a failed test'
+    }
+    It 'starts the lane when the header script or its tests change' {
+        $onPush = [regex]::Match($headers, '(?ms)^  push:\r?\n.*?^    paths:\r?\n(?<list>(?:      [^\n]*\n)+)').Groups['list'].Value
+        $paths = @([regex]::Matches($onPush, "(?m)^      - '([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+        foreach ($path in 'scripts/apply-license-header.py', 'scripts/tests/test_apply_license_header.py') {
+            $paths | Should -Contain $path -Because "a change to $path runs the header script's tests"
+        }
     }
 }
 
