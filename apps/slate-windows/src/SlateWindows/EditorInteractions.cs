@@ -2562,8 +2562,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         }
 
         bool refusedAtThePrompt = _tab.IsDirty
-            && ReferenceEquals(_tab.EditorDocument, pressedOn)
-            && !string.Equals(_tab.Path, path, StringComparison.OrdinalIgnoreCase);
+            && ReferenceEquals(_tab.EditorDocument, pressedOn);
         if (!refusedAtThePrompt)
         {
             ClosePopover(requestFocus: false);
@@ -2573,7 +2572,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     /// <summary>#2129: whether opening <paramref name="path"/> from
     /// <paramref name="shown"/> replaces nothing and meets no prompt.</summary>
     internal static bool OpensTheNoteItself(WorkspaceItemState shown, string path) =>
-        string.Equals(shown.Path, path, StringComparison.OrdinalIgnoreCase);
+        WorkspaceViewModel.ItemsReferToSameTarget(shown, WorkspaceViewModel.ItemForPath(path));
 
     /// <summary>CB-38c C2-1 (Codex round 2): whether the popover still points
     /// where the press pointed. The card's own Open source or Jump to source
