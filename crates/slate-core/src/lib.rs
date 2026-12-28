@@ -55,6 +55,7 @@ pub mod editor_spans;
 pub mod embeds;
 mod empty_panels;
 pub mod file_meta_db;
+mod forward_scan;
 pub mod frontmatter;
 mod property_key;
 pub use property_key::{

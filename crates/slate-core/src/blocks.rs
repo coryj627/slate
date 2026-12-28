@@ -50,6 +50,8 @@
 
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
+use crate::forward_scan::add_steps;
+
 /// One block anchor discovered in a source file. `ordinal` is the
 /// 0-based document-order index, stable across saves for a given
 /// parser version. `byte_start..byte_end` covers the block's
@@ -133,6 +135,10 @@ pub fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
     let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     anchors_by_byte.sort_by_key(|(b, _)| *b);
+    let lines = Lines::new(source);
+    // The last preview that was cut short, and where its block starts. The
+    // block's later anchors only add text after the cut.
+    let mut cut_preview: Option<(usize, String)> = None;
 
     for (anchor_byte, raw_id) in anchors_by_byte {
         // Deduplicate by id — first occurrence wins (Obsidian).
@@ -140,7 +146,7 @@ pub fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
             continue;
         }
 
-        let Some(block) = find_owning_block(&blocks, source, anchor_byte) else {
+        let Some(block) = find_owning_block(&blocks, &lines, anchor_byte) else {
             // Anchor not associated with any block (e.g. inside a
             // setext-underlined heading or some other shape the
             // parser didn't classify). Drop silently rather than
@@ -148,8 +154,18 @@ pub fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
             continue;
         };
 
-        let (line_start, line_end) = line_range(source, block.byte_start, block.byte_end);
-        let text_preview = preview_for(&source[block.byte_start..block.byte_end]);
+        let line_start = lines.number_at(block.byte_start);
+        let line_end = lines.number_at(block.byte_end.saturating_sub(1));
+        let text_preview = match &cut_preview {
+            Some((start, preview)) if *start == block.byte_start => preview.clone(),
+            _ => {
+                let (preview, cut) = preview_for(&source[block.byte_start..block.byte_end]);
+                if cut {
+                    cut_preview = Some((block.byte_start, preview.clone()));
+                }
+                preview
+            }
+        };
         out.push(BlockAnchor {
             ordinal: out.len() as u32,
             block_id: raw_id,
@@ -227,23 +243,26 @@ fn collect_block_ranges(source: &str) -> Vec<BlockRange> {
 ///   - The anchor sits inside the block's range → trailing anchor.
 ///   - The anchor sits on a line immediately following the block's
 ///     end → standalone anchor.
+///
+/// `blocks` are outermost blocks in document order, so they are sorted and
+/// disjoint, and a binary search finds each case (#2323).
 fn find_owning_block(
     blocks: &[BlockRange],
-    source: &str,
+    lines: &Lines,
     anchor_byte: usize,
 ) -> Option<BlockRange> {
-    // Trailing-anchor case: linear scan; the per-file block count
-    // is small enough not to need a btree.
-    if let Some(inner) = blocks
-        .iter()
-        .find(|b| anchor_byte >= b.byte_start && anchor_byte < b.byte_end)
-    {
-        // Extend the block to include the rest of the line so the
-        // anchor's text falls inside the returned bounds — the
-        // resolver's byte slice should include the `^id`.
-        let mut extended = *inner;
-        extended.byte_end = end_of_line(source, anchor_byte);
-        return Some(extended);
+    // Extend the block to include the rest of the anchor's line so the
+    // anchor's text falls inside the returned bounds — the resolver's byte
+    // slice should include the `^id`.
+    let to_line_end = |block: &BlockRange| BlockRange {
+        byte_end: lines.end_at(anchor_byte),
+        ..*block
+    };
+
+    // Trailing-anchor case.
+    let next = blocks.partition_point(|b| b.byte_end <= anchor_byte);
+    if let Some(inner) = blocks.get(next).filter(|b| b.byte_start <= anchor_byte) {
+        return Some(to_line_end(inner));
     }
 
     // Standalone-anchor case: the anchor is on its own line; the
@@ -252,20 +271,16 @@ fn find_owning_block(
     // end is on the same line as the line above the anchor (or one
     // line above, accommodating the trailing `\n` between the
     // block's end and the anchor line).
-    let anchor_line_start = start_of_line(source, anchor_byte);
+    let anchor_line_start = lines.start_at(anchor_byte);
     if anchor_line_start == 0 {
         return None;
     }
     let preceding_line_end = anchor_line_start - 1; // the `\n` byte itself
-    blocks
-        .iter()
-        .rev()
-        .find(|b| b.byte_end <= anchor_line_start && b.byte_end >= preceding_line_end)
-        .map(|b| {
-            let mut extended = *b;
-            extended.byte_end = end_of_line(source, anchor_byte);
-            extended
-        })
+    let after = blocks.partition_point(|b| b.byte_end <= anchor_line_start);
+    blocks[..after]
+        .last()
+        .filter(|b| b.byte_end >= preceding_line_end)
+        .map(to_line_end)
 }
 
 /// Byte-walk over `source` looking for `^[A-Za-z0-9_-]+` candidates
@@ -341,58 +356,299 @@ fn is_id_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-fn start_of_line(source: &str, byte: usize) -> usize {
-    let bytes = source.as_bytes();
-    let mut i = byte;
-    while i > 0 && bytes[i - 1] != b'\n' {
-        i -= 1;
-    }
-    i
+/// Where a source's lines end, so that a line is looked up, not walked.
+struct Lines {
+    /// The byte position of every `\n`.
+    ends: Vec<usize>,
+    len: usize,
 }
 
-fn end_of_line(source: &str, byte: usize) -> usize {
-    let bytes = source.as_bytes();
-    let mut i = byte;
-    while i < bytes.len() && bytes[i] != b'\n' {
-        i += 1;
-    }
-    i
-}
-
-fn line_range(source: &str, byte_start: usize, byte_end: usize) -> (u32, u32) {
-    let bytes = source.as_bytes();
-    let mut line: u32 = 1;
-    let mut start_line: u32 = 1;
-    for (idx, b) in bytes.iter().enumerate() {
-        if idx == byte_start {
-            start_line = line;
-        }
-        if idx == byte_end.saturating_sub(1) {
-            return (start_line, line);
-        }
-        if *b == b'\n' {
-            line += 1;
+impl Lines {
+    fn new(source: &str) -> Self {
+        add_steps(source.len());
+        Self {
+            ends: memchr::memchr_iter(b'\n', source.as_bytes()).collect(),
+            len: source.len(),
         }
     }
-    (start_line, line)
+
+    /// How many lines end before `byte`.
+    fn before(&self, byte: usize) -> usize {
+        self.ends.partition_point(|&end| end < byte)
+    }
+
+    /// The 1-based number of the line that holds `byte`.
+    fn number_at(&self, byte: usize) -> u32 {
+        self.before(byte) as u32 + 1
+    }
+
+    fn start_at(&self, byte: usize) -> usize {
+        match self.before(byte) {
+            0 => 0,
+            n => self.ends[n - 1] + 1,
+        }
+    }
+
+    /// The position of the `\n` that ends the line, or the source's end.
+    fn end_at(&self, byte: usize) -> usize {
+        self.ends
+            .get(self.before(byte))
+            .copied()
+            .unwrap_or(self.len)
+    }
 }
 
-fn preview_for(text: &str) -> String {
+/// The first 120 characters of `text`, with each run of whitespace as one
+/// space, and whether there was more. Reads no further than it has to.
+fn preview_for(text: &str) -> (String, bool) {
     const CAP: usize = 120;
-    let trimmed = text.trim();
-    let normalised: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalised.chars().count() <= CAP {
-        normalised
-    } else {
-        let mut out: String = normalised.chars().take(CAP).collect();
-        out.push('…');
+    let mut out = String::new();
+    let mut count = 0;
+    let mut gap = false;
+    for c in text.chars() {
+        add_steps(1);
+        if c.is_whitespace() {
+            gap = count > 0;
+            continue;
+        }
+        let space = std::mem::take(&mut gap).then_some(' ');
+        for next in space.into_iter().chain([c]) {
+            if count == CAP {
+                out.push('…');
+                return (out, true);
+            }
+            out.push(next);
+            count += 1;
+        }
+    }
+    (out, false)
+}
+
+/// The extraction as it was before #2323: it reads the note, the line and the
+/// block again for every id. Slow, and the reference for what must be found.
+#[cfg(test)]
+mod oracle {
+    use super::{BlockAnchor, BlockRange, collect_block_ranges, is_id_byte, might_contain_anchor};
+
+    pub(super) fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
+        // Cheap prefilter: zero-anchor documents short-circuit before
+        // the full pulldown-cmark walk. `^` followed by ASCII alphanum
+        // / `_` / `-` covers every valid anchor; if no such pair
+        // exists, there can't be any anchors.
+        if !might_contain_anchor(source) {
+            return Vec::new();
+        }
+
+        let excluded = crate::tasks::excluded_byte_ranges(source);
+
+        // First pass: collect every `^block-id` candidate position in
+        // the source via a byte walk. Cheaper than asking pulldown-cmark
+        // to find them inside Text events because the candidate set is
+        // small even on a 100 KB doc.
+        let mut anchors_by_byte: Vec<(usize, String)> = find_anchor_candidates(source, &excluded);
+        if anchors_by_byte.is_empty() {
+            return Vec::new();
+        }
+
+        // Second pass: walk pulldown-cmark events with offset info so
+        // we can classify each block range (paragraph / list item /
+        // blockquote). For each top-level block, attach any anchor
+        // whose byte position falls inside its range (trailing anchor)
+        // or on the line immediately following its end (standalone).
+        let blocks = collect_block_ranges(source);
+        if blocks.is_empty() {
+            return Vec::new();
+        }
+
+        // For standalone-anchor detection we need to map "byte position
+        // of an anchor on its own line" to "block above". Walk anchors
+        // in order; for each, either match an enclosing block or the
+        // nearest preceding block whose end is on the previous line.
+        let mut out: Vec<BlockAnchor> = Vec::new();
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        anchors_by_byte.sort_by_key(|(b, _)| *b);
+
+        for (anchor_byte, raw_id) in anchors_by_byte {
+            // Deduplicate by id — first occurrence wins (Obsidian).
+            if !seen_ids.insert(raw_id.clone()) {
+                continue;
+            }
+
+            let Some(block) = find_owning_block(&blocks, source, anchor_byte) else {
+                // Anchor not associated with any block (e.g. inside a
+                // setext-underlined heading or some other shape the
+                // parser didn't classify). Drop silently rather than
+                // try to invent a block range.
+                continue;
+            };
+
+            let (line_start, line_end) = line_range(source, block.byte_start, block.byte_end);
+            let text_preview = preview_for(&source[block.byte_start..block.byte_end]);
+            out.push(BlockAnchor {
+                ordinal: out.len() as u32,
+                block_id: raw_id,
+                kind: block.kind,
+                line_start,
+                line_end,
+                byte_start: block.byte_start as u32,
+                byte_end: block.byte_end as u32,
+                text_preview,
+            });
+        }
         out
+    }
+
+    fn find_owning_block(
+        blocks: &[BlockRange],
+        source: &str,
+        anchor_byte: usize,
+    ) -> Option<BlockRange> {
+        // Trailing-anchor case: linear scan; the per-file block count
+        // is small enough not to need a btree.
+        if let Some(inner) = blocks
+            .iter()
+            .find(|b| anchor_byte >= b.byte_start && anchor_byte < b.byte_end)
+        {
+            // Extend the block to include the rest of the line so the
+            // anchor's text falls inside the returned bounds — the
+            // resolver's byte slice should include the `^id`.
+            let mut extended = *inner;
+            extended.byte_end = end_of_line(source, anchor_byte);
+            return Some(extended);
+        }
+
+        // Standalone-anchor case: the anchor is on its own line; the
+        // line immediately above is either blank or the last content
+        // line of a preceding block. Find the most recent block whose
+        // end is on the same line as the line above the anchor (or one
+        // line above, accommodating the trailing `\n` between the
+        // block's end and the anchor line).
+        let anchor_line_start = start_of_line(source, anchor_byte);
+        if anchor_line_start == 0 {
+            return None;
+        }
+        let preceding_line_end = anchor_line_start - 1; // the `\n` byte itself
+        blocks
+            .iter()
+            .rev()
+            .find(|b| b.byte_end <= anchor_line_start && b.byte_end >= preceding_line_end)
+            .map(|b| {
+                let mut extended = *b;
+                extended.byte_end = end_of_line(source, anchor_byte);
+                extended
+            })
+    }
+
+    fn find_anchor_candidates(source: &str, excluded: &[(usize, usize)]) -> Vec<(usize, String)> {
+        let bytes = source.as_bytes();
+        let mut out: Vec<(usize, String)> = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'^' {
+                i += 1;
+                continue;
+            }
+            // Must be at start of a token: preceded by start-of-file,
+            // whitespace, or the line-leading position. This rules out
+            // `42^17` (a stray `^` in arithmetic) but accepts both
+            // trailing-on-block (`text ^id`) and standalone-line (`^id`)
+            // shapes.
+            let preceded_ok = i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b'\r');
+            if !preceded_ok {
+                i += 1;
+                continue;
+            }
+            if byte_in_excluded_range(i, excluded) {
+                i += 1;
+                continue;
+            }
+            // Consume the id.
+            let id_start = i + 1;
+            let mut id_end = id_start;
+            while id_end < bytes.len() && is_id_byte(bytes[id_end]) {
+                id_end += 1;
+            }
+            if id_end == id_start {
+                i += 1;
+                continue;
+            }
+            // Must be followed by end-of-line or whitespace — `^foo!`
+            // isn't a clean anchor token.
+            if id_end < bytes.len() {
+                let next = bytes[id_end];
+                if !matches!(next, b'\n' | b'\r' | b' ' | b'\t') {
+                    i = id_end;
+                    continue;
+                }
+            }
+            let id = std::str::from_utf8(&bytes[id_start..id_end])
+                .expect("ASCII id bytes")
+                .to_string();
+            out.push((i, id));
+            i = id_end;
+        }
+        out
+    }
+
+    fn start_of_line(source: &str, byte: usize) -> usize {
+        let bytes = source.as_bytes();
+        let mut i = byte;
+        while i > 0 && bytes[i - 1] != b'\n' {
+            i -= 1;
+        }
+        i
+    }
+
+    fn end_of_line(source: &str, byte: usize) -> usize {
+        let bytes = source.as_bytes();
+        let mut i = byte;
+        while i < bytes.len() && bytes[i] != b'\n' {
+            i += 1;
+        }
+        i
+    }
+
+    fn line_range(source: &str, byte_start: usize, byte_end: usize) -> (u32, u32) {
+        let bytes = source.as_bytes();
+        let mut line: u32 = 1;
+        let mut start_line: u32 = 1;
+        for (idx, b) in bytes.iter().enumerate() {
+            if idx == byte_start {
+                start_line = line;
+            }
+            if idx == byte_end.saturating_sub(1) {
+                return (start_line, line);
+            }
+            if *b == b'\n' {
+                line += 1;
+            }
+        }
+        (start_line, line)
+    }
+
+    fn preview_for(text: &str) -> String {
+        const CAP: usize = 120;
+        let trimmed = text.trim();
+        let normalised: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalised.chars().count() <= CAP {
+            normalised
+        } else {
+            let mut out: String = normalised.chars().take(CAP).collect();
+            out.push('…');
+            out
+        }
+    }
+
+    fn byte_in_excluded_range(byte: usize, ranges: &[(usize, usize)]) -> bool {
+        ranges.iter().any(|(s, e)| byte >= *s && byte < *e)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forward_scan::assert_linear;
 
     fn ids(source: &str) -> Vec<String> {
         extract_blocks(source)
@@ -500,5 +756,88 @@ mod tests {
         // 120 chars + the ellipsis.
         assert_eq!(preview.chars().count(), 121);
         assert!(preview.ends_with('…'));
+    }
+
+    /// #2323: an id must not read the note, its line or its block again.
+    #[test]
+    fn block_scan_reads_each_byte_a_fixed_number_of_times() {
+        const N: usize = 1_500;
+        let ids = |unit: &dyn Fn(usize) -> String| (0..N).map(unit).collect::<String>();
+        let inputs = [
+            ("one paragraph", ids(&|n| format!("word ^i{n} ")), N),
+            (
+                "one paragraph, many lines",
+                ids(&|n| format!("word ^i{n}\n")),
+                N,
+            ),
+            ("short paragraphs", ids(&|n| format!("word ^i{n}\n\n")), N),
+            (
+                "a heading, so no block",
+                format!("Text.\n\n\n# {}", ids(&|n| format!("^i{n} "))),
+                0,
+            ),
+            (
+                "between code blocks",
+                ids(&|n| format!("```\nx\n```\n\nw ^i{n}\n\n")),
+                N,
+            ),
+        ];
+        for (name, source, found) in &inputs {
+            let blocks = assert_linear(name, source, extract_blocks);
+            assert_eq!(blocks.len(), *found, "{name}");
+        }
+    }
+
+    /// Every short text over the characters that make blocks and ids.
+    #[test]
+    fn block_scan_matches_the_old_one_on_every_short_text() {
+        crate::forward_scan::for_each_text("^a \n>-#", 6, |text| {
+            assert_eq!(
+                extract_blocks(text),
+                oracle::extract_blocks(text),
+                "{text:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn block_scan_matches_the_old_one_on_random_notes() {
+        use proptest::prelude::*;
+        const LONG: &str = "a run of words that is longer than one preview, so that the preview of the block \
+            that holds it is cut short and then kept for the ids that follow it ";
+        let part = prop::sample::select(vec![
+            LONG,
+            LONG,
+            "^a",
+            " ^b",
+            " ^c1",
+            "\n^d",
+            " ^e\n",
+            "^",
+            "word ",
+            "a long run of words, ",
+            "é\u{3000}",
+            "   ",
+            "\t",
+            "\n",
+            "\n\n",
+            "\r\n",
+            "\r\n\r\n",
+            "- ",
+            "  - ",
+            "1. ",
+            "> ",
+            "# ",
+            "===\n",
+            "---\n",
+            "```\n",
+            "`",
+            "<div>\n",
+            "</div>\n\n",
+        ]);
+        proptest!(|(parts in prop::collection::vec(part, 0..80))| {
+            let text = parts.concat();
+            prop_assert_eq!(extract_blocks(&text), oracle::extract_blocks(&text));
+        });
     }
 }

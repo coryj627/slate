@@ -43,6 +43,8 @@
 
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
+use crate::forward_scan::{NextMatch, add_steps};
+
 /// Categorical kind of a parsed link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {
@@ -417,15 +419,21 @@ fn looks_external(url: &str) -> bool {
 /// Scan the raw source for `[[…]]` wikilinks, skipping any whose
 /// opening `[[` falls inside a code range.
 pub(crate) fn scan_wikilinks(source: &str, code_ranges: &[(usize, usize)]) -> Vec<ParsedLink> {
+    debug_assert!(
+        code_ranges.windows(2).all(|w| w[0].1 <= w[1].0),
+        "scan_wikilinks requires sorted, disjoint code_ranges"
+    );
     let bytes = source.as_bytes();
     let mut links = Vec::new();
+    let mut ahead = WikilinkLookahead::default();
     let mut i = 0;
     while i + 1 < bytes.len() {
         if bytes[i] == b'['
             && bytes[i + 1] == b'['
             && !is_escaped_at(bytes, i)
             && !in_any_range(i, code_ranges)
-            && let Some(parsed) = try_parse_wikilink(source, bytes, i)
+            && let Some(body_end) = ahead.body_end(source, i + 2)
+            && let Some(parsed) = try_parse_wikilink(source, bytes, i, body_end)
         {
             let span_end = parsed.span_end;
             links.push(parsed);
@@ -449,55 +457,97 @@ fn is_escaped_at(bytes: &[u8], pos: usize) -> bool {
     count % 2 == 1
 }
 
+/// `ranges` must be sorted and disjoint.
 fn in_any_range(pos: usize, ranges: &[(usize, usize)]) -> bool {
-    ranges.iter().any(|(s, e)| pos >= *s && pos < *e)
+    let next = ranges.partition_point(|&(_, end)| end <= pos);
+    ranges.get(next).is_some_and(|&(start, _)| start <= pos)
 }
 
-/// Attempt to parse a wikilink starting at the `[` at index `start`.
-/// Returns `None` when there's no balanced `]]` before the next hard
-/// line break or end-of-source — unbalanced brackets are deliberately
-/// left as plain text rather than swallowing the rest of the file.
-fn try_parse_wikilink(source: &str, bytes: &[u8], start: usize) -> Option<ParsedLink> {
-    // `start` points at the first `[`. The second `[` is `start + 1`.
-    let body_start = start + 2;
-    let mut i = body_start;
-    while i + 1 < bytes.len() {
-        // Hard line break interrupts an open wikilink. This matches
-        // the way Obsidian's renderer + index treat unclosed brackets.
-        if bytes[i] == b'\n' {
+/// What lies ahead of a `[[`, so that one with no end or no target is turned
+/// down without reading its body (#2310). Each search keeps its answer until
+/// the scan has passed it.
+#[derive(Default)]
+struct WikilinkLookahead {
+    close: NextMatch,
+    line_end: NextMatch,
+    pipe: NextMatch,
+    hash: NextMatch,
+}
+
+impl WikilinkLookahead {
+    /// The `]]` that ends the wikilink whose body begins at `body_start`.
+    ///
+    /// `None` when there's no `]]` before the next hard line break or
+    /// end-of-source: unbalanced brackets are deliberately left as plain text
+    /// rather than swallowing the rest of the file, which matches the way
+    /// Obsidian's renderer + index treat them. Also `None` when the target is
+    /// empty: `[[]]` shouldn't show up in the link graph. `body_start` must go
+    /// up from call to call.
+    fn body_end(&mut self, source: &str, body_start: usize) -> Option<usize> {
+        let bytes = source.as_bytes();
+        let len = bytes.len();
+        let close = self
+            .close
+            .at_or_after(body_start, len, |&p| bytes[p..].starts_with(b"]]"))?;
+        let line_end = self
+            .line_end
+            .at_or_after(body_start, len, |&p| bytes[p] == b'\n');
+        if line_end.is_some_and(|at| at < close) {
             return None;
         }
-        if bytes[i] == b']' && bytes[i + 1] == b']' {
-            let body_end = i;
-            let span_end = i + 2;
-            // Embed prefix: an UNESCAPED `!` immediately before the
-            // opening `[[`.
-            let is_embed =
-                start > 0 && bytes[start - 1] == b'!' && !is_escaped_at(bytes, start - 1);
-            let span_start = if is_embed { start - 1 } else { start };
 
-            let body = &source[body_start..body_end];
-            let (target, display, anchor) = split_wikilink_body(body);
-            // Empty target is treated as "not a real wikilink" — `[[]]`
-            // shouldn't show up in the link graph. The text stays in
-            // the source unchanged because we just skip emitting it.
-            if target.is_empty() {
-                return None;
-            }
-            return Some(ParsedLink {
-                kind: LinkKind::Wikilink,
-                target_raw: target,
-                display_text: display,
-                anchor,
-                span_start,
-                span_end,
-                is_embed,
-                is_external: false,
-            });
-        }
-        i += 1;
+        // An empty target, by the rules of `split_wikilink_body`: nothing but
+        // space before the `|`, or before the anchor. `^` starts an anchor
+        // only when the segment has no `#`.
+        let segment_end = self
+            .pipe
+            .at_or_after(body_start, len, |&p| bytes[p] == b'|')
+            .map_or(close, |pipe| pipe.min(close));
+        let first = source[body_start..segment_end]
+            .chars()
+            .inspect(|_| add_steps(1))
+            .find(|c| !c.is_whitespace())?;
+        let has_target = match first {
+            '#' => false,
+            '^' => self
+                .hash
+                .at_or_after(body_start, len, |&p| bytes[p] == b'#')
+                .is_some_and(|hash| hash < segment_end),
+            _ => true,
+        };
+        has_target.then_some(close)
     }
-    None
+}
+
+/// Parse the wikilink whose `[[` is at `start` and whose `]]` is at
+/// `body_end`. [`WikilinkLookahead::body_end`] has ruled out an empty target,
+/// so each body is read here once: the scan goes on after it.
+fn try_parse_wikilink(
+    source: &str,
+    bytes: &[u8],
+    start: usize,
+    body_end: usize,
+) -> Option<ParsedLink> {
+    // Embed prefix: an UNESCAPED `!` immediately before the opening `[[`.
+    let is_embed = start > 0 && bytes[start - 1] == b'!' && !is_escaped_at(bytes, start - 1);
+    let span_start = if is_embed { start - 1 } else { start };
+
+    let body = &source[start + 2..body_end];
+    add_steps(body.len());
+    let (target, display, anchor) = split_wikilink_body(body);
+    if target.is_empty() {
+        return None;
+    }
+    Some(ParsedLink {
+        kind: LinkKind::Wikilink,
+        target_raw: target,
+        display_text: display,
+        anchor,
+        span_start,
+        span_end: body_end + 2,
+        is_embed,
+        is_external: false,
+    })
 }
 
 /// The wikilink body's TARGET SEGMENT with its anchor still attached —
@@ -585,9 +635,85 @@ fn parse_anchor_after_hash(anchor_raw: &str) -> Option<LinkAnchor> {
     }
 }
 
+/// The scanner as it was before #2310: it searches again from every `[[`.
+/// Slow, and the reference for what the scan must find.
+#[cfg(test)]
+mod oracle {
+    use super::*;
+
+    pub(super) fn scan_wikilinks(source: &str, code_ranges: &[(usize, usize)]) -> Vec<ParsedLink> {
+        let bytes = source.as_bytes();
+        let mut links = Vec::new();
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'['
+                && bytes[i + 1] == b'['
+                && !is_escaped_at(bytes, i)
+                && !in_any_range(i, code_ranges)
+                && let Some(parsed) = try_parse_wikilink(source, bytes, i)
+            {
+                let span_end = parsed.span_end;
+                links.push(parsed);
+                i = span_end;
+                continue;
+            }
+            i += 1;
+        }
+        links
+    }
+
+    fn in_any_range(pos: usize, ranges: &[(usize, usize)]) -> bool {
+        ranges.iter().any(|(s, e)| pos >= *s && pos < *e)
+    }
+
+    fn try_parse_wikilink(source: &str, bytes: &[u8], start: usize) -> Option<ParsedLink> {
+        // `start` points at the first `[`. The second `[` is `start + 1`.
+        let body_start = start + 2;
+        let mut i = body_start;
+        while i + 1 < bytes.len() {
+            // Hard line break interrupts an open wikilink. This matches
+            // the way Obsidian's renderer + index treat unclosed brackets.
+            if bytes[i] == b'\n' {
+                return None;
+            }
+            if bytes[i] == b']' && bytes[i + 1] == b']' {
+                let body_end = i;
+                let span_end = i + 2;
+                // Embed prefix: an UNESCAPED `!` immediately before the
+                // opening `[[`.
+                let is_embed =
+                    start > 0 && bytes[start - 1] == b'!' && !is_escaped_at(bytes, start - 1);
+                let span_start = if is_embed { start - 1 } else { start };
+
+                let body = &source[body_start..body_end];
+                let (target, display, anchor) = split_wikilink_body(body);
+                // Empty target is treated as "not a real wikilink" — `[[]]`
+                // shouldn't show up in the link graph. The text stays in
+                // the source unchanged because we just skip emitting it.
+                if target.is_empty() {
+                    return None;
+                }
+                return Some(ParsedLink {
+                    kind: LinkKind::Wikilink,
+                    target_raw: target,
+                    display_text: display,
+                    anchor,
+                    span_start,
+                    span_end,
+                    is_embed,
+                    is_external: false,
+                });
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forward_scan::assert_linear;
     use proptest::prelude::*;
 
     #[derive(Default)]
@@ -1114,5 +1240,51 @@ mod tests {
         let targets: Vec<&str> = links.iter().map(target).collect();
         assert!(targets.contains(&"Other Note"));
         assert!(targets.contains(&"Real"));
+    }
+
+    /// #2310: an opener that comes to nothing must not read the rest of the
+    /// line again.
+    #[test]
+    fn wikilink_scan_reads_each_byte_a_fixed_number_of_times() {
+        const N: usize = 4_000;
+        let inputs = [
+            ("unclosed", "[".repeat(N)),
+            ("unclosed, with text", "[[a ".repeat(N)),
+            ("no target, alias", format!("{}]]", "[[|".repeat(N))),
+            ("no target, heading", format!("{}]]", "[[#".repeat(N))),
+            ("no target, block", format!("{}]]", "[[^".repeat(N))),
+            ("a `#` after the end", format!("{}]] #|", "[[^".repeat(N))),
+            ("one link around all", format!("{}]]", "[[a".repeat(N))),
+            ("lines", "[[a\n".repeat(N)),
+        ];
+        for (name, source) in &inputs {
+            assert_linear(name, source, |s| scan_wikilinks(s, &[]));
+        }
+    }
+
+    /// Every short text after a `[[`, over the characters the scan looks at.
+    #[test]
+    fn wikilink_scan_matches_the_old_one_on_every_short_text() {
+        crate::forward_scan::for_each_text("[]|#^a \n", 6, |text| {
+            let text = format!("[[{text}");
+            assert_eq!(
+                scan_wikilinks(&text, &[]),
+                oracle::scan_wikilinks(&text, &[]),
+                "{text:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn wikilink_scan_matches_the_old_one_on_random_notes() {
+        let part = prop::sample::select(vec![
+            "[", "[[", "[[", "]]", "]]", "]", "|", "#", "^", "#^", "!", "\\", "`", "```\n", "\n",
+            "\r\n", " ", "\u{a0}", "\u{3000}", "é", "Note",
+        ]);
+        proptest!(|(parts in prop::collection::vec(part, 0..60))| {
+            let text = parts.concat();
+            let code = crate::citations::collect_code_ranges(&text);
+            prop_assert_eq!(scan_wikilinks(&text, &code), oracle::scan_wikilinks(&text, &code));
+        });
     }
 }

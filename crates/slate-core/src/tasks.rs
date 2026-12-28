@@ -509,7 +509,8 @@ fn coalesce_ranges(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 }
 
 pub(crate) fn byte_in_excluded_range(byte: usize, ranges: &[(usize, usize)]) -> bool {
-    ranges.iter().any(|(s, e)| byte >= *s && byte < *e)
+    let next = ranges.partition_point(|&(_, end)| end <= byte);
+    ranges.get(next).is_some_and(|&(start, _)| start <= byte)
 }
 
 #[cfg(test)]
