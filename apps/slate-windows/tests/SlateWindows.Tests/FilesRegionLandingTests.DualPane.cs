@@ -1079,7 +1079,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>Folder o with a.md and f.md (modified at the same moment,
     /// now), b.md (three days back), c.md (a day back) and e.md (two days
-    /// back), and r.md at the top. The index lists o's files by name; every
+    /// back), and r.md and s.md at the top. The index lists o's files by name; every
     /// sort but name ascending, and a pin, list them otherwise.</summary>
     private static void SeedOrderVault(Host host)
     {
@@ -1091,7 +1091,8 @@ public sealed partial class FilesRegionLandingTests
             ("o/c.md", DaysBack(1)),
             ("o/e.md", DaysBack(2)),
             ("o/f.md", now),
-            ("r.md", now));
+            ("r.md", now),
+            ("s.md", now));
     }
 
     /// <summary>The note at <paramref name="path"/> is pinned from its tree

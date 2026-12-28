@@ -2541,14 +2541,15 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         ? $"Showing the first {MaxMaterializedDirectoryItems:N0} items at the vault root. Use the filter to narrow the list."
         : $"Showing the first {MaxMaterializedDirectoryItems:N0} items in {Path.GetFileName(parentPath)}. Use the filter to narrow the list.";
 
+    /// <summary>A folder's rows as one read built them. ListedOn is the day
+    /// its notes were put in their date groups, so the dual pane groups a
+    /// listing's rows on the day the tree grouped them (plan 47 CB-46,
+    /// 46-50b, #2110).</summary>
     private sealed record DirectoryLevel(
         IReadOnlyList<FileTreeNodeViewModel> Nodes,
         IReadOnlyList<FileTreeNodeViewModel> FileNodes,
         int MaterializedCount,
         bool Truncated,
-        // Plan 47 CB-46 (46-50b, #2110): the day the level's notes were put
-        // in their date groups, so the dual pane groups a listing's rows on
-        // the day the tree grouped them.
         DateTime ListedOn);
 
     private IEnumerable<FileTreeNodeViewModel> GroupFilesByDate(
