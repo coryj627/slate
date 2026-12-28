@@ -4973,7 +4973,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 // A dirty race between the check above and the call.
                 _ => SlateWindows.Panels.ReviewToggleRoute.RefusedDirty,
             },
-            null,
+            tab,
             null);
     }
 

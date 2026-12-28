@@ -240,7 +240,7 @@ internal sealed partial class FilesSidebarViewModel
 
     /// <summary>Plan 47 CB-16 (#1791, W9; Codex rounds 1 and 2): a read of the tree's
     /// content failed (the tree, the tag tree, a folder's children, the dual pane's files,
-    /// Expand Loaded): said and shown as <see cref="ReportFailure(string, bool)"/> says it,
+    /// Expand Loaded): said and shown as <see cref="ReportFailure(string, bool, bool, A11yPriority)"/> says it,
     /// and the tree's own line, marked before it is held for a pending publication, so no
     /// refresh puts it back once a later read succeeds. A mutation's failure is not a
     /// read's, and keeps its line.</summary>

@@ -269,7 +269,9 @@ internal sealed partial class FilesSidebarViewModel
             ReportImportFailure(
                 HostDiagnosticEvent.SidebarImportFailed,
                 exception,
-                "Could not import the selected items.");
+                "Could not import the selected items.",
+                // The flags clear next, and the keys may be on a Cancel that goes with them.
+                A11yPriority.High);
         }
         finally
         {
@@ -375,12 +377,13 @@ internal sealed partial class FilesSidebarViewModel
     private void ReportImportFailure(
         HostDiagnosticEvent diagnosticEvent,
         Exception exception,
-        string message)
+        string message,
+        A11yPriority priority = A11yPriority.Medium)
     {
         HostLog.Write(diagnosticEvent, exception);
         try
         {
-            ReportFailure(message);
+            ReportFailure(message, priority: priority);
         }
         catch (Exception callbackException)
         {

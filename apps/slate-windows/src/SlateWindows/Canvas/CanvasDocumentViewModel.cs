@@ -439,21 +439,13 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
 
     /// <summary>Core's rows, untransformed and in core's reading order
     /// (R-D).</summary>
-    public IReadOnlyList<CanvasOutlineRow> Outline
-    {
-        get => _outline;
-        private set => SetField(ref _outline, value);
-    }
+    public IReadOnlyList<CanvasOutlineRow> Outline => _outline;
 
     /// <summary>Core's table rows, untransformed and in core's order
     /// (R-D) — the PR B projection's whole content. Published from the
     /// same load that publishes <see cref="Outline"/>, because they are
     /// two reads of one open (contract B4).</summary>
-    public IReadOnlyList<CanvasTableRow> TableRows
-    {
-        get => _tableRows;
-        private set => SetField(ref _tableRows, value);
-    }
+    public IReadOnlyList<CanvasTableRow> TableRows => _tableRows;
 
     /// <summary>Entry-level load warnings — the t0 §5 detail rows.</summary>
     public IReadOnlyList<CanvasLoadWarning> Warnings
@@ -1838,6 +1830,27 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         State = current.LoadState;
     }
 
+    /// <summary>Binds the outline's and the table's rows together, and only
+    /// then says that either changed: a subscriber that throws at the first
+    /// finds both already new, so the republish that follows
+    /// (<see cref="RepublishBoundRows"/>) never rebuilds one projection from
+    /// the rows before.</summary>
+    private void BindRows(IReadOnlyList<CanvasOutlineRow> outline, IReadOnlyList<CanvasTableRow> table)
+    {
+        bool outlineChanged = !ReferenceEquals(_outline, outline);
+        bool tableChanged = !ReferenceEquals(_tableRows, table);
+        _outline = outline;
+        _tableRows = table;
+        if (outlineChanged)
+        {
+            OnPropertyChanged(nameof(Outline));
+        }
+        if (tableChanged)
+        {
+            OnPropertyChanged(nameof(TableRows));
+        }
+    }
+
     private void PublishEmpty()
     {
         _rows.Clear();
@@ -1845,8 +1858,7 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         _subpaths = System.Collections.Immutable.ImmutableDictionary<string, string>.Empty;
         _neighbors.Clear();
         WhereAmIText = null;
-        Outline = [];
-        TableRows = [];
+        BindRows([], []);
         Selection.Selected = null;
     }
 
@@ -1883,8 +1895,7 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         // read (the cleanup pass).
         _preservedCount = (int)population.PreservedCount;
         _rowsBoundUnpublished = true;
-        Outline = population.Outline;
-        TableRows = population.Table;
+        BindRows(population.Outline, population.Table);
         StateMessage = null;
         State = CanvasLoadState.Ready;
         // A reload keeps the selection when the node survived; a
