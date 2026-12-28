@@ -5216,10 +5216,12 @@ public sealed class TestWaitCensus
     // Task.WaitAsync with a token only, SemaphoreSlim.WaitAsync with no
     // timeout, a WaitAsync or Task.Delay whose bound folds to no limit,
     // Task.WhenAll with such a task among its tasks (it ends only once all
-    // have), or Task.WhenAny of such tasks only. An await with such an arm
-    // is an untimed park, as such a wait is: 5a names it by its member and
-    // its operand's tokens (AwaitKeyOf) until it waits with the park bound,
-    // and 5c reads the Task or the semaphore an arm waits on. Only
+    // have), or Task.WhenAny of such tasks only, handed one by one or as
+    // the elements of an array or a collection expression written in the
+    // call. A spread and a list built with new are other work. An await
+    // with such an arm is an untimed park, as such a wait is: 5a names it
+    // by its member and its operand's tokens (AwaitKeyOf) until it waits
+    // with the park bound, and 5c reads the Task or the semaphore an arm waits on. Only
     // UntimedAwaitPins holds one, at most UntimedAwaitsOnMain, each until
     // 46-29c part 2 fixes it. A timed Task.WaitAsync throws when it runs
     // out, so its answer is used; it parks only where a catch in its own
@@ -6552,16 +6554,36 @@ public sealed class TestWaitCensus
             {
                 // WhenAll ends only once every task has, so one untimed task
                 // holds it; WhenAny ends with its first, so only all of them do.
-                List<ExpressionSyntax> inner = [];
-                bool[] untimedTasks = [.. call.ArgumentList.Arguments
-                    .SelectMany(argument => ArmsOf(argument.Expression))
-                    .Select(each => EndingOf(each, model, inner, out _, depth + 1) == Ending.Untimed)];
-                return (method.Name == "WhenAll" ? untimedTasks.Any(each => each) : untimedTasks.All(each => each))
+                return NeverEnds(call.ArgumentList.Arguments.Select(argument => argument.Expression), method.Name == "WhenAll", model, depth + 1)
                     ? Ending.Untimed
                     : Ending.Unread;
             }
             return Ending.Unread;
         }
+
+        /// <summary>Whether the tasks a <c>Task.WhenAll</c> (any of them) or a
+        /// <c>Task.WhenAny</c> (all of them) is handed can leave it with no
+        /// time limit. A <c>?:</c> hands over either side, so one side is
+        /// enough. An array or a collection expression written in the call is
+        /// read by its elements.</summary>
+        private bool NeverEnds(IEnumerable<ExpressionSyntax?> tasks, bool any, SemanticModel model, int depth)
+        {
+            bool[] never = [.. tasks.Select(task => task is not null && ArmsOf(task).Any(arm => ElementsOf(arm) is { } elements
+                ? NeverEnds(elements, any, model, depth)
+                : EndingOf(arm, model, [], out _, depth) == Ending.Untimed))];
+            return any ? never.Any(each => each) : never.Length > 0 && never.All(each => each);
+        }
+
+        /// <summary>The elements of an array or a collection expression
+        /// written in place, a spread as null, for it is other work; null for
+        /// any other expression.</summary>
+        private static IEnumerable<ExpressionSyntax?>? ElementsOf(ExpressionSyntax tasks) => tasks switch
+        {
+            CollectionExpressionSyntax collection => collection.Elements.Select(element => (element as ExpressionElementSyntax)?.Expression),
+            ArrayCreationExpressionSyntax { Initializer: { } elements } => elements.Expressions,
+            ImplicitArrayCreationExpressionSyntax { Initializer: { } elements } => elements.Expressions,
+            _ => null,
+        };
 
         /// <summary>The argument a call binds to a parameter of one of these
         /// names, where it passes one.</summary>
