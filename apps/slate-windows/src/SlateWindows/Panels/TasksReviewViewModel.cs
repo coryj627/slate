@@ -48,6 +48,25 @@ internal enum ReviewToggleRoute
     Started,
 }
 
+/// <summary>Plan 47 CB-46 (#1955, 6934738955.5): what the workspace did with a
+/// review toggle at its turn, inside the review's ticket. A refusal is
+/// announced as at request. <see cref="ReviewToggleRoute.Started"/> comes with
+/// the tab that passed the workspace's gates and the completion its toggle
+/// reports to: the review runs that tab's toggle inside its own ticket, so a
+/// write queued behind the review meanwhile still waits for it.</summary>
+internal readonly record struct ReviewToggleTurn(
+    ReviewToggleRoute Route,
+    WorkspaceTabViewModel? Tab,
+    Action<SaveReport?, VaultException?, string?, bool>? Completion)
+{
+    /// <summary>The route. <see cref="ReviewToggleRoute.Started"/> holds only
+    /// with a tab to run the toggle on: with none it reads as
+    /// <see cref="ReviewToggleRoute.NoOpenTab"/>, so no toggle is taken as
+    /// started that nothing runs.</summary>
+    public ReviewToggleRoute Route { get; } =
+        Route == ReviewToggleRoute.Started && Tab is null ? ReviewToggleRoute.NoOpenTab : Route;
+}
+
 /// <summary>What the workspace did with a review row ACTIVATION
 /// (adversarial round 6): the snapshot's byte offset and line are
 /// only meaningful against the content they were read from, so the
@@ -101,6 +120,7 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
     private readonly Action<A11yEvent> _announce;
     private readonly Func<string, TaskItem, string, ReviewOpenRoute> _activateRow;
     private readonly Func<string, TaskItem, string, ReviewToggleRoute> _toggleViaOpenTab;
+    private readonly Func<string, TaskItem, string, ReviewToggleTurn>? _toggleViaOpenTabAtItsTurn;
     private readonly INoteSaveChain _chain;
     private readonly Func<DateTimeOffset> _clock;
 
@@ -148,13 +168,15 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
         INoteSaveChain chain,
         Func<DateTimeOffset>? clock = null,
         TaskIndexRepairCoordinator? repairs = null,
-        bool synchronousForTests = false)
+        bool synchronousForTests = false,
+        Func<string, TaskItem, string, ReviewToggleTurn>? toggleViaOpenTabAtItsTurn = null)
         : base(synchronousForTests)
     {
         _session = session;
         _announce = announce;
         _activateRow = activateRow;
         _toggleViaOpenTab = toggleViaOpenTab;
+        _toggleViaOpenTabAtItsTurn = toggleViaOpenTabAtItsTurn;
         _chain = chain;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _repairs = repairs ?? new TaskIndexRepairCoordinator(session);
@@ -828,9 +850,71 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
 
     /// <summary>The open-tab route: true when a tab on the row's file took
     /// the toggle or refused it, so the direct toggle must not run.</summary>
-    private bool RoutedThroughAnOpenTab(ReviewTaskRowViewModel row)
+    private bool RoutedThroughAnOpenTab(ReviewTaskRowViewModel row) =>
+        AnsweredByAnOpenTab(row, _toggleViaOpenTab(row.Path, row.Task, row.ContentHash));
+
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.5): the open-tab route at the
+    /// toggle's turn. A tab that opened on the note while the toggle waited
+    /// takes it inside this operation's ticket and takes no ticket of its own,
+    /// so the toggle keeps its place: a write queued behind it meanwhile runs
+    /// after its publication. Null when no tab holds the note; otherwise the
+    /// Task that ends with the tab's publication, or at once for a
+    /// refusal.</summary>
+    private Task? RoutedThroughAnOpenTabAtItsTurn(ReviewTaskRowViewModel row)
     {
-        switch (_toggleViaOpenTab(row.Path, row.Task, row.ContentHash))
+        if (_toggleViaOpenTabAtItsTurn is null)
+        {
+            return RoutedThroughAnOpenTab(row) ? Task.CompletedTask : null;
+        }
+        ReviewToggleTurn turn = _toggleViaOpenTabAtItsTurn(row.Path, row.Task, row.ContentHash);
+        if (turn is not { Route: ReviewToggleRoute.Started, Tab: { } tab })
+        {
+            return AnsweredByAnOpenTab(row, turn.Route) ? Task.CompletedTask : null;
+        }
+        // The refresh is armed before the tab's call: a toggle that ends at
+        // once runs its completion inside the call, and an arm set after it
+        // would wait for a refresh that never comes. A tab that refuses (busy,
+        // no Markdown note, unsaved changes) ran nothing, so the note's arm
+        // goes back to what it was before.
+        bool armedBefore = _pendingToggleRefreshPaths.TryGetValue(row.Path, out TaskItem? earlier);
+        _pendingToggleRefreshPaths[row.Path] = row.Task;
+        (TabTaskToggle Outcome, Task Published) toggled;
+        try
+        {
+            toggled = tab.ToggleTaskInsideTheTicket(row.Task, _announce, turn.Completion);
+        }
+        catch
+        {
+            PutBackTheArm(row.Path, armedBefore, earlier);
+            throw;
+        }
+        if (toggled.Outcome != TabTaskToggle.Started)
+        {
+            PutBackTheArm(row.Path, armedBefore, earlier);
+        }
+        return toggled.Published;
+    }
+
+    /// <summary>Puts a note's pending refresh back as it was before a tab
+    /// toggle that ran nothing.</summary>
+    private void PutBackTheArm(string path, bool armedBefore, TaskItem? earlier)
+    {
+        if (armedBefore && earlier is not null)
+        {
+            _pendingToggleRefreshPaths[path] = earlier;
+        }
+        else
+        {
+            _ = _pendingToggleRefreshPaths.Remove(path);
+        }
+    }
+
+    /// <summary>What an open tab's answer means for the review: true when the
+    /// tab took the toggle or refused it, so the direct toggle must not
+    /// run.</summary>
+    private bool AnsweredByAnOpenTab(ReviewTaskRowViewModel row, ReviewToggleRoute route)
+    {
+        switch (route)
         {
             case ReviewToggleRoute.Started:
                 _pendingToggleRefreshPaths[row.Path] = row.Task;
@@ -851,10 +935,12 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
     /// <summary>The admitted direct toggle, run once every save and
     /// operation admitted for the note before it has ended. The route is
     /// decided again: a tab that opened on the note while this waited takes
-    /// the toggle through its own admitted route, queued behind this
-    /// operation, or refuses with that route's sentence, and this operation
-    /// ends having written nothing. Otherwise the worker runs, tracked by
-    /// the chain, with the row's snapshot hash as core's compare-and-swap
+    /// the toggle inside this operation's ticket, which ends with that tab's
+    /// publication (plan 47 CB-46, #1955, 6934738955.5), so a write asked for
+    /// the note while this waited still runs after it; or the tab refuses with
+    /// its route's sentence, and this operation ends having written nothing.
+    /// Either way the direct toggle does not run. Otherwise the worker runs,
+    /// tracked by the chain, with the row's snapshot hash as core's compare-and-swap
     /// token: the task is an ordinal in the text the row was read from, so
     /// a note that a save ahead of it changed is refused and the conflict
     /// spoken. The operation ends when the publication has run, when the
@@ -866,10 +952,10 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
         {
             return Task.CompletedTask;
         }
-        bool routed;
+        Task? routed;
         try
         {
-            routed = RoutedThroughAnOpenTab(row);
+            routed = RoutedThroughAnOpenTabAtItsTurn(row);
         }
         catch
         {
@@ -882,9 +968,9 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
             LoadFirstPage();
             throw;
         }
-        if (routed)
+        if (routed is not null)
         {
-            return Task.CompletedTask;
+            return routed;
         }
 
         string path = row.Path;
