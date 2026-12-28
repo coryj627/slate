@@ -1854,6 +1854,122 @@ public sealed partial class ReadingViewTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 PR 46-25 (#2023): an open reading view of a
+    /// note whose wikilink is unresolved draws it resolved once its target is
+    /// created, and activation then follows it. Core heals the link's row in
+    /// the create's own transaction, and the Created event the lifecycle
+    /// forwards re-projects a view that published an unresolved link, as it
+    /// does for an unresolved embed.</summary>
+    [Fact]
+    public void ACreatedTargetRedrawsAnOpenViewsWikilinkResolvedAndActivationOpensIt()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-healed-link");
+            File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), "Go to [[Draft]] now.\n");
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var navigations = new List<EditorNavigationRequest>();
+            var announced = new List<A11yEvent>();
+            using var tab = new WorkspaceTabViewModel(
+                session,
+                new WorkspaceTabState(
+                    Guid.NewGuid(),
+                    new WorkspaceItemState(WorkspaceItemKind.Markdown, "note0.md")),
+                navigate: navigations.Add,
+                announce: announced.Add,
+                startInteractionBackgroundWork: false);
+            tab.ToggleViewMode();
+            var surface = new ReadingSurface { Model = tab.Reading };
+            ReadingInlineRunKind.Wikilink Link() => CollectHyperlinks(surface.Document)
+                .Select(link => link.Tag)
+                .OfType<ReadingInlineRunKind.Wikilink>()
+                .Single();
+            Assert.False(Link().Resolved, "premise: the link draws unresolved before Draft.md exists");
+
+            _ = session.CreateExclusive("Draft.md", "# Draft\n");
+            Assert.Contains(
+                session.OutgoingLinks("note0.md"),
+                found => found.TargetRaw == "Draft" && !found.IsUnresolved);
+            tab.Reading!.NotifyVaultFileChanged(FileChangeKind.Created, "Draft.md");
+
+            Assert.True(Link().Resolved, "the open view still draws the healed link unresolved");
+            announced.Clear();
+            tab.Reading!.Activate(Link());
+            Assert.DoesNotContain(announced, spoken => spoken is A11yEvent.LinkUnresolved);
+            Assert.Equal("Draft.md", Assert.Single(navigations).Path);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25 (#2023): a target
+    /// created outside Slate (a sync client, Explorer, git, another Slate
+    /// window) reaches the host only through a rescan. The rescan's reading
+    /// pass re-projects a view that published an unresolved link, as it does
+    /// one with an unresolved card, so the link draws resolved and Enter at
+    /// the caret opens it.</summary>
+    [Fact]
+    public void ARescanAfterAnOutsideCreateRedrawsAnOpenViewsWikilinkAndEnterOpensIt()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-healed-link-rescan");
+            File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), "Go to [[Draft]] now.\n");
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var navigations = new List<EditorNavigationRequest>();
+            using var tab = new WorkspaceTabViewModel(
+                session,
+                new WorkspaceTabState(
+                    Guid.NewGuid(),
+                    new WorkspaceItemState(WorkspaceItemKind.Markdown, "note0.md")),
+                navigate: navigations.Add,
+                startInteractionBackgroundWork: false);
+            tab.ToggleViewMode();
+            var surface = new ReadingSurface { Model = tab.Reading };
+            // The caret setter needs a text view to stand inside a link
+            // (EnterActivatesTheLinkAtTheCaret).
+            surface.Measure(new System.Windows.Size(900, 4000));
+            surface.Arrange(new System.Windows.Rect(0, 0, 900, 4000));
+            surface.UpdateLayout();
+            ReadingInlineRunKind.Wikilink Link() => CollectHyperlinks(surface.Document)
+                .Select(link => link.Tag)
+                .OfType<ReadingInlineRunKind.Wikilink>()
+                .Single();
+            Assert.False(Link().Resolved, "premise: the link draws unresolved before Draft.md exists");
+
+            // Another window on the vault creates the target; this session
+            // sees it at the rescan's re-sync from the index.
+            using (VaultSession other = VaultSession.OpenFilesystem(fixture.Root))
+            {
+                _ = other.CreateExclusive("Draft.md", "# Draft\n");
+            }
+            using var rescanCancel = new CancelToken();
+            session.ScanInitial(rescanCancel);
+            Assert.Contains(
+                session.OutgoingLinks("note0.md"),
+                found => found.TargetRaw == "Draft" && !found.IsUnresolved);
+
+            Assert.True(
+                tab.Reading!.DependsOnRescanTouch(_ => false, anyRecord: true),
+                "the change feed's gate passes over a view whose outside dependency is an unresolved link");
+            Task rescan = tab.Reading.NotifyRescanAsync();
+            Assert.True(rescan.IsCompletedSuccessfully, $"premise: the rescan's re-projection settled ({rescan.Status})");
+            Assert.True(Link().Resolved, "the rescan left the healed link unresolved");
+
+            surface.UpdateLayout();
+            var navigator = new ReadingNavigator(surface, _ => { });
+            navigator.SetLandmarks(surface.LandmarksForTests);
+            surface.CaretPosition = surface.Document.ContentStart;
+            navigator.Move(ReadingLandmarkKind.Link, forward: true);
+            Assert.True(surface.TryActivateAtCaret(), "Enter at the healed link did nothing");
+            Assert.Equal("Draft.md", Assert.Single(navigations).Path);
+        });
+    }
+
     /// <summary>
     /// Navigation replaces the tab's item in place; a reading-mode tab
     /// must re-project. Measured 2026-07-27: activating [[Target Note]]

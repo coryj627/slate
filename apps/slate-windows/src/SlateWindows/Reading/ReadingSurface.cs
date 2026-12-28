@@ -419,8 +419,8 @@ internal sealed class ReadingSurface : RichTextBox
         // a task's check box — and a link taken out of its document raises no
         // re-evaluation: the keys would rest on it, out of every document,
         // until the incoming note's projection reclaimed them. Reclaim them
-        // for the document first, as ApplyBuiltDocument does (W7-7 PR 4b
-        // round 3, R-5 (h)).
+        // for the document first, as ApplyBuiltDocument does for a child its
+        // new blocks do not hold (W7-7 PR 4b, R-5 (h)).
         if (IsKeyboardFocusWithin && !IsKeyboardFocused)
         {
             _ = Focus();
@@ -853,10 +853,16 @@ internal sealed class ReadingSurface : RichTextBox
         // WPF's focus recovery from a removed element is undefined
         // territory (measured in the field, 2026-07-26: dead caret
         // after checkbox clicks). Reclaim focus for the document FIRST.
-        if (IsKeyboardFocusWithin && !IsKeyboardFocused)
+        // Plan 47 CB-46 PR 46-25b (AGENTS.md's republish rule): unless the
+        // new blocks hold the same child, which takes the keys back once it
+        // is in the document, in one focus change. Until it has, a throw
+        // lands them on the document (KeysToTheView).
+        DependencyObject? keysBack = KeyHolderIn(built);
+        if (keysBack is null && IsKeyboardFocusWithin && !IsKeyboardFocused)
         {
             _ = Focus();
         }
+        using KeysToTheView? keysGuard = keysBack is null ? null : new KeysToTheView(this);
 
         // A re-projection replaces every block, which would collapse a
         // caret inside the old content to the document start — throwing
@@ -953,6 +959,19 @@ internal sealed class ReadingSurface : RichTextBox
         }
         ApplyCalloutCaret(final: false);
 
+        // Plan 47 CB-46 PR 46-25b: the child that held the keys takes them
+        // back from its predecessor, now out of the document. They were in
+        // this view already, so this is no landing (R-10, below). A child
+        // that cannot take them leaves them to the document.
+        if (keysGuard is not null)
+        {
+            if (!GiveKeysBack(keysBack!))
+            {
+                _ = Focus();
+            }
+            keysGuard.Armed = false;
+        }
+
         // No focus claim here (W7-7 PR 8, R-10). This merge used to focus
         // the surface whenever it was shown and focus sat elsewhere — the
         // state a reader who moved away leaves behind, so a late merge could
@@ -960,6 +979,136 @@ internal sealed class ReadingSurface : RichTextBox
         // ApplyModel after the merge, and nothing else lands.
         ShowsSearchableContent = true;
         RaiseContentChanged(ReadingContentChange.Replaced);
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b (AGENTS.md's republish rule): the
+    /// child of <paramref name="built"/> that stands
+    /// where the child holding the keys stands now, to take them back once the
+    /// merge has put it in the document. A child is found again by what it is
+    /// (<see cref="KeyHolderIdentity"/>) and by its place among its likes in
+    /// its top-level block at the same index. A child that is not a link is
+    /// found only where its block holds as many likes as before, so a task, a
+    /// formula or a diagram added beside it never takes its keys. Null when
+    /// the view itself, or nothing in it, holds the keys, or when the built
+    /// blocks hold no such child: it is gone, its block changed shape, or its
+    /// block is in a chunk the stream appends later. That chunk lands in a
+    /// later turn, with the keys on the document meanwhile, and a move to the
+    /// child then would be a second focus change the reader did not make,
+    /// perhaps after they moved on, so the keys stay on the document.</summary>
+    private DependencyObject? KeyHolderIn(FlowDocument built)
+    {
+        if (!IsKeyboardFocusWithin
+            || IsKeyboardFocused
+            || System.Windows.Input.Keyboard.FocusedElement is not DependencyObject holder
+            || KeyHolderIdentity(holder) is not { } identity
+            || TopLevelBlockHolding(holder) is not { } top)
+        {
+            return null;
+        }
+        DependencyObject[] before = [.. LikesIn(top, identity)];
+        int place = Array.IndexOf(before, holder);
+        int index = Document.Blocks.TakeWhile(block => !ReferenceEquals(block, top)).Count();
+        if (place < 0 || built.Blocks.ElementAtOrDefault(index) is not { } incoming)
+        {
+            return null;
+        }
+        DependencyObject[] after = [.. LikesIn(incoming, identity)];
+        return place < after.Length && (holder is Hyperlink || after.Length == before.Length)
+            ? after[place]
+            : null;
+    }
+
+    /// <summary>What a child that takes the keys is, to find its like in a new
+    /// build: a link by its destination, which a heal leaves as it was (its
+    /// run kind's Resolved changes); a formula by its source; a diagram by its
+    /// fence's source; any other element (a task's check box) by its type and
+    /// its accessible name, a task's text.</summary>
+    private static (string Kind, string Target)? KeyHolderIdentity(object element) => element switch
+    {
+        Hyperlink link => (nameof(Hyperlink), link.NavigateUri?.OriginalString ?? string.Empty),
+        ReadingMathElement formula => (nameof(ReadingMathElement), formula.Source),
+        ReadingDiagramElement diagram => (
+            nameof(ReadingDiagramElement),
+            LogicalTreeHelper.GetParent(diagram) is InlineUIContainer { Parent: Paragraph paragraph }
+                ? ReadingSemantics.DiagramSourceOf(paragraph) ?? string.Empty
+                : string.Empty),
+        UIElement { Focusable: true } other => (other.GetType().FullName ?? string.Empty, AutomationProperties.GetName(other)),
+        _ => null,
+    };
+
+    /// <summary>The top-level block of this view's document that holds
+    /// <paramref name="element"/>, through sections, lists, tables and an
+    /// element's container; null when the document does not hold it.</summary>
+    private Block? TopLevelBlockHolding(DependencyObject element)
+    {
+        for (DependencyObject? at = element; at is not null and not ReadingSurface; at = LogicalTreeHelper.GetParent(at))
+        {
+            if (at is Block block && ReferenceEquals(block.Parent, Document))
+            {
+                return block;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The children under <paramref name="root"/> that
+    /// <see cref="KeyHolderIdentity"/> calls <paramref name="identity"/>, in
+    /// document order.</summary>
+    private static IEnumerable<DependencyObject> LikesIn(DependencyObject root, (string Kind, string Target) identity)
+    {
+        foreach (object child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is not DependencyObject element)
+            {
+                continue;
+            }
+            if (KeyHolderIdentity(element) is { } found && found == identity)
+            {
+                yield return element;
+            }
+            foreach (DependencyObject inner in LikesIn(element, identity))
+            {
+                yield return inner;
+            }
+        }
+    }
+
+    /// <summary>Gives the keys to <paramref name="child"/>, now in the
+    /// document: a link directly, and an element hosted in the text through
+    /// the shell's landing for an element (it is shown, and so can take them,
+    /// once the text is laid out around it).</summary>
+    private bool GiveKeysBack(DependencyObject child)
+    {
+        switch (child)
+        {
+            case ContentElement link:
+                return link.Focus() && link.IsKeyboardFocused;
+            case UIElement element:
+                if (!element.IsVisible)
+                {
+                    UpdateLayout();
+                }
+                return SelectorFocus.LandOnStop(element) && element.IsKeyboardFocused;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: while the keys
+    /// rest on a child the merge took out of the document, waiting for its
+    /// like, a throw anywhere before the give-back lands them on the
+    /// document, which a child out of every document never hands on.</summary>
+    private sealed class KeysToTheView(ReadingSurface surface) : IDisposable
+    {
+        internal bool Armed { get; set; } = true;
+
+        public void Dispose()
+        {
+            if (Armed)
+            {
+                _ = surface.Focus();
+            }
+        }
     }
 
     /// <summary>Hands out the places <see cref="_formulaScrolls"/> holds to the formulas
