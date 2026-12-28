@@ -2748,3 +2748,157 @@ SimpleSpeak Medium: Math expression: \sum_\rm i^n a_i
 SimpleSpeak Verbose: Math expression: \sum_\rm i^n a_i
 Nemeth:
 UEB:
+=== extra-expressions.txt:139
+source: a : b
+MathML: <math display="inline"><mi>a</mi><mo>:</mo><mi>b</mi></math>
+ClearSpeak Terse: eigh colon b
+ClearSpeak Medium: eigh colon b
+ClearSpeak Verbose: eigh colon b
+SimpleSpeak Terse: eigh colon b
+SimpleSpeak Medium: eigh colon b
+SimpleSpeak Verbose: eigh colon b
+Nemeth: ⠰⠁⠸⠒⠰⠃
+UEB: ⠁⠰⠒⠃
+=== extra-expressions.txt:140
+source: a \mathbin{∶} b
+MathML: <math display="inline"><mi>a</mi><mo>∶</mo><mi>b</mi></math>
+ClearSpeak Terse: ratio eigh to b
+ClearSpeak Medium: the ratio of eigh to b
+ClearSpeak Verbose: the ratio of eigh to b
+SimpleSpeak Terse: ratio eigh to b
+SimpleSpeak Medium: the ratio of eigh to b
+SimpleSpeak Verbose: the ratio of eigh to b
+Nemeth: ⠁⠀⠐⠂⠀⠃
+UEB: ⠁⠒⠃
+=== extra-expressions.txt:141
+source: \begin{gathered} a = b + c \\ d = e \end{gathered}
+MathML: <math display="inline"><mtable><mtr><mtd><mi>a</mi><mo>=</mo><mi>b</mi><mo>+</mo><mi>c</mi></mtd></mtr><mtr><mtd><mi>d</mi><mo>=</mo><mi>e</mi></mtd></mtr></mtable></math>
+ClearSpeak Terse: 2 lines; line 1; eigh equals b plus c; line 2; d equals e
+ClearSpeak Medium: 2 lines; line 1; eigh is equal to b plus c; line 2; d is equal to e
+ClearSpeak Verbose: 2 lines; line 1; eigh is equal to b plus c; line 2; d is equal to e
+SimpleSpeak Terse: 2 equations; equation 1; eigh equals b plus c; equation 2; d equals e
+SimpleSpeak Medium: 2 equations; equation 1; eigh is equal to b plus c; equation 2; d is equal to e
+SimpleSpeak Verbose: 2 equations; equation 1; eigh is equal to b plus c; equation 2; d is equal to e
+Nemeth: ⠁⠀⠨⠅⠀⠃⠬⠉⠀⣍⠙⠀⠨⠅⠀⠑
+UEB: ⠁⠀⠐⠶⠀⠃⠐⠖⠉⠸⠀⠰⠙⠀⠐⠶⠀⠰⠑
+=== extra-expressions.txt:142
+source: \|x\|_2
+MathML: <math display="inline"><mi>∥</mi><mi>x</mi><msub><mi>∥</mi><mn>2</mn></msub></math>
+ClearSpeak Terse: 2 norm x
+ClearSpeak Medium: 2 norm of x
+ClearSpeak Verbose: the 2 norm of x
+SimpleSpeak Terse: 2 norm x
+SimpleSpeak Medium: 2 norm of x
+SimpleSpeak Verbose: the 2 norm of x
+Nemeth: ⠫⠇⠀⠭⠫⠇⠰⠆
+UEB: ⠼⠇⠀⠭⠼⠇⠰⠢⠼⠃
+=== extra-expressions.txt:143
+source: \lVert x \rVert_p
+MathML: <math display="inline"><mo symmetric="false" stretchy="false">‖</mo><mi>x</mi><msub><mo symmetric="false" stretchy="false">‖</mo><mi>p</mi></msub></math>
+ClearSpeak Terse: magnitude x sub p
+ClearSpeak Medium: magnitude of x sub p
+ClearSpeak Verbose: magnitude of x sub p
+SimpleSpeak Terse: magnitude x sub p
+SimpleSpeak Medium: magnitude of x sub p
+SimpleSpeak Verbose: magnitude of x sub p
+Nemeth: ⠳⠳⠭⠳⠳⠰⠏
+UEB: ⠰⠰⠣⠸⠳⠭⠸⠳⠜⠢⠏
+=== extra-expressions.txt:144
+source: ||x||_p
+MathML: <math display="inline"><mi>|</mi><mi>|</mi><mi>x</mi><mi>|</mi><msub><mi>|</mi><mi>p</mi></msub></math>
+ClearSpeak Terse: p norm x
+ClearSpeak Medium: p norm of x
+ClearSpeak Verbose: the p norm of x
+SimpleSpeak Terse: p norm x
+SimpleSpeak Medium: p norm of x
+SimpleSpeak Verbose: the p norm of x
+Nemeth: ⠳⠳⠭⠳⠳⠰⠏
+UEB: ⠰⠰⠣⠸⠳⠸⠳⠭⠸⠳⠸⠳⠜⠢⠏
+=== extra-expressions.txt:145
+source: \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}^2
+MathML: <math display="inline"><msup><mrow><mo stretchy="true">(</mo><mtable class="menv-arraylike"><mtr><mtd><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr><mtr><mtd><mn>3</mn></mtd><mtd><mn>4</mn></mtd></mtr></mtable><mo stretchy="true">)</mo></mrow><mn>2</mn></msup></math>
+ClearSpeak Terse: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
+ClearSpeak Medium: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
+ClearSpeak Verbose: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; end matrix squared
+SimpleSpeak Terse: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
+SimpleSpeak Medium: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; squared
+SimpleSpeak Verbose: the 2 by 2 matrix; row 1; 1, 2; row 2; 3, 4; end matrix squared
+Nemeth: ⠠⠷⠼⠂⠀⠼⠆⠀⣍⠒⠀⠼⠲⠠⠾⠘⠆
+UEB: ⠠⠐⠣⠼⠁⠀⠼⠃⠠⠐⠜⠸⠀⠠⠐⠣⠼⠉⠀⠼⠙⠠⠐⠜⠔⠼⠃
+=== extra-expressions.txt:146
+source: \begin{bmatrix} a & b \\ c & d \end{bmatrix}^T
+MathML: <math display="inline"><msup><mrow><mo stretchy="true">[</mo><mtable class="menv-arraylike"><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr><mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable><mo stretchy="true">]</mo></mrow><mi>T</mi></msup></math>
+ClearSpeak Terse: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; transpose
+ClearSpeak Medium: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; transpose
+ClearSpeak Verbose: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; end matrix transpose
+SimpleSpeak Terse: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; transpose
+SimpleSpeak Medium: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; transpose
+SimpleSpeak Verbose: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; end matrix transpose
+Nemeth: ⠠⠈⠷⠁⠀⠰⠃⠀⣍⠉⠀⠙⠠⠈⠾⠘⠠⠞
+UEB: ⠠⠨⠣⠁⠀⠃⠠⠨⠜⠸⠀⠠⠨⠣⠉⠀⠙⠠⠨⠜⠰⠔⠠⠞
+=== extra-expressions.txt:147
+source: \begin{bmatrix} a & b \\ c & d \end{bmatrix}^{-1}
+MathML: <math display="inline"><msup><mrow><mo stretchy="true">[</mo><mtable class="menv-arraylike"><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr><mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable><mo stretchy="true">]</mo></mrow><mrow><mi>−</mi><mn>1</mn></mrow></msup></math>
+ClearSpeak Terse: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1 power
+ClearSpeak Medium: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1 power
+ClearSpeak Verbose: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; end matrix to the negative 1 power
+SimpleSpeak Terse: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1
+SimpleSpeak Medium: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; to the negative 1
+SimpleSpeak Verbose: the 2 by 2 matrix; row 1; eigh, b; row 2; c, d; end matrix to the negative 1
+Nemeth: ⠠⠈⠷⠁⠀⠰⠃⠀⣍⠉⠀⠙⠠⠈⠾⠘⠤⠂
+UEB: ⠠⠨⠣⠁⠀⠃⠠⠨⠜⠸⠀⠠⠨⠣⠉⠀⠰⠰⠙⠠⠨⠜⠔⠣⠐⠤⠼⠁⠜
+=== extra-expressions.txt:148
+source: ⓐ + ⓩ
+MathML: <math display="inline"><mi>ⓐ</mi><mo>+</mo><mi>ⓩ</mi></math>
+ClearSpeak Terse: circled eigh plus circled z
+ClearSpeak Medium: circled eigh plus circled z
+ClearSpeak Verbose: circled eigh plus circled z
+SimpleSpeak Terse: circled eigh plus circled z
+SimpleSpeak Medium: circled eigh plus circled z
+SimpleSpeak Verbose: circled eigh plus circled z
+Nemeth: ⠫⠉⠸⠫⠁⠻⠬⠫⠉⠸⠫⠵⠻
+UEB: ⠄⠸⠡⠭⠼⠚⠚⠃⠙⠰⠙⠼⠚⠄⠐⠖⠄⠸⠡⠭⠼⠚⠚⠃⠙⠰⠑⠼⠊⠄
+=== extra-expressions.txt:149
+source: \mathrm{NH}_3
+MathML: <math display="inline"><msub><mrow><mi mathvariant="normal">N</mi><mi mathvariant="normal">H</mi></mrow><mn>3</mn></msub></math>
+ClearSpeak Terse: cap n,  cap h, 3
+ClearSpeak Medium: cap n,  cap h, sub 3
+ClearSpeak Verbose: cap n,  cap h, subscript 3
+SimpleSpeak Terse: cap n,  cap h, 3
+SimpleSpeak Medium: cap n,  cap h, sub 3
+SimpleSpeak Verbose: cap n,  cap h, subscript 3
+Nemeth: ⠠⠝⠠⠓⠰⠒
+UEB: ⠰⠰⠣⠠⠝⠠⠓⠜⠢⠼⠉
+=== extra-expressions.txt:150
+source: \mathrm{CH}_4
+MathML: <math display="inline"><msub><mrow><mi mathvariant="normal">C</mi><mi mathvariant="normal">H</mi></mrow><mn>4</mn></msub></math>
+ClearSpeak Terse: cap c,  cap h, 4
+ClearSpeak Medium: cap c,  cap h, sub 4
+ClearSpeak Verbose: cap c,  cap h, subscript 4
+SimpleSpeak Terse: cap c,  cap h, 4
+SimpleSpeak Medium: cap c,  cap h, sub 4
+SimpleSpeak Verbose: cap c,  cap h, subscript 4
+Nemeth: ⠠⠉⠠⠓⠰⠲
+UEB: ⠰⠰⠣⠠⠉⠠⠓⠜⠢⠼⠙
+=== extra-expressions.txt:151
+source: \mathrm{H}_2\mathrm{O}
+MathML: <math display="inline"><msub><mrow><mi mathvariant="normal">H</mi></mrow><mn>2</mn></msub><mrow><mi mathvariant="normal">O</mi></mrow></math>
+ClearSpeak Terse: cap h, 2  cap o
+ClearSpeak Medium: cap h, sub 2  cap o
+ClearSpeak Verbose: cap h, subscript 2,  cap o
+SimpleSpeak Terse: cap h, 2  cap o
+SimpleSpeak Medium: cap h, sub 2  cap o
+SimpleSpeak Verbose: cap h, subscript 2,  cap o
+Nemeth: ⠠⠓⠆⠠⠕
+UEB: ⠠⠓⠰⠢⠼⠃⠠⠕
+=== extra-expressions.txt:152
+source: \lim_{n \to \infty} a_n
+MathML: <math display="inline"><msub><mi>lim</mi><mrow><mi>n</mi><mo>→</mo><mi>∞</mi></mrow></msub><mo>⁡</mo><mspace width="0.1667em" /><msub><mi>a</mi><mi>n</mi></msub></math>
+ClearSpeak Terse: limit as n approaches infinity; eigh sub n
+ClearSpeak Medium: the limit as n approaches infinity, of eigh sub n
+ClearSpeak Verbose: the limit as n approaches infinity, of eigh sub n
+SimpleSpeak Terse: limit as n approaches infinity; eigh sub n
+SimpleSpeak Medium: the limit as n approaches infinity, of eigh sub n
+SimpleSpeak Verbose: the limit as n approaches infinity, of eigh sub n
+Nemeth: ⠇⠊⠍⠰⠝⠀⠰⠫⠕⠀⠠⠿⠀⠁⠰⠝
+UEB: ⠰⠰⠇⠊⠍⠢⠣⠝⠳⠕⠼⠿⠜⠁⠢⠝
