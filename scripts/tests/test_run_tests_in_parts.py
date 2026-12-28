@@ -30,9 +30,10 @@ if sys.platform != "win32" and os.environ.get("SLATE_REQUIRE_DEVICE_STATE_SCRIPT
 
 # Its first argument is the suite's file; the rest is what the script passes `dotnet test`.
 FAKE = r'''
-import ctypes, json, os, re, subprocess, sys, time
+import ctypes, json, os, re, struct, subprocess, sys, time
 from xml.sax.saxutils import quoteattr
 
+sys.stdout.reconfigure(encoding="utf-8")
 suite = json.load(open(sys.argv[1], encoding="utf-8"))
 arguments = sys.argv[2:]
 value = lambda name: arguments[arguments.index(name) + 1]
@@ -49,12 +50,19 @@ def chosen(test):
 
 
 picked = [test for test in suite["tests"] if chosen(test)]
-rows = lambda test: [f"(row: {row}, text: \"a.b(c)\")" for row in range(test["rows"])] if "rows" in test else [""]
+rows = lambda test: [f"(row: {row}, text: \"{test.get('text', 'a.b(c)')}\")" for row in range(test["rows"])] if "rows" in test else [""]
+# As VSTest does: the list cuts a long name short, and the results spell a character past U+FFFF as its two halves.
+in_the_list = lambda name: name if len(name) <= 440 else name[:437] + "\u00b7" * 3
+in_the_results = lambda name: re.sub("[\U00010000-\U0010ffff]", lambda one: "\\u%04x\\u%04x" % struct.unpack("<2H", one[0].encode("utf-16-le")), name)
 if "--list-tests" in arguments:
     print("The following Tests are available:")
     for test in picked:
         for row in [""] if test.get("is one line") else rows(test):
-            print("    Demo.Tests." + test["name"] + row)
+            print(in_the_list("    Demo.Tests." + test["name"] + row))
+    if suite.get("listing never ends"):
+        with open(os.path.join(os.path.dirname(sys.argv[1]), "listing.pid"), "w") as out:
+            out.write(f"{os.getpid()} ")
+        time.sleep(120)
     sys.exit(suite.get("listing exits", 0))
 
 folder = value("--results-directory")
@@ -85,7 +93,7 @@ for test in picked + [test for test in suite["tests"] if test.get("runs everywhe
         outcome = test.get("outcome", "Passed")
         failed |= outcome == "Failed"
         print(f"  {outcome} Demo.Tests.{test['name']}{row}")
-        results += (f'<UnitTestResult testName={quoteattr("Demo.Tests." + test["name"] + row)} outcome="{outcome}">'
+        results += (f'<UnitTestResult testName={quoteattr(in_the_results("Demo.Tests." + test["name"] + row))} outcome="{outcome}">'
                     f'<Output><StdOut>{test.get("says", "")}</StdOut></Output></UnitTestResult>')
 if suite.get("writes no results") != part:
     with open(os.path.join(folder, value("--logger").split("LogFileName=")[1]), "w", encoding="utf-8") as out:
@@ -174,11 +182,16 @@ class RunTestsInPartsTests(unittest.TestCase):
 
     def test_a_listed_test_or_row_without_a_result_fails_and_is_named(self) -> None:
         said = self.run_parts(1, {"name": "ModelTests.Vanishes", "rows": 1, "rows given": []}, {"name": "MenuTests.Rows", "rows": 3, "rows given": [0, 1]})
-        self.assertIn("fewer results than the list has lines: Demo.Tests.MenuTests.Rows, Demo.Tests.ModelTests.Vanishes", said)
+        self.assertIn('fewer results than the list has lines: Demo.Tests.MenuTests.Rows(row: 2, text: "a.b(c)"), '
+                      'Demo.Tests.ModelTests.Vanishes(row: 0, text: "a.b(c)")', said)
 
     def test_a_row_that_ran_twice_does_not_stand_in_for_one_that_did_not_run(self) -> None:
-        said = self.run_parts(1, {"name": "ModelTests.Sides", "rows": 2, "rows given": [0, 0]})
-        self.assertIn('::error::these tests have more results than the list has lines of their name: Demo.Tests.ModelTests.Sides(row: 0, text: "a.b(c)")', said)
+        for text, shown in (("a.b(c)", 'a.b(c)")'), ("\U0001f5c2", '\U0001f5c2")'), ("long " * 100, "long long ")):
+            with self.subTest(text=text[:10]):
+                sides = {"name": "ModelTests.Sides", "rows": 2, "text": text}
+                self.run_parts(0, sides)
+                said = self.run_parts(1, {**sides, "rows given": [0, 0]})
+                self.assertIn(f'fewer results than the list has lines: Demo.Tests.ModelTests.Sides(row: 1, text: "{shown}', said)
 
     def test_a_theory_that_is_one_line_of_the_list_may_give_a_result_for_each_row(self) -> None:
         self.run_parts(0, {"name": "ModelTests.Rows", "rows": 3, "is one line": True})
@@ -217,6 +230,22 @@ class RunTestsInPartsTests(unittest.TestCase):
         deadline = time.monotonic() + 20
         while any(is_running(pid) for pid in pids):
             self.assertLess(time.monotonic(), deadline, "a part outlived the script")
+            time.sleep(0.2)
+
+    def test_the_list_does_not_outlive_the_script_when_it_is_ended_early(self) -> None:
+        script = subprocess.Popen(self.command([], **{"listing never ends": True}), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(script.wait)
+        self.addCleanup(script.kill)
+        note, deadline = self.temp / "listing.pid", time.monotonic() + 60
+        while not (note.exists() and note.read_text().endswith(" ")):
+            self.assertLess(time.monotonic(), deadline, "the list did not start")
+            time.sleep(0.2)
+        listing = int(note.read_text())
+        self.addCleanup(lambda: subprocess.run(["taskkill", "/PID", str(listing), "/F"], capture_output=True))
+        script.kill()
+        deadline = time.monotonic() + 20
+        while is_running(listing):
+            self.assertLess(time.monotonic(), deadline, "the list outlived the script")
             time.sleep(0.2)
 
     def test_a_process_a_finished_part_left_behind_is_still_there_for_the_guard_to_find(self) -> None:
