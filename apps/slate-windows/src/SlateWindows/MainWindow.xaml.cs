@@ -278,6 +278,9 @@ public partial class MainWindow : Window
         _viewModel.ModalSurfaceOpen = modalSurfaceOpen;
         Activated += (_, _) => _ = _foregroundRescan.OnActivated();
         Deactivated += (_, _) => _foregroundRescan.OnDeactivated();
+        // Plan 47 CB-46, 46-51b (#2190): a key let go while the window is away sends it no
+        // release, so a hold's mark ends when the window deactivates.
+        Deactivated += (_, _) => _waitSaidThisHold.Forget();
         // #2103: an Alt+numpad entry, counted where WPF counts it: on the composition WPF
         // begins for the entry's first digit and updates for each one after it.
         AddHandler(TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted));
@@ -2113,6 +2116,19 @@ public partial class MainWindow : Window
     private bool BoundaryLandingStandsDown() =>
         IsASheetOrAnOverlay(OpenModalSurface) || _modalLoops.IsModalLoopActive;
 
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): what a held key has said while the chords
+    /// say wait, so a hold says the busy sentence once. Its mark ends at the key's release
+    /// (<see cref="Window_KeyUp"/>), at a release the seal takes (<see cref="SealTakes"/>),
+    /// and when the window deactivates, after which no release may come.</summary>
+    private readonly WaitSaidThisHold _waitSaidThisHold = new();
+
+    private static Key TheKeyOfThePress(KeyEventArgs e) => e.Key switch
+    {
+        Key.ImeProcessed => e.ImeProcessedKey,
+        Key.System => e.SystemKey,
+        _ => e.Key,
+    };
+
     /// <summary>The window's bubbling key-up route, after every element's own handlers.
     /// #2103: under a modal surface it takes the release of F10 alone and of a bare Alt,
     /// read by the surface open at the release. A release taken here reaches neither WPF's
@@ -2128,34 +2144,6 @@ public partial class MainWindow : Window
     /// release the window reports handled (<see cref="_altNumpadEntry"/>). While the palette
     /// is sealed the preview route takes every release first (#1275,
     /// <see cref="SealTakes"/>).</summary>
-    // Plan 47 CB-46, 46-51b (#2190): the key whose hold has said the busy
-    // sentence, until its release.
-    private Key _keyThatSaidWait = Key.None;
-
-    /// <summary>Plan 47 CB-46, 46-51b (#2190): whether this press belongs to a
-    /// hold that has already said the busy sentence. The first press of a hold
-    /// answers false and marks its key; the key's release clears the mark
-    /// (<see cref="Window_KeyUp"/>). So a held key says the sentence once a
-    /// hold, however its repeats arrive.</summary>
-    private bool ThisHoldSaidWait(KeyEventArgs e)
-    {
-        Key key = TheKeyOfThePress(e);
-        if (_keyThatSaidWait == key)
-        {
-            return true;
-        }
-
-        _keyThatSaidWait = key;
-        return false;
-    }
-
-    private static Key TheKeyOfThePress(KeyEventArgs e) => e.Key switch
-    {
-        Key.ImeProcessed => e.ImeProcessedKey,
-        Key.System => e.SystemKey,
-        _ => e.Key,
-    };
-
     private void Window_KeyUp(object sender, KeyEventArgs e)
     {
         if (SealTakes(e))
@@ -2163,11 +2151,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Plan 47 CB-46, 46-51b (#2190): a released key ends its hold.
-        if (TheKeyOfThePress(e) == _keyThatSaidWait)
-        {
-            _keyThatSaidWait = Key.None;
-        }
+        // Plan 47 CB-46, 46-51b (#2190): a released key ends its hold. A release the seal
+        // takes ends it in SealTakes, and the window's deactivation forgets it.
+        _waitSaidThisHold.Released(TheKeyOfThePress(e));
 
         ModifierKeys modifiers = Keyboard.Modifiers;
         if (_altNumpadEntry && IsEitherAlt(e) && (modifiers & ModifierKeys.Alt) == 0)
@@ -2692,7 +2678,7 @@ public partial class MainWindow : Window
             // Plan 47 CB-46, 46-51b (#2190): while the chords say wait (a change
             // runs or an import copies), a held chord says it once a hold; the
             // rest of the hold is handled and says nothing.
-            if (undoSidebar.TheChordsSayWait && ThisHoldSaidWait(e))
+            if (undoSidebar.TheChordsSayWait && !_waitSaidThisHold.SayOnPress(TheKeyOfThePress(e)))
             {
                 e.Handled = true;
                 return;
@@ -2748,7 +2734,8 @@ public partial class MainWindow : Window
             {
                 // Plan 47 CB-46, 46-51b (#2190): a held Delete during a change
                 // says the busy sentence once a hold.
-                if (filesForDelete.IsStructuralChangeRunning && ThisHoldSaidWait(e))
+                if (filesForDelete.IsStructuralChangeRunning
+                    && !_waitSaidThisHold.SayOnPress(TheKeyOfThePress(e)))
                 {
                     e.Handled = true;
                     return;
@@ -2830,7 +2817,8 @@ public partial class MainWindow : Window
         {
             // Plan 47 CB-46, 46-51b (#2190): a held Enter during a change says
             // the busy sentence once a hold.
-            if (_viewModel.FileSidebar?.IsStructuralChangeRunning == true && ThisHoldSaidWait(e))
+            if (_viewModel.FileSidebar?.IsStructuralChangeRunning == true
+                && !_waitSaidThisHold.SayOnPress(TheKeyOfThePress(e)))
             {
                 e.Handled = true;
                 return;

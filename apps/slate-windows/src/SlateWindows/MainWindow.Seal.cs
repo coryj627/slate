@@ -131,6 +131,12 @@ public partial class MainWindow
         if (inTheShellsWindow && input is KeyEventArgs key)
         {
             HeldKey.Saw(key);
+            // Plan 47 CB-46, 46-51b (#2190): a release the seal takes still ends the hold that
+            // said wait, so the first press after the seal lifts says it again.
+            if (key.RoutedEvent == Keyboard.PreviewKeyUpEvent || key.RoutedEvent == Keyboard.KeyUpEvent)
+            {
+                _waitSaidThisHold.Released(TheKeyOfThePress(key));
+            }
         }
 
         // T9: Escape dismisses an open palette, sealed or not — the one key
