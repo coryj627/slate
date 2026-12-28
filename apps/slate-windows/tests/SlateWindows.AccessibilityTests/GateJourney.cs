@@ -58,13 +58,26 @@ internal static class GateJourney
         Action teardown,
         Action<string> say)
     {
+        // A line that cannot be said is dropped: it never replaces the
+        // journey's failure, nor keeps the next entry from being kept.
+        void Tell(string line)
+        {
+            try
+            {
+                say(line);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
         try
         {
             journey();
         }
         catch (Exception failure) when (failure is not Xunit.Sdk.SkipException)
         {
-            KeepAll(evidenceRoot, evidence, say);
+            KeepAll(evidenceRoot, evidence, Tell);
             throw;
         }
         finally
@@ -90,9 +103,11 @@ internal static class GateJourney
     /// returns where the app log now is, or <c>null</c> when there was
     /// nothing to keep. The app holds its log open for writing, so each file
     /// is read through <see cref="GateFile"/>, which shares it with the
-    /// writer; a file that cannot be read is skipped. Under
+    /// writer; a file that cannot be read is skipped. Every file is read
+    /// before anything under the name is touched, so a keep that finds its
+    /// source gone, or reads nothing, leaves the log already kept there. Under
     /// <see cref="LocalEvidenceRoot"/> the folder's own files from an earlier
-    /// run are deleted first, so what is kept is this run's alone; a folder
+    /// run are then deleted, so what is kept is this run's alone; a folder
     /// within it, another name's, is left. A run's own folder (the lane's) is
     /// new for each job, so nothing there is deleted.
     /// </summary>
@@ -104,6 +119,26 @@ internal static class GateJourney
         }
 
         string destination = Path.Combine(evidenceRoot, name);
+        var read = new List<(string Name, byte[] Bytes)>();
+        foreach (string file in Directory.EnumerateFiles(logDirectory))
+        {
+            try
+            {
+                if (GateFile.TryReadBytes(file) is { } bytes)
+                {
+                    read.Add((Path.GetFileName(file), bytes));
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Best effort: keep reading the rest.
+            }
+        }
+        if (read.Count == 0)
+        {
+            return null;
+        }
+
         Directory.CreateDirectory(destination);
         if (string.Equals(Path.GetFullPath(evidenceRoot), Path.GetFullPath(LocalEvidenceRoot()), StringComparison.OrdinalIgnoreCase))
         {
@@ -119,14 +154,11 @@ internal static class GateJourney
                 }
             }
         }
-        foreach (string file in Directory.EnumerateFiles(logDirectory))
+        foreach ((string file, byte[] bytes) in read)
         {
             try
             {
-                if (GateFile.TryReadBytes(file) is { } kept)
-                {
-                    File.WriteAllBytes(Path.Combine(destination, Path.GetFileName(file)), kept);
-                }
+                File.WriteAllBytes(Path.Combine(destination, file), bytes);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

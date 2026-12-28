@@ -90,8 +90,11 @@ public sealed partial class ShellAccessibilityTests
         if (!thread.Join(TimeSpan.FromSeconds(120)))
         {
             // The journey is still running, so its teardown has not deleted
-            // the log yet: keep it before the timeout is reported.
-            PreserveEvidence(nameof(FluentShell_UiaPatternsKeyboardFocusAndAxe_AreClean), logDirectory);
+            // the log yet: keep it before the timeout is reported. It has a
+            // folder of its own, because the journey may fail meanwhile and
+            // keep its log under the fact's name.
+            PreserveEvidence(
+                Path.Combine(nameof(FluentShell_UiaPatternsKeyboardFocusAndAxe_AreClean), "timeout"), logDirectory);
             Assert.Fail("Shell accessibility gate timed out.");
         }
         if (failure is not null)

@@ -136,13 +136,11 @@ public sealed class ShellLaunchCensus
     /// in the teardown or in the evidence the seam is handed does not count:
     /// the teardown runs after the keep, and the evidence only when the
     /// journey has failed. A test that launches outside a journey fails, and
-    /// so does a helper nothing calls.
+    /// so do a helper nothing calls, a helper handed on as a method group,
+    /// and a launch in any other lambda inside a journey, which may run once
+    /// the journey has ended.
     /// </summary>
-    /// <remarks>
-    /// What it does not see: a helper handed on as a method group, or kept
-    /// in a delegate and called later, reads as never called and fails. Two
-    /// helpers of one name are followed as one.
-    /// </remarks>
+    /// <remarks>Two helpers of one name are followed as one.</remarks>
     [Fact]
     public void EveryShellLaunchRunsInsideAGateJourney()
     {
@@ -286,6 +284,8 @@ public sealed class ShellLaunchCensus
                 {
                     case AnonymousFunctionExpressionSyntax lambda when IsHandedToGateJourney(lambda):
                         return null;
+                    case AnonymousFunctionExpressionSyntax:
+                        return "it launches in a lambda that may run after its journey has ended";
                     case LocalFunctionStatementSyntax local:
                         return Helper(local, local.Identifier.ValueText, local.Ancestors().OfType<MemberDeclarationSyntax>().First());
                     case MethodDeclarationSyntax method when IsTest(method):
@@ -312,13 +312,46 @@ public sealed class ShellLaunchCensus
                 .SelectMany(node => node.DescendantNodes().OfType<InvocationExpressionSyntax>())
                 .Where(call => NameOf(call) == name
                     && !(call.SyntaxTree == declaration.SyntaxTree && declaration.Span.Contains(call.Span)))];
-            string? why = calls.Length == 0
+            IdentifierNameSyntax? handedOn = within
+                .SelectMany(node => node.DescendantNodes().OfType<IdentifierNameSyntax>())
+                .FirstOrDefault(reference => reference.Identifier.ValueText == name && IsHandedOn(reference));
+            string? why = handedOn is not null
+                ? $"{name} launches and is handed on as a method group at line {handedOn.GetLocation().GetLineSpan().StartLinePosition.Line + 1}, so the census cannot follow it to a journey"
+                : calls.Length == 0
                 ? $"{name} launches and nothing calls it, so the census cannot follow it to a journey"
                 : calls.Select(Outside).FirstOrDefault(reason => reason is not null) is { } reason
                     ? $"{name}, called where {reason}"
                     : null;
             _helpers[declaration] = why;
             return why;
+        }
+
+        /// <summary>Whether a reference to a helper's name hands the helper
+        /// on, as a delegate's value, where a call of it would be read. A
+        /// member of another object that shares the name is not the helper;
+        /// nor is a name read by <c>nameof</c> or a named argument's
+        /// label.</summary>
+        private static bool IsHandedOn(IdentifierNameSyntax reference)
+        {
+            ExpressionSyntax whole = reference;
+            if (reference.Parent is MemberAccessExpressionSyntax member && member.Name == reference)
+            {
+                bool onItsType = member.Expression is ThisExpressionSyntax
+                    || (member.Expression is IdentifierNameSyntax { Identifier.ValueText: var type }
+                        && reference.Ancestors().OfType<TypeDeclarationSyntax>().Any(declared => declared.Identifier.ValueText == type));
+                if (!onItsType)
+                {
+                    return false;
+                }
+                whole = member;
+            }
+            return whole.Parent switch
+            {
+                InvocationExpressionSyntax call when call.Expression == whole => false,
+                MemberAccessExpressionSyntax or NameColonSyntax or NameEqualsSyntax => false,
+                ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } } } => false,
+                _ => true,
+            };
         }
 
         /// <summary>Whether <paramref name="lambda"/> is the journey a
