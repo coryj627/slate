@@ -158,13 +158,15 @@ public sealed partial class FilesRegionLandingTests
         Assert.Empty(host.Announced);
     });
 
-    /// <summary>The owner's S4 (G6): a restore whose token is a Files row
-    /// that is NOT the selection — a landing's unselected row, a recycled
-    /// container — lands through the Files region's own landing: the
-    /// selected row, else the first row unselected. The token's own focus
-    /// selected its row, and a Files selection OPENS the note.</summary>
+    /// <summary>The owner's S4 (G6), as plan 47 CB-46 amends it (#2111, the
+    /// owner's answer of 2026-12-24: "yes, back to the same unselected
+    /// row"): a restore whose token is a Files row the keys left while it
+    /// was NOT the selection, a landing's unselected row, lands back on
+    /// that row, unselected. The token's own focus would select its row, and
+    /// a Files selection OPENS the note, so the row is focused unselected:
+    /// nothing opens and nothing is said.</summary>
     [Fact]
-    public void ARestoreTokenOnAnUnselectedFilesRowOpensNothing() => RunSta(() =>
+    public void ARestoreTokenOnAnUnselectedFilesRowLandsBackOnItAndOpensNothing() => RunSta(() =>
     {
         using var host = new Host();
         host.Initialize();
@@ -176,11 +178,13 @@ public sealed partial class FilesRegionLandingTests
         IInputElement token = Keyboard.FocusedElement;
         Assert.True(host.Above.Focus());
         host.Announced.Clear();
+        host.ForgetFocusChanges();
 
         Assert.True(host.Shell.TryFocus(token));
         PumpedDispatcher.Drain();
 
-        Assert.Same(host.Sidebar.RootNodes[0], FocusedNode());
+        Assert.Same(second, FocusedNode());
+        Assert.Same(row, Assert.Single(host.FocusChanges));
         Assert.False(second.IsSelected, "the restore selected the token's row.");
         Assert.Null(host.Sidebar.SelectedNode);
         Assert.Empty(opened);

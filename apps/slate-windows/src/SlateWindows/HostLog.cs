@@ -99,6 +99,7 @@ internal enum HostDiagnosticEvent
     WindowStatePersistFailed,
     AppPreferencesPersistFailed,
     MathMlUiaPropertyUnavailable,
+    TextFieldTextPatternUnavailable,
     WorkspacePersistFailed,
     NativeStderrRedirectFailed,
 }

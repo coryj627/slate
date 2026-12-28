@@ -29,8 +29,9 @@ namespace SlateWindows.Tests;
 /// and the rectangles stay WPF's own.
 /// </para>
 /// <para>
-/// Every WPF text field in the app (text boxes, the palette's field, the search fields) still
-/// serves WPF's own adaptor and its null; that is a separate issue, outside the reading view.
+/// Every WPF text field in the app (text boxes, the palette's field, the search fields) serves
+/// WPF's own adaptor behind <see cref="TextFieldTextProvider"/>, which answers the same arrays
+/// (#2067, <c>TextFieldTextPatternTests</c>).
 /// </para>
 /// </summary>
 public sealed class ReadingTextRangeArrayTests
@@ -1287,12 +1288,12 @@ public sealed class ReadingTextRangeArrayTests
         return range;
     }
 
-    /// <summary>The text range types the app itself defines are the two that a fact holds to
-    /// array answers: this one's, and the editor's, whose children arrays
+    /// <summary>The text range types the app itself defines are the three that a fact holds to
+    /// array answers: this one's; the editor's, whose children arrays
     /// <c>EditorSemanticTextRangeTests</c> pins (its rectangles are AvalonEdit's and have no fact:
-    /// that test's windowless host has no layout, and AvalonEdit throws there). A third fails
-    /// here until it joins a fact. WPF's own adaptor, which every WPF text field still serves
-    /// (#2067), is not one of the app's types.</summary>
+    /// that test's windowless host has no layout, and AvalonEdit throws there); and the text
+    /// fields' decorator over WPF's own adaptor (#2067), which
+    /// <c>TextFieldTextPatternTests</c> pins. A fourth fails here until it joins a fact.</summary>
     [Fact]
     public void TheAppsOwnTextRangeTypesAreCoveredByAnArrayFact()
     {
@@ -1303,7 +1304,7 @@ public sealed class ReadingTextRangeArrayTests
             .ToArray();
 
         Assert.Equal(
-            new[] { typeof(EditorSemanticTextRange).FullName!, typeof(HeadingStyleTextRange).FullName! }.OrderBy(name => name, StringComparer.Ordinal),
+            new[] { typeof(EditorSemanticTextRange).FullName!, typeof(HeadingStyleTextRange).FullName!, typeof(TextFieldTextRange).FullName! }.OrderBy(name => name, StringComparer.Ordinal),
             types);
     }
 

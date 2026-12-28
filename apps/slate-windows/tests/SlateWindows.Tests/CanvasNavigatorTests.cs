@@ -1403,7 +1403,7 @@ public sealed partial class CanvasNavigatorTests : IDisposable
     });
 
     /// <summary>
-    /// Plan 47 CB-46 (#1955, CB-38b's merge judge, nit 3): the keys going from a canvas in a
+    /// Plan 47 CB-46 (#1955): the keys going from a canvas in a
     /// mode straight into an editor popover in another pane end the mode, once, as a move into
     /// that pane does. An overlay over the tab, the keys in its field, still keeps it.
     /// </summary>
@@ -1481,7 +1481,7 @@ public sealed partial class CanvasNavigatorTests : IDisposable
     });
 
     /// <summary>
-    /// Plan 47 CB-46 (#1955, with CB-38b's merge judge, nit 3): a landing the canvas deferred
+    /// Plan 47 CB-46 (#1955): a landing the canvas deferred
     /// for itself is withdrawn when the keys go into an editor popover in another pane, as it is
     /// when they go into that pane (contract A14), so the load that finishes afterwards leaves
     /// the reader in the popover. Before, the move read as an overlay over the tab, and the

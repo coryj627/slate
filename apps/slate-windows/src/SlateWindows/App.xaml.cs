@@ -45,6 +45,10 @@ public partial class App : Application
         // Guarded internally — never throws; the smoke test fails
         // loudly in CI if the bridge cannot install.
         Reading.MathMlUiaProperty.Initialize();
+        // #2067: every WPF text field's Text pattern answers an array where
+        // WPF's own answers null, so Narrator speaks a selection. Installed
+        // before any window or peer exists and guarded the same way.
+        TextFieldTextPattern.Initialize();
         // #1106: the Fluent TextBox clear button publishes a private-use
         // icon glyph as its accessible name. Registered here, before any
         // window exists, because it is a class handler for every TextBox

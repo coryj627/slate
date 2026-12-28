@@ -388,16 +388,25 @@ internal sealed class CanvasOutlineView : UserControl
     /// outside the outline (<see cref="OnWindowGotKeyboardFocus"/>).</summary>
     private string? _keysRowId;
 
+    /// <summary>Plan 47 CB-46 (#1955, comment 7255708159): the container of
+    /// this outline that last took the keys, so a fall to the window from
+    /// this outline's rows is told apart from a fall from another
+    /// outline's.</summary>
+    private CanvasOutlineItem? _keysContainer;
+
     /// <summary>The previous rebuild's reading order — every node id of
     /// its population — where the successor of a vanished row is
     /// found.</summary>
     private List<string> _lastOrder = [];
 
-    /// <summary>A successor seated for an overlay's restore to land on,
-    /// with the receipt that landing marks.</summary>
+    /// <summary>A return kept for an overlay's restore: the row it lands on,
+    /// the receipt that landing marks, and whether a row was seated before.
+    /// A seated return's row was seated for it; an unselected one never
+    /// selects, and with no row it lands on the tree's own landing (Plan 47
+    /// CB-46, CD25).</summary>
     private PendingReturn? _pendingReturn;
 
-    private sealed record PendingReturn(string NodeId, CanvasOperationCompletion? Receipt);
+    private sealed record PendingReturn(string? NodeId, CanvasOperationCompletion? Receipt, bool SeatedBefore);
 
     /// <summary>The window whose focus changes end a kept lineage, and the
     /// handler watching it.</summary>
@@ -650,6 +659,21 @@ internal sealed class CanvasOutlineView : UserControl
             return SelectorFocus.FocusSelectedOrFirstRow(_tree);
         }
 
+        // Plan 47 CB-46 (CD25): a return that
+        // began with nothing selected never selects. It gives the keys to the
+        // row kept for it, unselected, else to the tree's own landing, and
+        // never goes on to the seats below.
+        if (_selectedRow is null && _pendingReturn is { SeatedBefore: false } unseated)
+        {
+            _pendingReturn = null;
+            bool landed = ReturnUnselected(unseated.NodeId);
+            if (landed)
+            {
+                _ = unseated.Receipt?.TryMarkFocusReturned();
+            }
+            return landed;
+        }
+
         if (_selectedRow is { IsConnection: false } seated && DeliverFocus(seated.Id) is not null)
         {
             return true;
@@ -720,6 +744,17 @@ internal sealed class CanvasOutlineView : UserControl
         return parent.ItemContainerGenerator.ContainerFromItem(item) as CanvasOutlineItem;
     }
 
+    /// <summary>Plan 47 CB-46 (#2100): the container a row has now, at any
+    /// depth, realizing nothing. Null for a row with none, and for a row no
+    /// longer in the tree.</summary>
+    private CanvasOutlineItem? ExistingContainer(CanvasOutlineRowViewModel row)
+    {
+        ItemsControl? parent = _parentOf.TryGetValue(row, out CanvasOutlineRowViewModel? up)
+            ? ExistingContainer(up)
+            : _tree;
+        return parent?.ItemContainerGenerator.ContainerFromItem(row) as CanvasOutlineItem;
+    }
+
     private static TChild? FindVisualChild<TChild>(DependencyObject parent)
         where TChild : DependencyObject
     {
@@ -756,6 +791,7 @@ internal sealed class CanvasOutlineView : UserControl
         // Another document's rows: nothing the previous one's keys held is
         // in them.
         view._keysRowId = null;
+        view._keysContainer = null;
         view._lastOrder = [];
         view._pendingReturn = null;
         view.Rebuild();
@@ -768,9 +804,19 @@ internal sealed class CanvasOutlineView : UserControl
     /// them.</summary>
     private void OnTreeGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
+        if (e.NewFocus is CanvasOutlineItem container)
+        {
+            _keysContainer = container;
+        }
         if (KeysNodeOf((e.NewFocus as CanvasOutlineItem)?.DataContext as CanvasOutlineRowViewModel) is { } node)
         {
             _keysRowId = node;
+        }
+        // Plan 47 CB-46: keys back on this outline's rows end an unselected
+        // return.
+        if (_pendingReturn is { SeatedBefore: false })
+        {
+            _pendingReturn = null;
         }
     }
 
@@ -780,18 +826,42 @@ internal sealed class CanvasOutlineView : UserControl
     /// them elsewhere (red team H1) — so a later publication never seats a
     /// row for keys that are not coming back. An overlay or a menu is
     /// layered over the tab and still holds them; the window itself is no
-    /// landing (focus falling while an overlay collapses), and a window
-    /// deactivation lands nowhere.</summary>
+    /// landing (focus falling while an overlay collapses) unless the keys
+    /// fell to it from this outline's own rows, and a window deactivation
+    /// lands nowhere.</summary>
     private void OnWindowGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
         if (_keysRowId is null
             || _tree.IsKeyboardFocusWithin
-            || e.NewFocus is null or Window
-            || CanvasSurfaceView.ClassifyFocusLoss() != CanvasFocusDeparture.PaneFocus)
+            || e.NewFocus is null)
         {
             return;
         }
+        // Plan 47 CB-46 (#1955, comment 7255708159): keys that fall to the
+        // window from the container of this outline that last held them, or
+        // from its tree, are no overlay's to give back, so the lineage ends
+        // there, and a later change seats no row while they sit on the
+        // window. An overlay that collapses drops them from its own element,
+        // and another outline's rows are not this one's.
+        bool fellFromTheRows = e.NewFocus is Window
+            && e.OldFocus is not null
+            && (ReferenceEquals(e.OldFocus, _keysContainer) || ReferenceEquals(e.OldFocus, _tree));
+        if (!fellFromTheRows
+            && (e.NewFocus is Window
+                || CanvasSurfaceView.ClassifyFocusLoss() != CanvasFocusDeparture.PaneFocus))
+        {
+            // Plan 47 CB-46 (CD25): an overlay or a
+            // menu that takes the keys from a row while nothing is selected
+            // owes that row an unselected return, whether or not anything
+            // changes under it.
+            if (e.NewFocus is not Window && _selectedRow is null)
+            {
+                _pendingReturn ??= new PendingReturn(_keysRowId, null, SeatedBefore: false);
+            }
+            return;
+        }
         _keysRowId = null;
+        _keysContainer = null;
         _pendingReturn = null;
     }
 
@@ -865,6 +935,11 @@ internal sealed class CanvasOutlineView : UserControl
         // ones, and its container with it.
         bool keysHere = HasKeyboardFocus;
         string? keysRow = keysHere ? KeysNodeOf(FocusedRow()) ?? _keysRowId : _keysRowId;
+        // Plan 47 CB-46 (#1955, comment 7258737963, point 2): whether a row was
+        // seated before this publication. A mutation's own seat waits for this
+        // rebuild (OnSelectionChanged), so for its rows this is the seat
+        // before the change.
+        bool seatedBefore = _selectedRow is not null;
         List<string> lastOrder = _lastOrder;
         PendingReturn? pending = _pendingReturn;
         _pendingReturn = null;
@@ -982,13 +1057,14 @@ internal sealed class CanvasOutlineView : UserControl
             _byNode[row.NodeId] = line;
         }
         ApplySelection();
-        if (!ReturnTheKeys(keysHere, keysRow, lastOrder, receipt)
-            && pending is not null
+        if (!ReturnTheKeys(keysHere, keysRow, seatedBefore, lastOrder, receipt, pending?.Receipt)
+            && pending is { SeatedBefore: true }
             && string.Equals(_selectedRow?.Id, pending.NodeId, StringComparison.Ordinal))
         {
             // A republish before the overlay's restore ran (the posted apply
             // after a synchronous one): the successor is still the seat, and
-            // the restore still owes it the keys.
+            // the restore still owes it the keys. An unselected return is
+            // kept by ReturnTheKeys itself.
             _pendingReturn = pending;
         }
     }
@@ -1027,15 +1103,48 @@ internal sealed class CanvasOutlineView : UserControl
     /// keys' row survives it, that row takes the keys back while the outline
     /// holds them, and is seated silently.
     /// </para>
+    /// <para>
+    /// Plan 47 CB-46 (CD25): a return that began with nothing selected never
+    /// selects, whether the keys' row survived the change, moved or went,
+    /// with a receipt or without one. The keys' row, else its successor,
+    /// else the tree's own landing takes the keys back unselected
+    /// (<see cref="ReturnUnselected"/>); under an overlay or a menu that
+    /// return is kept for the restore (<see cref="FocusTree"/>).
+    /// </para>
     /// </remarks>
     private bool ReturnTheKeys(
-        bool keysHere, string? keysRow, List<string> lastOrder, CanvasOperationCompletion? receipt)
+        bool keysHere,
+        string? keysRow,
+        bool seatedBefore,
+        List<string> lastOrder,
+        CanvasOperationCompletion? receipt,
+        CanvasOperationCompletion? carried)
     {
         if (keysRow is null || _selectedRow is not null)
         {
             return false;
         }
-        if (_byNode.ContainsKey(keysRow))
+        bool survived = _byNode.ContainsKey(keysRow);
+        if (!seatedBefore && !keysHere)
+        {
+            // Plan 47 CB-46 (CD25): an overlay
+            // or a menu holds the keys and nothing was selected. The return is
+            // kept for its restore, unselected: the keys' row if the change left
+            // it, else its successor, else none (the tree's own landing). Only
+            // on the outline the reader is coming back to.
+            if (!IsVisible || Model?.Selection.ActiveSurface != CanvasSurfaceKind.Outline)
+            {
+                return false;
+            }
+            string? row = survived ? keysRow : SuccessorOf(keysRow, lastOrder);
+            if (row is not null)
+            {
+                _keysRowId = row;
+            }
+            _pendingReturn = new PendingReturn(row, receipt ?? carried, SeatedBefore: false);
+            return true;
+        }
+        if (survived)
         {
             // Plan 47 CB-37 (find 5): a mutation cleared the selection and left
             // the keys' row in place (Ungroup from a group row's context menu
@@ -1046,7 +1155,26 @@ internal sealed class CanvasOutlineView : UserControl
             // or a reload is selection-neutral. And only while nothing is
             // selected (the diff red team's F3): a seat this outline does not
             // show (a create a filter hides) is still the effect's seat.
-            if (!keysHere || receipt is null || Model?.Selection.Selected is not null)
+            if (!keysHere || Model?.Selection.Selected is not null)
+            {
+                return false;
+            }
+            // Plan 47 CB-46 (#1955, comment 7258737963, point 2; CD25): a change
+            // made while nothing was selected leaves nothing selected, with a
+            // receipt or without one (an undo or a redo carries none), and the
+            // row takes the keys back unselected. That seats nothing, so a
+            // filter stays selection-neutral; a load seats a row before the
+            // rows are rebuilt, so it stops at the check above. Only a mutation
+            // that cleared a seat seats the row.
+            if (!seatedBefore)
+            {
+                if (ReturnUnselected(keysRow))
+                {
+                    _ = receipt?.TryMarkFocusReturned();
+                }
+                return true;
+            }
+            if (receipt is null)
             {
                 return false;
             }
@@ -1059,7 +1187,14 @@ internal sealed class CanvasOutlineView : UserControl
         string? successor = SuccessorOf(keysRow, lastOrder);
         if (keysHere)
         {
-            bool landed = successor is not null ? DeliverFocus(successor) is not null : FocusTree();
+            // Plan 47 CB-46 (CD25): after a change made while nothing was
+            // selected, the successor, else the tree's own landing, takes the
+            // keys unselected, and nothing is seated.
+            bool landed = !seatedBefore
+                ? ReturnUnselected(successor)
+                : successor is null
+                    ? FocusTree()
+                    : DeliverFocus(successor) is not null;
             if (landed)
             {
                 _ = receipt?.TryMarkFocusReturned();
@@ -1078,7 +1213,7 @@ internal sealed class CanvasOutlineView : UserControl
             return false;
         }
         SeatWithoutKeys(successor);
-        _pendingReturn = new PendingReturn(successor, receipt);
+        _pendingReturn = new PendingReturn(successor, receipt, SeatedBefore: true);
         return true;
     }
 
@@ -1132,6 +1267,28 @@ internal sealed class CanvasOutlineView : UserControl
         // The keys come back here, through the overlay's restore.
         _keysRowId = nodeId;
     }
+
+    /// <summary>Plan 47 CB-46 (#1955, comment 7258737963, point 2; CD25): a
+    /// row takes the keys and nothing is seated. The row takes them as a
+    /// landing does (<see cref="LandingTreeViewItem.FocusUnselected"/>),
+    /// unselected, so no selection changes on the rows and none is raised to
+    /// a client. Returns whether the row took them.</summary>
+    private bool HoldTheKeysUnseated(string nodeId) =>
+        _byNode.TryGetValue(nodeId, out CanvasOutlineRowViewModel? row)
+        && RealizeContainer(row) is { } container
+        && LandingTreeViewItem.FocusUnselected(container);
+
+    /// <summary>Plan 47 CB-46 (CD25): the one landing
+    /// of a return that began with nothing selected. The row takes the keys
+    /// unselected (<see cref="HoldTheKeysUnseated"/>); with no row, or one
+    /// that cannot take them, the tree's own landing does, which selects
+    /// nothing: its first row unselected, or the tree itself when it has no
+    /// rows (a landing tree with rows hands its own keys on,
+    /// <see cref="LandingTreeView"/>). Returns whether the keys
+    /// landed.</summary>
+    private bool ReturnUnselected(string? nodeId) =>
+        (nodeId is not null && HoldTheKeysUnseated(nodeId))
+        || SelectorFocus.FocusSelectedOrFirstRow(_tree);
 
     /// <summary>
     /// Connection rows materialize under the SELECTED card only
@@ -1267,10 +1424,26 @@ internal sealed class CanvasOutlineView : UserControl
     private void OnTreeSelectionChanged(
         object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (_syncingSelection
-            || Model is not { } model
-            || e.NewValue is not CanvasOutlineRowViewModel line)
+        if (_syncingSelection || Model is not { } model)
         {
+            return;
+        }
+        if (e.NewValue is not CanvasOutlineRowViewModel line)
+        {
+            // Plan 47 CB-46 (#2100, the owner's call): a node row deselected
+            // where it stands (UI Automation's RemoveFromSelection on its
+            // SelectionItem) deselects its card, through the call the board
+            // card's RemoveFromSelection makes, so both doors say the same.
+            // Its own container is still in the tree and reads not selected;
+            // a row the rows' teardown removed has none, and the deselections
+            // WPF makes for this view's own changes come inside the sync guard.
+            if (e.NewValue is null
+                && e.OldValue is CanvasOutlineRowViewModel { IsConnection: false } left
+                && string.Equals(model.Selection.Selected, left.Id, StringComparison.Ordinal)
+                && ExistingContainer(left) is { IsSelected: false })
+            {
+                model.SelectNode(null);
+            }
             return;
         }
         // Connection lines are NOT canvas selection state, and arrowing

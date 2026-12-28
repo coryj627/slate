@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using SlateWindows.Canvas;
 using uniffi.slate_uniffi;
 
@@ -373,6 +376,227 @@ public sealed partial class CanvasNavigatorTests
             "the outline returned the keys without marking the operation's receipt");
     });
 
+    /// <summary>#2101: a delete and its undo with the keys on an outline row.
+    /// The undo republishes every row, and the row the keys go to is a new
+    /// container that can take them before its style names it. Every row
+    /// that takes the keys during and after the undo reads its own name, never
+    /// its type's (the item's text, #1955).</summary>
+    [Fact]
+    public void AfterAnUndoEveryRowThatTakesTheKeysReadsItsOwnName() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("trio.canvas");
+        using OutlineHost host = HostOutline(document);
+        host.ConnectUia();
+        host.FocusRow("beta");
+        document.CanvasDeleteSelection();
+        host.Settle();
+        Assert.Equal("gamma", FocusedRowId());
+        TreeView tree = host.Surface.OutlineForTests.TreeForTests;
+        var reads = new List<(string Name, string Read)>();
+        tree.AddHandler(
+            Keyboard.GotKeyboardFocusEvent,
+            new KeyboardFocusChangedEventHandler((_, e) =>
+            {
+                if (e.NewFocus is TreeViewItem { DataContext: CanvasOutlineRowViewModel row })
+                {
+                    reads.Add((row.Name, host.RowPeerName(row)));
+                }
+            }),
+            handledEventsToo: true);
+
+        host.Press(Key.Z, ModifierKeys.Control);
+
+        Assert.True(
+            document.Outline.Any(row => row.NodeId == "beta"),
+            "premise: Ctrl+Z did not restore Beta; announced: " + string.Join(" | ", Lines(document)));
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => reads.Count > 0),
+            "premise: no row took the keys after the undo.");
+        host.Settle();
+        Assert.All(reads, read => Assert.StartsWith(read.Name, read.Read, StringComparison.Ordinal));
+        var focused = Assert.IsType<CanvasOutlineRowViewModel>(
+            (Keyboard.FocusedElement as FrameworkElement)?.DataContext);
+        Assert.StartsWith(focused.Name, host.RowPeerName(focused), StringComparison.Ordinal);
+    });
+
+    /// <summary>#1955 (comment 7255708159): the keys fall from an outline row
+    /// to the window itself, which no overlay gives back. The keys' lineage
+    /// ends there, so a delete published after it leaves the keys on the
+    /// window and seats no successor, as a delete after the keys went to
+    /// another pane does.</summary>
+    [Fact]
+    public void ADeleteAfterTheKeysFellToTheWindowSeatsNothing() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("trio.canvas");
+        using OutlineHost host = HostOutline(document);
+        host.FocusRow("beta");
+        host.FallToTheWindow();
+
+        document.CanvasDeleteSelection();
+        host.Settle();
+
+        Assert.DoesNotContain(document.Outline, row => row.NodeId == "beta");
+        Assert.True(
+            document.Selection.Selected is null,
+            $"the delete seated {document.Selection.Selected} with the keys on the window.");
+        Assert.IsAssignableFrom<Window>(Keyboard.FocusedElement);
+    });
+
+    /// <summary>#1955 (comment 7258737963, point 2; CD25): a change made while
+    /// nothing is selected, with the keys on an outline row it leaves in
+    /// place, seats nothing. The rebuilt row takes the keys back as a landing
+    /// does, unselected, so no selection changes on the rows and none reaches
+    /// a client.</summary>
+    [Fact]
+    public void AChangeMadeWithNothingSelectedKeepsTheKeysOnTheirRowAndSeatsNothing() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("board.canvas");
+        using OutlineHost host = HostOutline(document);
+        host.FocusRow("loose");
+        document.SelectNode(null, announce: false);
+        host.Settle();
+        Assert.Null(document.Selection.Selected);
+        Assert.Equal("loose", FocusedRowId());
+        CanvasOutlineRowViewModel before =
+            host.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == "loose");
+        TreeView tree = host.Surface.OutlineForTests.TreeForTests;
+        var selections = new List<object?>();
+        tree.SelectedItemChanged += (_, e) => selections.Add(e.NewValue);
+
+        _ = document.CanvasEditConnection("e2", "circles", CanvasConnectionDirection.ToTarget);
+        host.Settle();
+
+        CanvasOutlineRowViewModel after =
+            host.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == "loose");
+        Assert.NotSame(before, after);
+        Assert.True(
+            document.Selection.Selected is null,
+            $"the change seated {document.Selection.Selected} with nothing selected before it.");
+        Assert.Equal("loose", FocusedRowId());
+        Assert.False(after.IsSelected, "the row that took the keys back reads selected.");
+        Assert.Null(tree.SelectedItem);
+        Assert.True(
+            selections.Count == 0,
+            $"the rows raised {selections.Count} selection changes while the keys came back.");
+    });
+
+    /// <summary>#2100 (the owner's call, 2026-12-24): UI Automation's
+    /// RemoveFromSelection on the seated card's outline row deselects the
+    /// card, and speaks nothing, as the board card's RemoveFromSelection
+    /// speaks nothing. The row keeps the keys, and nothing reads
+    /// selected.</summary>
+    [Fact]
+    public void AnOutlineRowsRemoveFromSelectionDeselectsItsCard() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("board.canvas");
+        using OutlineHost host = HostOutline(document);
+        host.ConnectUia();
+        host.FocusRow("loose");
+        Drain(document);
+        CanvasOutlineRowViewModel row =
+            host.Surface.OutlineForTests.RootsForTests.Single(line => line.Id == "loose");
+
+        host.RowSelectionItem(row).RemoveFromSelection();
+        host.Settle();
+
+        Assert.True(
+            document.Selection.Selected is null,
+            $"the row reads not selected and the canvas kept {document.Selection.Selected}.");
+        Assert.Null(host.Surface.OutlineForTests.TreeForTests.SelectedItem);
+        Assert.Equal("loose", FocusedRowId());
+        Assert.Empty(Lines(document));
+    });
+
+    /// <summary>#1955 (comment 7258737963, point 2; CD25) after #2100's
+    /// deselect: the keys stay on a row with nothing selected, and an undo,
+    /// whose rows carry no receipt, republishes every row. The rebuilt row
+    /// takes the keys back unselected, nothing is seated, and no selection
+    /// changes on the rows: the reader stays on the row they were on through
+    /// the republish.</summary>
+    [Fact]
+    public void AnUndoAfterARowsDeselectKeepsTheKeysOnTheRowAndSeatsNothing() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("board.canvas");
+        using OutlineHost host = HostOutline(document);
+        host.ConnectUia();
+        _ = document.CanvasEditConnection("e2", "circles", CanvasConnectionDirection.ToTarget);
+        host.Settle();
+        Assert.NotNull(document.UndoStack.OfferedUndo);
+        host.FocusRow("loose");
+        Drain(document);
+        CanvasOutlineRowViewModel before =
+            host.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == "loose");
+        host.RowSelectionItem(before).RemoveFromSelection();
+        host.Settle();
+        Assert.True(
+            document.Selection.Selected is null,
+            $"premise: the row's deselect left {document.Selection.Selected} selected.");
+        Assert.Equal("loose", FocusedRowId());
+        TreeView tree = host.Surface.OutlineForTests.TreeForTests;
+        var selections = new List<object?>();
+        tree.SelectedItemChanged += (_, e) => selections.Add(e.NewValue);
+
+        host.Press(Key.Z, ModifierKeys.Control);
+        host.Settle();
+
+        Assert.True(
+            document.UndoStack.OfferedRedo is not null,
+            "premise: Ctrl+Z did not undo the connection's edit; announced: " + string.Join(" | ", Lines(document)));
+        CanvasOutlineRowViewModel after =
+            host.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == "loose");
+        Assert.NotSame(before, after);
+        Assert.True(
+            document.Selection.Selected is null,
+            $"the undo seated {document.Selection.Selected} with nothing selected before it.");
+        Assert.Equal("loose", FocusedRowId());
+        Assert.False(after.IsSelected, "the row that took the keys back reads selected.");
+        Assert.Null(tree.SelectedItem);
+        Assert.True(
+            selections.Count == 0,
+            $"the rows raised {selections.Count} selection changes while the keys came back.");
+    });
+
+    /// <summary>#1955 (comment 7258737963, point 2; CD25), the successor's
+    /// arm: with the keys on a row nothing selects, a redo that removes that
+    /// row hands the keys to the next row in reading order, unselected, and
+    /// seats nothing.</summary>
+    [Fact]
+    public void ARedoThatRemovesTheKeysRowWithNothingSelectedSeatsNothing() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("trio.canvas");
+        using OutlineHost host = HostOutline(document);
+        host.ConnectUia();
+        host.FocusRow("beta");
+        document.CanvasDeleteSelection();
+        host.Settle();
+        document.CanvasUndo();
+        host.Settle();
+        Assert.True(
+            document.Outline.Any(row => row.NodeId == "beta") && document.UndoStack.OfferedRedo is not null,
+            "premise: the undo did not restore Beta; announced: " + string.Join(" | ", Lines(document)));
+        host.FocusRow("beta");
+        Drain(document);
+        host.RowSelectionItem(
+            host.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == "beta")).RemoveFromSelection();
+        host.Settle();
+        Assert.True(
+            document.Selection.Selected is null,
+            $"premise: the row's deselect left {document.Selection.Selected} selected.");
+        Assert.Equal("beta", FocusedRowId());
+
+        host.Press(Key.Y, ModifierKeys.Control);
+        host.Settle();
+
+        Assert.True(
+            !document.Outline.Any(row => row.NodeId == "beta"),
+            "premise: Ctrl+Y did not delete Beta again; announced: " + string.Join(" | ", Lines(document)));
+        Assert.True(
+            document.Selection.Selected is null,
+            $"the redo seated {document.Selection.Selected} with nothing selected before it.");
+        Assert.Equal("gamma", FocusedRowId());
+        Assert.Null(host.Surface.OutlineForTests.TreeForTests.SelectedItem);
+    });
+
     private static string? FocusedRowId() =>
         (Keyboard.FocusedElement as FrameworkElement)?.DataContext is CanvasOutlineRowViewModel row ? row.Id : null;
 
@@ -496,6 +720,43 @@ public sealed partial class CanvasNavigatorTests
             PumpedDispatcher.Drain();
             window.UpdateLayout();
         }
+
+        /// <summary>The keys fall from where they are to the window itself,
+        /// as they do when the element holding them leaves the tree.</summary>
+        internal void FallToTheWindow()
+        {
+            // The window hands keys given to it on to the element it
+            // remembers, so it remembers none first, as when that element has
+            // gone (EditorPopoverPresenceAndSwapTests does the same).
+            FocusManager.SetFocusedElement(window, null);
+            _ = Keyboard.Focus(window);
+            Assert.True(
+                ReferenceEquals(window, Keyboard.FocusedElement),
+                "premise: the keys did not fall to the window; they are on " + Keyboard.FocusedElement);
+        }
+
+        /// <summary>A UI Automation client's first contact, which connects
+        /// the window's root peer. No screen reader is assumed.</summary>
+        internal void ConnectUia() =>
+            NativeWindow.RequestUiaRoot(new WindowInteropHelper(window).Handle);
+
+        /// <summary>The name a client reads for a top-level row: its item
+        /// peer's, which is its container's Name when the container has one,
+        /// and the item's text when it has none.</summary>
+        internal string RowPeerName(CanvasOutlineRowViewModel row) =>
+            RowPeer(row)?.GetName() ?? "(the tree's peer lists no item peer for the row)";
+
+        /// <summary>A top-level row's SelectionItem, as a client calls
+        /// it.</summary>
+        internal ISelectionItemProvider RowSelectionItem(CanvasOutlineRowViewModel row) =>
+            Assert.IsAssignableFrom<ISelectionItemProvider>(
+                (RowPeer(row) ?? throw new InvalidOperationException("the tree's peer lists no item peer for the row."))
+                    .GetPattern(PatternInterface.SelectionItem));
+
+        private ItemAutomationPeer? RowPeer(CanvasOutlineRowViewModel row) =>
+            (UIElementAutomationPeer.CreatePeerForElement(Surface.OutlineForTests.TreeForTests)?.GetChildren() ?? [])
+                .OfType<ItemAutomationPeer>()
+                .FirstOrDefault(peer => ReferenceEquals(peer.Item, row));
 
         public void Dispose() => window.Close();
     }

@@ -79,6 +79,18 @@ internal static class SelectorFocus
     /// (<see cref="SetOwnLanding"/>).</summary>
     private static readonly ConditionalWeakTable<UIElement, Func<bool>> OwnLandings = new();
 
+    /// <summary>Plan 47 CB-46 (#2111): each row the keys have left, of a
+    /// container that lands back on an unselected row, with a weak reference
+    /// to the item it showed then when it was not selected, else
+    /// <see cref="LeftSelected"/> (<see cref="RecordTheRowTheKeysLeft"/>).
+    /// The reference is weak, so a pooled container keeps no item
+    /// alive.</summary>
+    private static readonly ConditionalWeakTable<UIElement, object> RowsTheKeysLeft = new();
+
+    /// <summary>A row the keys left selected, or one that was not a tree's
+    /// or a list's row.</summary>
+    private static readonly object LeftSelected = new();
+
     /// <summary>
     /// W7-7 PR 4 (#1247, R-5 as the owner amended it): a click on the EMPTY
     /// area of a populated list or tree — below its last row, beside a row's
@@ -278,8 +290,68 @@ internal static class SelectorFocus
     /// unselected, which opens nothing — never the bare tree (R-5)
     /// (<c>MainWindow.LandOnFilesTree</c>; the owner's focus-without-select).
     /// </summary>
-    internal static void SetOwnLanding(UIElement container, Func<bool> land) =>
+    /// <param name="landsBackOnAnUnselectedRow">Plan 47 CB-46 (#2111, the
+    /// owner's answer for Files rows): a restore whose token is a row of the
+    /// container that the keys left unselected lands back on that row
+    /// (<see cref="LandBackOnTheRowTheKeysLeft"/>). The container records
+    /// each of its rows the keys leave (<see cref="RecordTheRowTheKeysLeft"/>).
+    /// The Files tree, the filter's results and the dual pane opt in.</param>
+    internal static void SetOwnLanding(UIElement container, Func<bool> land, bool landsBackOnAnUnselectedRow = false)
+    {
+        if (landsBackOnAnUnselectedRow)
+        {
+            // Once per container, however often its landing is set.
+            container.LostKeyboardFocus -= RecordTheRowTheKeysLeft;
+            container.LostKeyboardFocus += RecordTheRowTheKeysLeft;
+        }
+
         OwnLandings.AddOrUpdate(container, land);
+    }
+
+    /// <summary>Plan 47 CB-46 (#2111): the keys left one of the container's
+    /// rows. Whether it was selected, and the item it showed, are kept for a
+    /// restore whose token it is. Records only: no focus moves.</summary>
+    private static void RecordTheRowTheKeysLeft(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (e.OldFocus is UIElement row && ReferenceEquals(RowOwner(row), sender))
+        {
+            RowsTheKeysLeft.AddOrUpdate(row, UnselectedRowItem(row) is { } item ? new WeakReference(item) : LeftSelected);
+        }
+    }
+
+    /// <summary>The item <paramref name="row"/> shows while it is a landing
+    /// tree's or a list's row that is not selected, else null.</summary>
+    private static object? UnselectedRowItem(UIElement row) =>
+        row is LandingTreeViewItem { IsSelected: false } or ListBoxItem { IsSelected: false }
+        && ItemsControl.ItemsControlFromItemContainer(row) is { } level
+        && level.ItemContainerGenerator.ItemFromContainer(row) is var item
+        && !ReferenceEquals(item, DependencyProperty.UnsetValue)
+            ? item
+            : null;
+
+    /// <summary>
+    /// Plan 47 CB-46 (#2111; the owner's answer of 2026-12-24, "yes, back to
+    /// the same unselected row"): land on <paramref name="row"/> itself,
+    /// unselected, when its container opted in, the keys left it unselected
+    /// and it still shows the same item, unselected, shown and enabled. A
+    /// focus that selects nothing commits nothing, which is what S4 guards
+    /// (the row's own focus selected it). False otherwise, and the
+    /// container's landing lands.
+    /// </summary>
+    private static bool LandBackOnTheRowTheKeysLeft(UIElement row)
+    {
+        if (!RowsTheKeysLeft.TryGetValue(row, out object? left)
+            || left is not WeakReference { Target: { } item }
+            || !ReferenceEquals(UnselectedRowItem(row), item)
+            || !row.IsVisible
+            || !row.IsEnabled)
+        {
+            return false;
+        }
+
+        ++_newestRequest;
+        return row is TreeViewItem treeRow ? LandingTreeViewItem.FocusUnselected(treeRow) : row.Focus();
+    }
 
     /// <summary>Whether <paramref name="container"/>'s region owns its
     /// landing (<c>SelectorLandingCensus</c> holds every
@@ -330,12 +402,25 @@ internal static class SelectorFocus
     /// The container's landing puts the reader on its own current row, as
     /// every other landing does.
     /// </para>
+    /// <para>
+    /// Plan 47 CB-46 (#2111, the owner's answer of 2026-12-24 for Files
+    /// rows): in a container that opted in (the Files tree, the filter's
+    /// results, the dual pane), a row token the keys left UNSELECTED lands
+    /// back on that row, unselected, while it still shows the same item,
+    /// unselected, shown and enabled
+    /// (<see cref="LandBackOnTheRowTheKeysLeft"/>): a reader on a Files row a
+    /// landing focused, or a dual pane row Ctrl+Down reached, comes back to
+    /// it from the palette or a sheet. A row the keys left selected, one
+    /// selected since, one rebuilt or given to another item, hidden or taken
+    /// out, lands through its container's landing as before, and so does
+    /// every row of a container that did not opt in.
+    /// </para>
     /// </remarks>
     /// <returns>Whether the keys landed on the target or inside it.</returns>
     internal static bool LandOnStop(UIElement stop) =>
         OwnLandings.TryGetValue(stop, out Func<bool>? own)
         || (RowOwner(stop) is { } container && OwnLandings.TryGetValue(container, out own))
-        ? own!()
+        ? LandBackOnTheRowTheKeysLeft(stop) || own!()
         : stop switch
         {
             // W7-7 PR 4b (#1247; flag 3 of PR 4's S4): a tab takes the keys
