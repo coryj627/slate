@@ -156,9 +156,11 @@ public partial class MainWindow : IShellRegionHost
                 // or on the list itself when it is empty (AR-6); a row that
                 // cannot be landed yet leaves the keys to the tree's own
                 // landing, a row or the filter field.
-                _ = FilterResultsList.IsVisible
-                    ? SelectorFocus.FocusFirstOrSelectedItem(FilterResultsList) || LandOnFilesTree()
-                    : LandOnFilesTree();
+                // Plan 47 CB-46 (#1955): the ring's landing is the reader's own,
+                // so a row it lands on takes the Delete key; the Files pane's
+                // guard lands the region as Slate's own
+                // (LandTheFilesRegionForTheGuard).
+                _ = SelectorFocus.ForTheReader(LandOnTheFilesRegion);
                 break;
             case ShellRegionKind.TabBar:
                 {
@@ -1029,7 +1031,7 @@ public partial class MainWindow : IShellRegionHost
 
             return landed;
         });
-        RegionFocusGuard.SetLanding(FilesPaneBorder, () => LandRegion(ShellRegionKind.Files));
+        RegionFocusGuard.SetLanding(FilesPaneBorder, LandTheFilesRegionForTheGuard);
         RegionFocusGuard.SetLanding(ContentPaneBorder, EditorRegionLanding);
         RegionFocusGuard.SetLanding(RightPaneLeavesList, LandOnRail);
         RegionFocusGuard.SetLanding(RightPaneMorePanelsButton, LandOnRail);
@@ -1086,6 +1088,29 @@ public partial class MainWindow : IShellRegionHost
     /// keys are in it now.</summary>
     private bool LandRegion(ShellRegionKind region) =>
         ((IShellRegionHost)this).TryLand(region, static () => { }, static () => { }) == ShellRegionLanding.Landed;
+
+    /// <summary>Plan 47 CB-46 (#1955): the Files region's landing for keys the
+    /// focus guard re-lands, as the ring lands it, but as a landing of
+    /// Slate's own: the Files row it puts the keys on holds the Delete key
+    /// back (<see cref="LandHoldingTheDeleteKey"/>). Whether the keys are in
+    /// the region now.</summary>
+    private bool LandTheFilesRegionForTheGuard()
+    {
+        if (_viewModel.Workspace is not WorkspaceViewModel { IsFilesSidebarVisible: true })
+        {
+            return false;
+        }
+
+        _ = LandHoldingTheDeleteKey(LandOnTheFilesRegion);
+        return ((IShellRegionHost)this).FocusedRegion() == ShellRegionKind.Files;
+    }
+
+    /// <summary>The Files region's landing: a filter result while the results
+    /// show, else the tree's (<see cref="LandOnFilesTree"/>).</summary>
+    private bool LandOnTheFilesRegion() =>
+        FilterResultsList.IsVisible
+            ? SelectorFocus.FocusFirstOrSelectedItem(FilterResultsList) || LandOnFilesTree()
+            : LandOnFilesTree();
 
     /// <summary>
     /// The editor region's landing for keys the focus guard re-lands (R-5
@@ -1320,9 +1345,15 @@ public partial class MainWindow : IShellRegionHost
     /// the filter has replaced cannot take the keys, and the region's
     /// stable stop, the filter field, does.
     /// </para>
+    /// <para>
+    /// Plan 47 CB-46 (#1955): a landing of Slate's own, so a Files row it puts
+    /// the keys on holds the Delete key back unless it is the selection or the
+    /// row the keys were on (<see cref="LandHoldingTheDeleteKey"/>). A landing
+    /// the reader made marks itself (<see cref="SelectorFocus.ForTheReader{T}"/>).
+    /// </para>
     /// </remarks>
     /// <returns>Whether the keys landed in the Files region.</returns>
-    internal bool LandOnFilesTree() => LandOnSidebarTree(FilesTree, SelectedFilesPath());
+    internal bool LandOnFilesTree() => LandHoldingTheDeleteKey(() => LandOnSidebarTree(FilesTree, SelectedFilesPath()));
 
     /// <summary>A Files-region tree's landing: its selected row, else its
     /// first row unselected; an empty tree on show is its own stop (AR-6);
@@ -1505,11 +1536,15 @@ public partial class MainWindow : IShellRegionHost
         FrameworkElement citations = LeafBodyOf(PanelCitationsList);
         SelectorFocus.KeepKeysThroughPublications(
             citations, [PanelCitationsList], CitationNotices, () => LandInLeaf(citations), reLandPublications: false);
+        // Plan 47 CB-46 (#1955): every landing the results' keeper makes, on a
+        // result first, holds the Delete key on the Files row it puts the
+        // keys on (LandHoldingTheDeleteKey).
         SelectorFocus.KeepKeysThroughPublications(
             FilterResultsList,
             [FilterResultsList],
             [],
-            () => SelectorFocus.FocusFirstOrSelectedItem(FilterResultsList) || LandOnFilesTree());
+            () => SelectorFocus.FocusFirstOrSelectedItem(FilterResultsList) || LandOnFilesTree(),
+            landThrough: LandHoldingTheDeleteKey);
         // W7-7 PR 7 (#1252, R-9 over R-5), codex's merge-delta check (finding
         // 3): every rank rebuilds Quick Open's results — the rescan's silent
         // re-rank among them, under a reader on a result row. The removed

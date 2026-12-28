@@ -486,8 +486,12 @@ public sealed partial class FilesRegionLandingTests
     /// <summary>D7's second step: the picked result is in a folder the tree
     /// does not show open (never listed, or listed and then collapsed: a
     /// hidden row does not count), so the tree's own selected row takes both
-    /// halves, and the File actions act on the row the tree shows selected.
-    /// Main left the selection on the cleared result.</summary>
+    /// halves of the selection. Plan 47 CB-46 (#1955): the File actions follow
+    /// the keys, and a choice never moves to another file. alpha.md is picked
+    /// with the keys on it, which then go to the filter field, so after the
+    /// clear the choice stays on alpha.md, whose row no list shows: the name box
+    /// names it, and Move to Trash is off with the palette's sentence until the
+    /// keys land on a row. c.md is a file the reader did not choose.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -508,7 +512,9 @@ public sealed partial class FilesRegionLandingTests
         FileTreeNodeViewModel c = host.Sidebar.RootNodes.Single(node => node.Path == "c.md");
         SelectAndLand(host, c);
         FilterFor(host, "alpha", 1);
-        _ = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "docs/alpha.md");
+        _ = PickByKeys(host, "SidebarFilterResults", host.Sidebar.FilterResults, "docs/alpha.md");
+        Assert.True(host.FilterField.Focus(), "keyboard premise: the filter field could not take the keys");
+        PumpedDispatcher.Drain();
         ResetLog(host, opened);
 
         host.Sidebar.ClearFilterCommand.Execute(null);
@@ -517,7 +523,13 @@ public sealed partial class FilesRegionLandingTests
         Assert.Same(c, host.Sidebar.SelectedNode);
         Assert.True(c.IsSelected, "the tree's own row let go of its selection");
         Assert.Same(c, host.Tree.SelectedItem);
-        Assert.Equal("c.md", host.Sidebar.MutationName);
+        Assert.Equal("alpha.md", host.Sidebar.MutationName);
+        Assert.False(host.Sidebar.DeleteCommand.CanExecute(null), "Move to Trash is on for c.md, a file the reader did not choose");
+        Assert.Equal(
+            SlateWindows.Commands.SlateCommandRegistrar.UnavailableReason,
+            SlateWindows.Commands.SlateCommandRegistrar.DisabledReason(
+                Assert.IsType<VaultLifecycleViewModel>(host.Shell.DataContext),
+                SlateWindows.Commands.ChordTable.Ids.DeleteEntry));
         Assert.Single(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected);
         AssertNothingOpenedOrSaid(host, opened, "the clear");
     });
@@ -593,7 +605,8 @@ public sealed partial class FilesRegionLandingTests
     /// folder the tree has not opened, renamed through the File actions. The
     /// selection lets go of the retired path, as main's failed re-bind did;
     /// kept, it would point every File action at a file that no longer
-    /// exists.</summary>
+    /// exists. The row is picked with the keys (plan 47 CB-46, #1955), so the
+    /// File actions take it.</summary>
     [Fact]
     public void ADualPaneRenameWithItsFolderCollapsedLeavesNoSelectionOnTheOldPath() => RunSta(() =>
     {
@@ -604,7 +617,7 @@ public sealed partial class FilesRegionLandingTests
         host.Sidebar.IsDualPaneEnabled = true;
         FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
         SelectAndLand(host, docs);
-        _ = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "docs/a.md");
+        _ = PickByKeys(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "docs/a.md");
         ResetLog(host, opened);
 
         host.Sidebar.MutationName = "aa.md";
@@ -630,7 +643,8 @@ public sealed partial class FilesRegionLandingTests
     /// <summary>D2 (c) with Slate's own move: the dual pane's row moved
     /// through Move To. Into a folder the tree has opened, the named
     /// successor seats on both halves (CB-39's slot); into one it has not,
-    /// the selection lets go of the retired path.</summary>
+    /// the selection lets go of the retired path. The row is picked with the
+    /// keys (plan 47 CB-46, #1955), so Move To takes it.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -647,7 +661,7 @@ public sealed partial class FilesRegionLandingTests
 
         FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
         SelectAndLand(host, docs);
-        _ = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "docs/a.md");
+        _ = PickByKeys(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "docs/a.md");
 
         host.Sidebar.MoveToCommand.Execute(null);
         PumpedDispatcher.PumpUntilDrained(host.Sidebar.MoveToCompletion);
@@ -992,9 +1006,10 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>A guard for CB-39's order: in one publication the reader's
     /// unselected row is deleted, and (i) a Reveal asked in a whole-tree
-    /// refresh's own turn seats at it, or (ii) a mutation's named successor
-    /// (synthetic: no keyboard route duplicates the selected row while the
-    /// keys sit on another) seats and takes the keys. One focus change, to
+    /// refresh's own turn seats at it, or (ii) a Duplicate of the row the
+    /// keys are on (plan 47 CB-46, #1955), its publication held until that
+    /// row's file is deleted, seats the copy, which takes the keys. One focus
+    /// change, to
     /// the seated row: the reader's own landing finds the keys on a live row
     /// and lands nothing.</summary>
     [Theory]
@@ -1009,6 +1024,14 @@ public sealed partial class FilesRegionLandingTests
         SelectAndLand(host, host.Sidebar.RootNodes.Single(node => node.Path == "a.md"));
         Assert.True(SelectorFocus.FocusRowUnselected(host.Tree, [host.Sidebar.RootNodes.Single(node => node.Path == "d.md")]), "premise: d.md did not take the keys");
         PumpedDispatcher.Drain();
+        if (arm == "duplicate")
+        {
+            // Duplicate takes d.md, the row the keys are on, while its file is
+            // there; its publication waits until the file is gone.
+            host.HoldTreeWork();
+            host.Sidebar.DuplicateCommand.Execute(null);
+        }
+
         File.Delete(Path.Combine(host.Root, "d.md"));
         using (var scan = new CancelToken())
         {
@@ -1025,8 +1048,8 @@ public sealed partial class FilesRegionLandingTests
         }
         else
         {
-            host.Sidebar.DuplicateCommand.Execute(null);
-            seated = "a copy.md";
+            host.ReleaseTreeWork();
+            seated = "d copy.md";
         }
 
         Settle(host);
@@ -1779,6 +1802,23 @@ public sealed partial class FilesRegionLandingTests
         ListBox list = host.ElementWithId<ListBox>(listId);
         FileTreeNodeViewModel picked = rows.Single(row => row.Path == path);
         list.SelectedItem = picked;
+        PumpedDispatcher.Drain();
+        Assert.Same(picked, host.Sidebar.SelectedNode);
+        return picked;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the reader picks <paramref name="path"/>
+    /// in a list (<see cref="PickInList"/>) and the keys go to its row, as an
+    /// arrow takes them there, so the File actions take the row picked.</summary>
+    internal static FileTreeNodeViewModel PickByKeys(Host host, string listId, IList<FileTreeNodeViewModel> rows, string path)
+    {
+        FileTreeNodeViewModel picked = PickInList(host, listId, rows, path);
+        ListBox list = host.ElementWithId<ListBox>(listId);
+        list.ScrollIntoView(picked);
+        host.Pane.UpdateLayout();
+        var row = (ListBoxItem)(list.ItemContainerGenerator.ContainerFromItem(picked)
+            ?? throw new InvalidOperationException($"premise: {path} has no shown row"));
+        Assert.True(row.Focus(), $"keyboard premise: {path}'s row could not take the keys");
         PumpedDispatcher.Drain();
         Assert.Same(picked, host.Sidebar.SelectedNode);
         return picked;
