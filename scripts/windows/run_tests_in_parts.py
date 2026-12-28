@@ -116,10 +116,12 @@ def main(argv: list[str]) -> int:
             if own:
                 problem(f"part {name} has a desktop of its own, and these tests need the job's",
                         skipped + [row.get("testName") for row in rows if "DESKTOP REFUSED" in "".join(row.itertext())])
-            counts = collections.Counter(method(row.get("testName")) for row in rows)
+            # By its id each test counts once: one that ran twice can't stand in for one that did not run.
+            tests = list({row.get("testId"): row.get("testName") for row in rows}.values())
+            counts = collections.Counter(map(method, tests))
             problem(f"part {name} ran tests another part ran too", [test for test in counts if test in ran])
             ran.update(counts)
-            results_of.update(as_listed(row.get("testName")) for row in rows)
+            results_of.update(map(as_listed, tests))
     # Every part has ended by itself. What a test left behind stays, for guard-device-state.ps1 to find.
     set_kill_on_close(job, False)
 
