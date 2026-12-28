@@ -138,7 +138,10 @@ public sealed class FilesSidebarFailureDetailTests
         await rig.Settle();
         rig.Sidebar.TrashStagedForTesting = null;
 
-        rig.AssertReported("Delete failed: Files changed or Trash confirmation expired. Request deletion again");
+        // Said as the keys leave the trash's Cancel, so it keeps High (#2063).
+        rig.AssertReported(
+            "Delete failed: Files changed or Trash confirmation expired. Request deletion again",
+            A11yPriority.High);
     }
 
     /// <summary>Create folder note: the note's name was taken on disk after
@@ -264,7 +267,10 @@ public sealed class FilesSidebarFailureDetailTests
         await rig.Settle();
         rig.Sidebar.TrashStagedForTesting = null;
 
-        rig.AssertReported("Trash failed: Files changed or Trash confirmation expired. Request deletion again");
+        // Said as the keys leave the trash's Cancel, so it keeps High (#2063).
+        rig.AssertReported(
+            "Trash failed: Files changed or Trash confirmation expired. Request deletion again",
+            A11yPriority.High);
     }
 
     /// <summary>The dual pane's folder listing: a directory row whose path
@@ -781,13 +787,15 @@ public sealed class FilesSidebarFailureDetailTests
 
         /// <summary>The status line says <paramref name="sentence"/>, and so
         /// does its one announcement, at Medium, with no host line at High and no binding field token.</summary>
-        public void AssertReported(string sentence)
+        public void AssertReported(string sentence, A11yPriority priority = A11yPriority.Medium)
         {
             Assert.Equal(sentence, Sidebar.Status);
             A11yEvent.HostComposed said = Assert.Single(
                 Spoken.OfType<A11yEvent.HostComposed>(), item => item.Text == sentence);
-            Assert.Equal(A11yPriority.Medium, said.Priority);
-            Assert.DoesNotContain(Spoken.OfType<A11yEvent.HostComposed>(), item => item.Priority == A11yPriority.High);
+            Assert.Equal(priority, said.Priority);
+            Assert.DoesNotContain(
+                Spoken.OfType<A11yEvent.HostComposed>(),
+                item => item.Priority == A11yPriority.High && !ReferenceEquals(item, said));
             Assert.DoesNotMatch(FieldToken, Sidebar.Status);
         }
 

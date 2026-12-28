@@ -3254,6 +3254,52 @@ public sealed class SaveChainAdmissionTests
         }
     });
 
+    /// <summary>A review toggle on a note that is already open goes through
+    /// its tab at the press, once: the tab's own ticket is the only one the
+    /// toggle takes, and its success is the only thing said. A second, direct
+    /// toggle admitted behind it would find the note just ticked and say a
+    /// conflict after the success.</summary>
+    [Fact]
+    public void AReviewToggleOnAnOpenNoteTakesOneTicketAndSaysOneOutcome() => RunSta(() =>
+    {
+        using var h = new Vault("review-toggle-open-note", ("a.md", TaskNote));
+        (TasksReviewViewModel review, ReviewTaskRowViewModel task) = ReviewRow(h);
+        WorkspaceTabViewModel opened = h.OpenNow("a.md");
+        int direct = 0;
+        review.DirectToggleBeforeWriteForTests = () => Interlocked.Increment(ref direct);
+        var ahead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> held = h.Workspace.SavesForTests.Admit("a.md", _ => ahead.Task);
+        try
+        {
+            int loads = review.LoadRequestIdForTests;
+            h.Events.Clear();
+            review.ToggleTask(task);
+            // The one held ahead, and the tab's.
+            Assert.Equal(2, h.Workspace.SavesForTests.AdmittedForTests);
+            Assert.True(opened.IsTaskToggleInFlight, "the open tab did not take the toggle");
+
+            ahead.SetResult();
+            h.PumpUntil(
+                () => h.Workspace.SavesIdle
+                    && !opened.IsTaskToggleInFlight
+                    && h.Events.Any(e => e is A11yEvent.TaskToggled or A11yEvent.TaskToggleFailed),
+                "the toggle's outcome");
+            Assert.True(held.Result);
+
+            Assert.Contains("- [x] the task", h.Read("a.md"), StringComparison.Ordinal);
+            _ = Assert.Single(h.Events, e => e is A11yEvent.TaskToggled);
+            Assert.DoesNotContain(h.Events, e => e is A11yEvent.TaskToggleConflict or A11yEvent.TaskToggleFailed);
+            Assert.Equal(0, Volatile.Read(ref direct));
+            Assert.True(review.LoadRequestIdForTests > loads, "the rows did not reload after the toggle");
+        }
+        finally
+        {
+            _ = ahead.TrySetResult();
+            review.DirectToggleBeforeWriteForTests = null;
+            ReleaseAndDrainTheReview(h, review);
+        }
+    });
+
     /// <summary>Plan 47 CB-46 (#1955, 6934738955.5): two review toggles on one
     /// note with no tab wait their turns, and meanwhile the note is opened in
     /// a tab. The first runs the tab's toggle inside its own ticket, so its

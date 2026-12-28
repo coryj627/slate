@@ -598,14 +598,16 @@ public sealed partial class CanvasNavigatorTests
         Assert.Null(host.Surface.OutlineForTests.TreeForTests.SelectedItem);
     });
 
-    /// <summary>An apply that throws after its seat write: a reload removes
-    /// the seated card, its apply binds the new rows and seats another card,
-    /// and a fault raised by that seat stops the apply before it tells the
-    /// projections. The outline still rebuilds from the rows the document
-    /// holds, so once the next publication lands no row stands for the
-    /// removed card.</summary>
-    [Fact]
-    public void AnApplyThatThrowsAfterItsSeatLeavesNoRemovedRowOnceTheNextPublicationLands() => RunSta(() =>
+    /// <summary>An apply that throws once it has new rows: a reload removes
+    /// the seated card, and a fault stops its apply before it tells the
+    /// projections, raised by the seat it writes or by its first word that
+    /// the outline's rows changed. The outline and the table still rebuild
+    /// from the new rows, so once the next publication lands no row stands
+    /// for the removed card.</summary>
+    [Theory]
+    [InlineData("seat")]
+    [InlineData("rows")]
+    public void AnApplyThatThrowsPastItsRowsLeavesNoRemovedRowOnceTheNextPublicationLands(string faultAt) => RunSta(() =>
     {
         CanvasDocumentViewModel document = Open("board.canvas");
         using OutlineHost host = HostOutline(document);
@@ -632,13 +634,15 @@ public sealed partial class CanvasNavigatorTests
         bool faulted = false;
         PropertyChangedEventHandler fault = (_, changed) =>
         {
-            if (!faulted && changed.PropertyName == nameof(CanvasSelection.Selected) && document.IsApplying)
+            string at = faultAt == "seat" ? nameof(CanvasSelection.Selected) : nameof(CanvasDocumentViewModel.Outline);
+            if (!faulted && changed.PropertyName == at && document.IsApplying)
             {
                 faulted = true;
-                throw new InvalidOperationException("a fault after the apply's seat");
+                throw new InvalidOperationException("a fault past the apply's rows");
             }
         };
         document.Selection.PropertyChanged += fault;
+        document.PropertyChanged += fault;
         try
         {
             _ = Record.Exception(document.Load);
@@ -646,8 +650,9 @@ public sealed partial class CanvasNavigatorTests
         finally
         {
             document.Selection.PropertyChanged -= fault;
+            document.PropertyChanged -= fault;
         }
-        Assert.True(faulted, "premise: the reload's apply seated a card and then threw.");
+        Assert.True(faulted, "premise: the reload's apply had its rows and then threw.");
         Assert.DoesNotContain(document.Outline, row => row.NodeId == "loose");
         host.Settle();
 
