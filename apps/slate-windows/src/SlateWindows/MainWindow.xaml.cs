@@ -72,7 +72,12 @@ public partial class MainWindow : Window
         // a restore's, Tab's, a click's — lands as the region does: its
         // selected row, else its first row unselected, whose focus opens
         // nothing — never the bare tree.
-        SelectorFocus.SetOwnLanding(FilesTree, LandOnFilesTree);
+        // Plan 47 CB-46 (#2111, the owner's answer for Files rows): a restore
+        // onto a row the keys left unselected lands back on that row,
+        // unselected, in the tree, the
+        // filter's results and the dual pane. The Tags tree, the rail, the
+        // Connections tree and the canvas outline keep their own landing.
+        SelectorFocus.SetOwnLanding(FilesTree, LandOnFilesTree, landsBackOnAnUnselectedRow: true);
         // R-5 (#1247, OD-11c): a click on a populated list's empty area lands
         // on a row.
         SelectorFocus.RegisterClickRule();
@@ -101,7 +106,9 @@ public partial class MainWindow : Window
         // the filter's results and the dual pane OPEN on selection (R-2),
         // the rail SWITCHES the leaf — and never re-selects a row by focus.
         SelectorFocus.SetOwnLanding(
-            FilterResultsList, () => SelectorFocus.FocusFirstOrSelectedItem(FilterResultsList) || LandOnFilesTree());
+            FilterResultsList,
+            () => SelectorFocus.FocusFirstOrSelectedItem(FilterResultsList) || LandOnFilesTree(),
+            landsBackOnAnUnselectedRow: true);
         ListBox dualPane = FindWithAutomationId<ListBox>(FilesPaneBorder, "SidebarDualPane")
             ?? throw new InvalidOperationException("SidebarDualPane is not in the shell's XAML.");
         // Plan 47 CB-46 (#1955; the owner's answer of 2026-12-24, "The one the
@@ -141,14 +148,17 @@ public partial class MainWindow : Window
         // relist names when it took away the row the keys were on. That
         // landing is Slate's own, as R-9's is in the tree, so the row holds
         // the Delete key back (LandHoldingTheDeleteKey).
-        SelectorFocus.SetOwnLanding(dualPane, () =>
+        SelectorFocus.SetOwnLanding(
+            dualPane,
+            () =>
             (_viewModel.FileSidebar?.TakePaneLanding() is { } survivor
                 && LandHoldingTheDeleteKey(() => SelectorFocus.FocusItem(dualPane, survivor)))
             || (_viewModel.FileSidebar is { SelectedNode: { } picked } sidebar
                 && sidebar.DualPaneFiles.Contains(picked)
                 && SelectorFocus.FocusItem(dualPane, picked))
             || SelectorFocus.FocusFirstOrSelectedItem(dualPane)
-            || LandOnFilesTree());
+            || LandOnFilesTree(),
+            landsBackOnAnUnselectedRow: true);
         // DS-16: a restore onto the strip or More panels lands where the rail does now:
         // the open panel's row, or More panels when the menu holds it (Codex round 1).
         SelectorFocus.SetOwnLanding(RightPaneLeavesList, LandOnRail);
