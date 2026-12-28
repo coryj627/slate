@@ -131,3 +131,22 @@ f^{\trprime}(x)
 x_\max^\rm a
 \text{x^\rm a}
 \sum_\rm i^n a_i
+
+# What MathCAT 0.7.8 reads differently (#2154): a ratio, a gathered
+# derivation, a norm with a subscript, a matrix raised to a power, circled
+# letters and chemical formulas. Pinned before the upgrade, so its diff shows
+# each change.
+a : b
+a \mathbin{∶} b
+\begin{gathered} a = b + c \\ d = e \end{gathered}
+\|x\|_2
+\lVert x \rVert_p
+||x||_p
+\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}^2
+\begin{bmatrix} a & b \\ c & d \end{bmatrix}^T
+\begin{bmatrix} a & b \\ c & d \end{bmatrix}^{-1}
+ⓐ + ⓩ
+\mathrm{NH}_3
+\mathrm{CH}_4
+\mathrm{H}_2\mathrm{O}
+\lim_{n \to \infty} a_n
