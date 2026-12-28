@@ -11,6 +11,19 @@ use std::sync::Arc;
 
 use crate::VaultError;
 
+/// What the watcher's echo test finds at a path
+/// ([`VaultProvider::echo_test`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EchoTest {
+    /// The path is as this provider's latest mutation left it.
+    Own,
+    /// A mutation of the path by this provider is under way, or ended during
+    /// the test: ask again once it is recorded (#2082).
+    Unfinished,
+    /// Something else changed the path.
+    Outside,
+}
+
 /// A pluggable vault file-system backend.
 ///
 /// All path arguments are vault-relative. The provider is responsible
@@ -291,14 +304,20 @@ pub trait VaultProvider: Send + Sync {
     /// Whether `relative`'s current state is the one this provider's own
     /// latest mutation of it left behind — the watcher's echo test (plan 43
     /// PR 20a, design §4.2), asked at burst close for each touched path so
-    /// Slate's own writes start no rescan. Must be cheap and must never take
-    /// a session lock (it runs on the watch coalescer's thread).
+    /// Slate's own writes start no rescan. Must be cheap, must never wait for
+    /// a mutation, and must never take a session lock (it runs on the watch
+    /// coalescer's thread).
     ///
     /// The default records nothing and claims nothing: every event such a
     /// provider reports calls back, which costs a silent rescan, never a
     /// wrong result.
-    fn is_own_echo(&self, _relative: &str) -> bool {
-        false
+    fn echo_test(&self, _relative: &str) -> EchoTest {
+        EchoTest::Outside
+    }
+
+    /// Whether [`Self::echo_test`] finds `relative` to be Slate's own.
+    fn is_own_echo(&self, relative: &str) -> bool {
+        self.echo_test(relative) == EchoTest::Own
     }
 
     /// Atomically check + read a vault file: canonicalize-and-

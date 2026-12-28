@@ -19,7 +19,9 @@ use std::{fs, io};
 use crate::VaultError;
 
 use super::echo_ledger::{EchoLedger, EchoState, ancestor_keys, ledger_key};
-use super::provider::{DirEntry, EntryKind, FileEventSink, FileStat, VaultProvider, WatchHandle};
+use super::provider::{
+    DirEntry, EchoTest, EntryKind, FileEventSink, FileStat, VaultProvider, WatchHandle,
+};
 use super::trash_handoff::SystemTrash;
 
 #[cfg(unix)]
@@ -42,6 +44,47 @@ pub struct FsVaultProvider {
     /// What this provider's own mutations left behind, for the vault
     /// watcher's echo test (plan 43 PR 20a, #1267; `super::echo_ledger`).
     echo: Mutex<EchoLedger>,
+}
+
+/// One of a provider's own mutations, from before its first change to the disk
+/// until the echo ledger has recorded it ([`FsVaultProvider::own_write`]).
+/// Dropped without a record, by an early return or a panic, it only stops
+/// naming its paths as unfinished.
+struct OwnWrite<'a> {
+    provider: &'a FsVaultProvider,
+    /// The mutated paths and the folders above them, as the ledger spells them.
+    keys: Vec<String>,
+}
+
+impl OwnWrite<'_> {
+    /// Observe and record the paths right after the mutation; a failed one
+    /// records nothing. The stats run outside the ledger's lock, and the
+    /// record and the end of the mutation are one step under it, so the echo
+    /// test never sees a finished write with no record.
+    fn recorded<T>(mut self, result: Result<T, VaultError>) -> Result<T, VaultError> {
+        after_change_before_record_seam();
+        if result.is_ok() {
+            let observed: Vec<Option<EchoState>> = self
+                .keys
+                .iter()
+                .map(|key| self.provider.echo_state(key))
+                .collect();
+            let mut ledger = self.provider.lock_echo();
+            let now = Instant::now();
+            for (key, state) in self.keys.iter().zip(observed) {
+                ledger.record(now, key.clone(), state);
+            }
+            // Nothing is left for the drop to finish.
+            ledger.finish(&std::mem::take(&mut self.keys));
+        }
+        result
+    }
+}
+
+impl Drop for OwnWrite<'_> {
+    fn drop(&mut self) {
+        self.provider.lock_echo().finish(&self.keys);
+    }
 }
 
 /// A mutation destination whose containing directory is held open for the
@@ -317,26 +360,17 @@ impl FsVaultProvider {
     /// Plan 43 PR 20a (#1267; design §4.2): a completed mutation's post-state
     /// goes in the echo ledger, so the watcher's coalescer drops the events it
     /// caused. Every Slate write into the vault reaches one of the seven
-    /// mutators that call this — saves, link rewrites, creates (imports and
-    /// attachments too), folders, moves, undo and redo, Trash — so the ledger
-    /// is complete by construction; a failed mutation records nothing.
-    fn recorded<T>(
-        &self,
-        relatives: &[&str],
-        result: Result<T, VaultError>,
-    ) -> Result<T, VaultError> {
-        if result.is_ok() {
-            self.record_echoes(relatives);
-        }
-        result
-    }
-
-    /// Observe and record `relatives` and every folder above them, right
-    /// after the mutation. The folders are recorded because a mutation
-    /// changes the folder that holds its entry (ReadDirectoryChangesW reports
-    /// that folder's last-write change) and a create or a move can make
-    /// missing folders. The stats run outside the ledger's lock.
-    fn record_echoes(&self, relatives: &[&str]) {
+    /// mutators that call this before they touch the disk, and
+    /// [`OwnWrite::recorded`] with their result — saves, link rewrites,
+    /// creates (imports and attachments too), folders, moves, undo and redo,
+    /// Trash — so the ledger is complete by construction.
+    ///
+    /// Until then the ledger names `relatives` and every folder above them as
+    /// unfinished (#2082). The folders are there because a mutation changes
+    /// the folder that holds its entry (ReadDirectoryChangesW reports that
+    /// folder's last-write change) and a create or a move can make missing
+    /// folders.
+    fn own_write(&self, relatives: &[&str]) -> OwnWrite<'_> {
         let mut keys: Vec<String> = Vec::new();
         for relative in relatives {
             let Some(key) = ledger_key(relative) else {
@@ -351,18 +385,15 @@ impl FsVaultProvider {
                 keys.push(key);
             }
         }
-        let observed: Vec<(String, Option<EchoState>)> = keys
-            .into_iter()
-            .map(|key| {
-                let state = self.echo_state(&key);
-                (key, state)
-            })
-            .collect();
-        let mut ledger = self.echo.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        for (key, state) in observed {
-            ledger.record(now, key, state);
+        self.lock_echo().begin(&keys);
+        OwnWrite {
+            provider: self,
+            keys,
         }
+    }
+
+    fn lock_echo(&self) -> std::sync::MutexGuard<'_, EchoLedger> {
+        self.echo.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A path's state as the echo test compares it, through the same `stat`
@@ -2140,6 +2171,7 @@ impl VaultProvider for FsVaultProvider {
     }
 
     fn write_file(&self, relative: &str, contents: &[u8]) -> Result<(), VaultError> {
+        let own_write = self.own_write(&[relative]);
         // Beneath the pinned root, so a folder swapped for a link (#1452) or
         // a junction (#1451) refuses instead of redirecting the save.
         #[cfg(any(unix, windows))]
@@ -2148,7 +2180,7 @@ impl VaultProvider for FsVaultProvider {
         let written = self.resolve_for_mutation(relative).and_then(|path| {
             atomic_write(&path, &self.tmp_dir(), contents).map_err(VaultError::from)
         });
-        self.recorded(&[relative], written)
+        own_write.recorded(written)
     }
 
     fn write_file_if_absent(&self, relative: &str, contents: &[u8]) -> Result<(), VaultError> {
@@ -2161,6 +2193,7 @@ impl VaultProvider for FsVaultProvider {
         relative: &str,
         contents: &[u8],
     ) -> Result<Option<String>, VaultError> {
+        let own_write = self.own_write(&[relative]);
         let created = self.write_file_if_absent_with_staging_identified(
             relative,
             contents,
@@ -2168,7 +2201,7 @@ impl VaultProvider for FsVaultProvider {
             fs::File::sync_data,
             publish_staged_no_replace,
         );
-        let created = self.recorded(&[relative], created);
+        let created = own_write.recorded(created);
         after_publish_before_report_seam();
         created.map(|identity| self.agreed_identity(relative, identity))
     }
@@ -2178,6 +2211,7 @@ impl VaultProvider for FsVaultProvider {
         relative: &str,
         contents: &[u8],
     ) -> Result<Option<String>, VaultError> {
+        let own_write = self.own_write(&[relative]);
         #[cfg(any(unix, windows))]
         let written = self.write_file_beneath_root_identified(relative, contents, || Ok(()));
         #[cfg(not(any(unix, windows)))]
@@ -2186,7 +2220,7 @@ impl VaultProvider for FsVaultProvider {
                 .map(|()| None)
                 .map_err(VaultError::from)
         });
-        let written = self.recorded(&[relative], written);
+        let written = own_write.recorded(written);
         after_publish_before_report_seam();
         written.map(|identity| self.agreed_identity(relative, identity))
     }
@@ -2214,11 +2248,13 @@ impl VaultProvider for FsVaultProvider {
     /// vault. Nothing is mutated by a refusal. `trash_handoff` records what
     /// remains.
     fn delete(&self, relative: &str) -> Result<(), VaultError> {
+        let own_write = self.own_write(&[relative]);
         let trashed = self.trash_entry(relative);
-        self.recorded(&[relative], trashed)
+        own_write.recorded(trashed)
     }
 
     fn create_dir(&self, relative: &str) -> Result<(), VaultError> {
+        let own_write = self.own_write(&[relative]);
         // #1452: on Unix every missing folder is made with `mkdirat` inside
         // its pinned parent, and a link or a non-folder on the path, the
         // folder's own name included, is the typed refusal (`pinned_root`).
@@ -2230,10 +2266,11 @@ impl VaultProvider for FsVaultProvider {
         let created = self
             .resolve_for_mutation(relative)
             .and_then(|path| std::fs::create_dir_all(&path).map_err(VaultError::from));
-        self.recorded(&[relative], created)
+        own_write.recorded(created)
     }
 
     fn create_dir_if_absent(&self, relative: &str) -> Result<(), VaultError> {
+        let own_write = self.own_write(&[relative]);
         let created = self
             .pin_mutation_target(relative, false, Mutation::CreateFolder)
             .and_then(|destination| match destination.create_dir_if_absent() {
@@ -2245,7 +2282,7 @@ impl VaultProvider for FsVaultProvider {
                 }
                 Err(error) => Err(destination.failure(error)),
             });
-        self.recorded(&[relative], created)
+        own_write.recorded(created)
     }
 
     #[cfg(windows)]
@@ -2261,13 +2298,15 @@ impl VaultProvider for FsVaultProvider {
 
     #[cfg(windows)]
     fn rename_if_identity(&self, from: &str, to: &str, expected: &str) -> Result<(), VaultError> {
+        let own_write = self.own_write(&[from, to]);
         let renamed = self.rename_if_identity_unrecorded(from, to, expected);
-        self.recorded(&[from, to], renamed)
+        own_write.recorded(renamed)
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<(), VaultError> {
+        let own_write = self.own_write(&[from, to]);
         let renamed = self.rename_unrecorded(from, to);
-        self.recorded(&[from, to], renamed)
+        own_write.recorded(renamed)
     }
 
     fn preflight_rename(&self, from: &str, to: &str) -> Result<(), VaultError> {
@@ -2594,20 +2633,27 @@ impl VaultProvider for FsVaultProvider {
 
     /// Plan 43 PR 20a (design §4.2): `relative` is an echo when its current
     /// state equals the newest post-state this provider recorded for it
-    /// within the ledger's 60 s.
-    fn is_own_echo(&self, relative: &str) -> bool {
+    /// within the ledger's 60 s. When it does not, and a mutation of it was
+    /// under way or recorded during the test, the answer is not known yet
+    /// (#2082).
+    fn echo_test(&self, relative: &str) -> EchoTest {
         let Some(key) = ledger_key(relative) else {
-            return false;
+            return EchoTest::Outside;
         };
-        let expected = {
-            let ledger = self.echo.lock().unwrap_or_else(PoisonError::into_inner);
-            match ledger.expected(Instant::now(), &key) {
-                Some(state) => state.clone(),
-                None => return false,
-            }
+        let look = || {
+            let ledger = self.lock_echo();
+            let expected = ledger.expected(Instant::now(), &key).cloned();
+            (expected, ledger.is_unfinished(&key))
         };
-        self.echo_state(&key)
-            .is_some_and(|current| current == expected)
+        // The stat runs outside the ledger's lock.
+        let (expected, unfinished) = look();
+        if expected.is_some() && self.echo_state(&key) == expected {
+            return EchoTest::Own;
+        }
+        if unfinished || look() != (expected, false) {
+            return EchoTest::Unfinished;
+        }
+        EchoTest::Outside
     }
 
     fn read_in_vault_with_cap(
@@ -3033,6 +3079,17 @@ thread_local! {
     /// Runs once between an identified write's publish and its report.
     pub(crate) static AFTER_PUBLISH_BEFORE_REPORT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
+    /// Runs once between a mutation's change to the disk, or its refusal, and
+    /// the echo ledger's record of it (#2082).
+    pub(crate) static AFTER_CHANGE_BEFORE_RECORD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+fn after_change_before_record_seam() {
+    #[cfg(test)]
+    if let Some(seam) = AFTER_CHANGE_BEFORE_RECORD.with(|cell| cell.borrow_mut().take()) {
+        seam();
+    }
 }
 
 fn after_read_before_identity_seam() {
@@ -3659,6 +3716,58 @@ mod tests {
             "a refused create is no echo"
         );
         assert!(!p.is_own_echo(""), "the root is never an echo");
+    }
+
+    /// #2082: until a mutation is recorded, the echo test answers that its
+    /// paths, and the folders above them, are unfinished; one that is refused
+    /// claims nothing afterwards.
+    #[test]
+    fn every_provider_mutation_names_its_paths_as_unfinished_until_it_is_recorded() {
+        let (_tmp, p) = vault();
+        let p = std::rc::Rc::new(p);
+        let during = |paths: &'static [&'static str], mutate: &dyn Fn(&FsVaultProvider)| {
+            let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+            let (inner, ran) = (std::rc::Rc::clone(&p), std::rc::Rc::clone(&seen));
+            AFTER_CHANGE_BEFORE_RECORD.with(|cell| {
+                *cell.borrow_mut() = Some(Box::new(move || {
+                    for path in paths {
+                        assert_eq!(inner.echo_test(path), EchoTest::Unfinished, "{path}");
+                    }
+                    assert_eq!(inner.echo_test("elsewhere.md"), EchoTest::Outside);
+                    ran.set(true);
+                }));
+            });
+            mutate(&p);
+            assert!(seen.get(), "{paths:?} went past the ledger");
+            for path in paths {
+                assert_ne!(p.echo_test(path), EchoTest::Unfinished, "{path}");
+            }
+        };
+        during(&["a/n.md", "a"], &|p| {
+            p.write_file_if_absent("a/n.md", b"1").unwrap()
+        });
+        during(&["a/n.md"], &|p| p.write_file("a/n.md", b"22").unwrap());
+        during(&["a/n.md"], &|p| {
+            p.write_file_identified("a/n.md", b"333").unwrap();
+        });
+        during(&["b/c", "b"], &|p| p.create_dir("b/c").unwrap());
+        during(&["d"], &|p| p.create_dir_if_absent("d").unwrap());
+        during(&["a/n.md", "d/m.md"], &|p| {
+            p.rename("a/n.md", "d/m.md").unwrap()
+        });
+        #[cfg(windows)]
+        during(&["d/m.md", "a/n.md"], &|p| {
+            let identity = p.mutation_identity("d/m.md").unwrap();
+            p.rename_if_identity("d/m.md", "a/n.md", &identity).unwrap();
+            p.rename("a/n.md", "d/m.md").unwrap();
+        });
+        during(&["d/m.md"], &|p| p.delete("d/m.md").unwrap());
+
+        std::fs::write(p.root.join("outside.md"), "1").unwrap();
+        during(&["outside.md"], &|p| {
+            p.write_file_if_absent("outside.md", b"2").unwrap_err();
+        });
+        assert_eq!(p.echo_test("outside.md"), EchoTest::Outside);
     }
 
     /// Plan 43 PR 20a: a backslash is part of a name on Unix, so Slate's
