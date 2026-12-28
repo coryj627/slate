@@ -140,7 +140,12 @@ public sealed class ShellLaunchCensus
     /// and a launch in any other lambda inside a journey, which may run once
     /// the journey has ended.
     /// </summary>
-    /// <remarks>Two helpers of one name are followed as one.</remarks>
+    /// <remarks>
+    /// Two helpers of one name are followed as one. What it does not see: a
+    /// helper handed on as a method group of another object
+    /// (<c>other.Open</c>), when every direct call of it runs inside a
+    /// journey.
+    /// </remarks>
     [Fact]
     public void EveryShellLaunchRunsInsideAGateJourney()
     {

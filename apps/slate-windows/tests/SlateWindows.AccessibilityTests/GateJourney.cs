@@ -109,7 +109,9 @@ internal static class GateJourney
     /// <see cref="LocalEvidenceRoot"/> the folder's own files from an earlier
     /// run are then deleted, so what is kept is this run's alone; a folder
     /// within it, another name's, is left. A run's own folder (the lane's) is
-    /// new for each job, so nothing there is deleted.
+    /// new for each job, so nothing there is deleted. Two local runs of one
+    /// journey at once share its folder, and can leave a mix of their files:
+    /// the desktop takes one run at a time.
     /// </summary>
     internal static string? Keep(string evidenceRoot, string name, string logDirectory)
     {
