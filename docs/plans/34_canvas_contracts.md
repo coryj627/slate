@@ -3300,7 +3300,9 @@ A14 defect).** §B filed it: a delivery to `LastActivatedNode` when the
 selection has since moved elsewhere reached `SelectNode` and narrated a
 `CanvasMovedTo` on top of the row the screen reader was already reading.
 Both projections now run the whole delivery inside their sync guard and
-seat the shared selection through `SeatSelectionSilently`.
+seat the shared selection through `SeatLandingSilently`, a landing's seat,
+which writes the selected intent without moving its revision (plan 47
+CB-46, #1955).
 `AFocusDeliveryToANodeOtherThanTheSelectionDoesNotDouble` drives BOTH
 projections with the premise established (the landing node really does
 differ from the selection) and asserts the funnel posted nothing.

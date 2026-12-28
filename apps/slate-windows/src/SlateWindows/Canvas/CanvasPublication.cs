@@ -310,7 +310,10 @@ internal sealed class CanvasPublication
     /// <see cref="WithSelectedIntent"/>. A mutation's refresh compares it with
     /// the revision at its gesture, so a reader who chose again since, a
     /// return to the gesture's own selection included, is told apart from
-    /// one who did not, which comparing the intent's value cannot do.</summary>
+    /// one who did not, which comparing the intent's value cannot do. A
+    /// landing's seat writes the intent without moving it: a projection
+    /// taking the keys, or the board's landing, is not a choice the reader
+    /// made.</summary>
     internal long SelectedIntentRevision { get; }
 
     internal ImmutableHashSet<string> MarkedIntent { get; }
@@ -369,8 +372,15 @@ internal sealed class CanvasPublication
     internal CanvasPublication WithActiveSurface(CanvasSurfaceKind surface) =>
         Copy(activeSurface: surface);
 
-    internal CanvasPublication WithSelectedIntent(string? nodeId) =>
-        Copy(selectedIntent: nodeId, selectedIntentSet: true, selectedIntentRevision: SelectedIntentRevision + 1);
+    /// <param name="nodeId">The intent, null for nothing selected.</param>
+    /// <param name="chosen">Whether the reader chose it. A landing's seat
+    /// passes false: the intent follows the seat, and the revision stays, so
+    /// a mutation in flight keeps the effect its verb declared.</param>
+    internal CanvasPublication WithSelectedIntent(string? nodeId, bool chosen = true) =>
+        Copy(
+            selectedIntent: nodeId,
+            selectedIntentSet: true,
+            selectedIntentRevision: chosen ? SelectedIntentRevision + 1 : SelectedIntentRevision);
 
     internal CanvasPublication WithMarkedIntent(IEnumerable<string>? nodeIds) =>
         WithMarkedIntent(CanvasModelCopy.Ids(nodeIds));

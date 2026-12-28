@@ -167,7 +167,7 @@ internal sealed class CanvasTableView : UserControl
             LandingSeat seat = _grid.SeatRow(row => IsNode(row, nodeId)) ?? LandingSeat.NotYet;
             if (seat == LandingSeat.Seated)
             {
-                model.SeatSelectionSilently(nodeId);
+                model.SeatLandingSilently(nodeId);
             }
             return seat;
         }
@@ -240,7 +240,7 @@ internal sealed class CanvasTableView : UserControl
                 // diff red team's F4): the canvas selection and the table's
                 // current row agree whether or not the keys landed.
                 _ = _grid.SelectRow(row => ReferenceEquals(row, firstShown));
-                model.SeatSelectionSilently(firstShown.NodeId);
+                model.SeatLandingSilently(firstShown.NodeId);
             }
 
             if (!_grid.FocusCurrentOrFirstCell())
@@ -250,7 +250,7 @@ internal sealed class CanvasTableView : UserControl
 
             if (_grid.Grid.CurrentItem is CanvasTableRow landed)
             {
-                model.SeatSelectionSilently(landed.NodeId);
+                model.SeatLandingSilently(landed.NodeId);
             }
 
             return true;

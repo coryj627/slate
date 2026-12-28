@@ -205,6 +205,15 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
     private CanvasPublication? _applied;
     private bool _applying;
 
+    /// <summary>Whether the selection write in progress is a landing's seat
+    /// (<see cref="SeatLandingSilently"/>), published without moving the
+    /// intent's revision.</summary>
+    private bool _landing;
+
+    /// <summary>Whether an apply arm has bound new rows and not yet told the
+    /// projections (<see cref="RepublishBoundRows"/>).</summary>
+    private bool _rowsBoundUnpublished;
+
     /// <summary>Plan 47 CB-37 (the diff red team's F1): whether a publication
     /// is being applied. A selection the apply writes is always followed by
     /// the rows' republish (<see cref="OutlinePublished"/>), so a projection
@@ -1638,6 +1647,12 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         }
         finally
         {
+            // Still inside the apply: rows an arm bound and then threw past
+            // before it told the projections are republished once, here.
+            if (_rowsBoundUnpublished)
+            {
+                RepublishBoundRows(current);
+            }
             _applying = false;
             // In the FINALLY (the review round): a throwing Apply must
             // not suppress the notification — the doc contract is
@@ -1661,7 +1676,8 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         if (Selection.Selected is { } seated
             && !string.Equals(_applied?.SelectedIntent, seated, StringComparison.Ordinal))
         {
-            PublishIntent(nameof(CanvasSelection.Selected));
+            // A projection's own seat, not a choice the reader made.
+            AsLanding(() => PublishIntent(nameof(CanvasSelection.Selected)));
         }
     }
 
@@ -1741,11 +1757,10 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
                 if (was?.LoadState != current.LoadState
                     || was.LoadMessage != current.LoadMessage)
                 {
+                    _rowsBoundUnpublished = true;
                     PublishEmpty();
-                    Warnings = [];
-                    _preservedCount = 0;
-                    StateMessage = current.LoadMessage;
-                    State = current.LoadState;
+                    PublishUnloadedState(current);
+                    _rowsBoundUnpublished = false;
                     OutlinePublished?.Invoke(this, EventArgs.Empty);
                 }
                 break;
@@ -1770,7 +1785,8 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         {
             case nameof(CanvasSelection.Selected):
                 string? selected = Selection.Selected;
-                _ = _slot.Publish(s => s.Retired ? null : s.WithSelectedIntent(selected));
+                bool chosen = !_landing;
+                _ = _slot.Publish(s => s.Retired ? null : s.WithSelectedIntent(selected, chosen));
                 break;
             case nameof(CanvasSelection.ActiveSurface):
                 CanvasSurfaceKind surface = Selection.ActiveSurface;
@@ -1797,8 +1813,29 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         // load or filter apply, so the applied snapshot — and the
         // presentation engine reading it — lagged the selection the
         // reader just made. The apply is cheap for a same-population
-        // successor and keeps the one-snapshot story true.
-        ApplyPublication();
+        // successor and keeps the one-snapshot story true. A landing
+        // covers its own write only: a selection made during this apply
+        // is not part of it.
+        bool landing = _landing;
+        _landing = false;
+        try
+        {
+            ApplyPublication();
+        }
+        finally
+        {
+            _landing = landing;
+        }
+    }
+
+    /// <summary>The failed or unavailable state an empty publication
+    /// says, with no warnings of a canvas that is not there.</summary>
+    private void PublishUnloadedState(CanvasPublication current)
+    {
+        Warnings = [];
+        _preservedCount = 0;
+        StateMessage = current.LoadMessage;
+        State = current.LoadState;
     }
 
     private void PublishEmpty()
@@ -1845,6 +1882,7 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         // captures it once per load instead of recounting per binding
         // read (the cleanup pass).
         _preservedCount = (int)population.PreservedCount;
+        _rowsBoundUnpublished = true;
         Outline = population.Outline;
         TableRows = population.Table;
         StateMessage = null;
@@ -1906,15 +1944,54 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         {
             _announcedRecoveredLoad = false;
         }
-        // WB-13 (#1260): a mutation's rows carry its receipt, so the outline
-        // that returns the keys after the operation removed their row marks
-        // that return; a load publishes no receipt.
-        OutlinePublished?.Invoke(
-            this,
-            Funnel.TakePublishedReceipt() is { } receipt
-                ? new CanvasOutlinePublishedEventArgs(receipt)
-                : EventArgs.Empty);
+        _rowsBoundUnpublished = false;
+        OutlinePublished?.Invoke(this, TakeOutlinePublishedArgs());
         AnnounceDegradedLoadIfNeeded();
+    }
+
+    /// <summary>WB-13 (#1260): a mutation's rows carry its receipt, so the
+    /// outline that returns the keys after the operation removed their row
+    /// marks that return; a load publishes no receipt. Taken once.</summary>
+    private EventArgs TakeOutlinePublishedArgs() =>
+        Funnel.TakePublishedReceipt() is { } receipt
+            ? new CanvasOutlinePublishedEventArgs(receipt)
+            : EventArgs.Empty;
+
+    /// <summary>
+    /// An arm bound new rows and threw before it told the projections. They
+    /// skip a seat made during an apply until they rebuild from the apply's
+    /// rows, so they kept the old rows, the old seat's row selected among
+    /// them, until a later load. Called once, still inside the apply: a
+    /// failure's state goes up first, so a landing finds the failure banner
+    /// rather than an empty canvas, then the rows republish. A throw of its
+    /// own is logged, so the apply's first exception is the one that goes
+    /// on.
+    /// </summary>
+    private void RepublishBoundRows(CanvasPublication current)
+    {
+        _rowsBoundUnpublished = false;
+        try
+        {
+            if (current.LoadState == CanvasLoadState.Ready)
+            {
+                StateMessage = null;
+                State = CanvasLoadState.Ready;
+            }
+            else
+            {
+                PublishUnloadedState(current);
+            }
+            OutlinePublished?.Invoke(
+                this,
+                current.LoadState == CanvasLoadState.Ready ? TakeOutlinePublishedArgs() : EventArgs.Empty);
+        }
+        catch (Exception exception) when (
+            exception is not OutOfMemoryException
+                and not StackOverflowException
+                and not AccessViolationException)
+        {
+            HostLog.Write(HostDiagnosticEvent.CanvasRowsRepublishFailed, exception);
+        }
     }
 
     /// <summary>Contract A4: the polite "loaded with skipped items"
@@ -1970,8 +2047,11 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
             }
             return text;
         }
-        catch (VaultException)
+        catch (VaultException exception)
         {
+            // The reader hears that the text cannot be read; the log says
+            // which refusal core gave, by its type alone.
+            HostLog.Write(HostDiagnosticEvent.CanvasCardTextReadFailed, exception);
             Speak(new CanvasA11yEvent.CanvasBlocked(
                 new CanvasBlockedReason.CardTextUnreadable()));
             return null;
@@ -2035,6 +2115,31 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
     /// </remarks>
     internal void SeatSelectionSilently(string? nodeId) =>
         Selection.Selected = nodeId;
+
+    /// <summary>
+    /// A landing's seat: silent, as <see cref="SeatSelectionSilently"/> is,
+    /// and not a choice the reader made. The outline and the table taking
+    /// the keys and the board's landing (contract A14) seat through it, so
+    /// the intent follows the seat and its revision stays: a Clear or a
+    /// Create whose refresh is in flight keeps the effect its verb declared,
+    /// where a reader's own choice made since the gesture stands over it.
+    /// </summary>
+    internal void SeatLandingSilently(string? nodeId) =>
+        AsLanding(() => Selection.Selected = nodeId);
+
+    private void AsLanding(Action write)
+    {
+        bool outer = _landing;
+        _landing = true;
+        try
+        {
+            write();
+        }
+        finally
+        {
+            _landing = outer;
+        }
+    }
 
     /// <summary>
     /// The group-boundary event a move crosses into, or null when the
@@ -3354,14 +3459,17 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
                     }
                 });
         }
-        catch (VaultException)
+        catch (VaultException exception)
         {
             // Plan 47 CB-15c (#1890), Find 4: core no longer holds the card,
             // because its deletion committed in core before its publication
             // applied here. Its text cannot be read, so the arm below says
             // so and no editor opens. The catch keeps core's refusal from
             // reaching the palette as an action failure and, on every other
-            // route, the dispatcher, which has no handler for it.
+            // route, the dispatcher, which has no handler for it. Every
+            // refusal takes this arm, so the log says which one core gave,
+            // by its type alone.
+            HostLog.Write(HostDiagnosticEvent.CanvasCardTextReadFailed, exception);
             seed = null;
         }
         if (seed is null)

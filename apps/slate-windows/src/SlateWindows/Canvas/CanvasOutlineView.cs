@@ -548,7 +548,7 @@ internal sealed class CanvasOutlineView : UserControl
         try
         {
             SetSelectedRow(target);
-            model.SeatSelectionSilently(nodeId);
+            model.SeatLandingSilently(nodeId);
             if (RealizeContainer(target) is not { } container)
             {
                 return LandingSeat.NotYet;
@@ -1258,7 +1258,7 @@ internal sealed class CanvasOutlineView : UserControl
         try
         {
             SetSelectedRow(row);
-            model.SeatSelectionSilently(nodeId);
+            model.SeatLandingSilently(nodeId);
         }
         finally
         {
