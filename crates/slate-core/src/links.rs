@@ -43,7 +43,7 @@
 
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
-use crate::forward_scan::{NextMatch, add_steps};
+use crate::forward_scan::{NextMatch, RangeCursor, add_steps};
 
 /// Categorical kind of a parsed link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -419,19 +419,16 @@ fn looks_external(url: &str) -> bool {
 /// Scan the raw source for `[[…]]` wikilinks, skipping any whose
 /// opening `[[` falls inside a code range.
 pub(crate) fn scan_wikilinks(source: &str, code_ranges: &[(usize, usize)]) -> Vec<ParsedLink> {
-    debug_assert!(
-        code_ranges.windows(2).all(|w| w[0].1 <= w[1].0),
-        "scan_wikilinks requires sorted, disjoint code_ranges"
-    );
     let bytes = source.as_bytes();
     let mut links = Vec::new();
+    let mut code = RangeCursor::new(code_ranges);
     let mut ahead = WikilinkLookahead::default();
     let mut i = 0;
     while i + 1 < bytes.len() {
         if bytes[i] == b'['
             && bytes[i + 1] == b'['
             && !is_escaped_at(bytes, i)
-            && !in_any_range(i, code_ranges)
+            && !code.contains(i)
             && let Some(body_end) = ahead.body_end(source, i + 2)
             && let Some(parsed) = try_parse_wikilink(source, bytes, i, body_end)
         {
@@ -455,12 +452,6 @@ fn is_escaped_at(bytes: &[u8], pos: usize) -> bool {
         j -= 1;
     }
     count % 2 == 1
-}
-
-/// `ranges` must be sorted and disjoint.
-fn in_any_range(pos: usize, ranges: &[(usize, usize)]) -> bool {
-    let next = ranges.partition_point(|&(_, end)| end <= pos);
-    ranges.get(next).is_some_and(|&(start, _)| start <= pos)
 }
 
 /// What lies ahead of a `[[`, so that one with no end or no target is turned
@@ -713,7 +704,7 @@ mod oracle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forward_scan::assert_linear;
+    use crate::forward_scan::{assert_linear, assert_steady};
     use proptest::prelude::*;
 
     #[derive(Default)]
@@ -1260,6 +1251,23 @@ mod tests {
         for (name, source) in &inputs {
             assert_linear(name, source, |s| scan_wikilinks(s, &[]));
         }
+    }
+
+    /// The code ranges are passed once, not searched for every `[[`.
+    #[test]
+    fn wikilink_scan_takes_the_same_steps_for_each_byte_between_code() {
+        assert_steady(
+            "code and links",
+            1_000,
+            |n| "`x` [[a]]\n".repeat(n),
+            |s| {
+                let code: Vec<_> = s
+                    .match_indices("`x`")
+                    .map(|(at, m)| (at, at + m.len()))
+                    .collect();
+                scan_wikilinks(s, &code)
+            },
+        );
     }
 
     /// Every short text after a `[[`, over the characters the scan looks at.

@@ -174,8 +174,8 @@ Built on 2026-12-28, not merged. The results do not change, so no reindex.
   Replace the linear `in_any_range` with a cursor.
 - `blocks.rs`: cursors for excluded ranges and owning blocks, one line table
   in place of `line_range` from the top, one preview for each block.
-- `tasks.rs`: `byte_in_excluded_range`, which `blocks.rs` shares, looks a
-  range up instead of reading them all.
+- `tasks.rs`: finding tasks read every code range for each line. It passes
+  each range once now, with the cursor that links and block ids use.
 - **Tests.** Keep the old scanners as `#[cfg(test)]` oracles, and compare on
   random and exhaustive short notes. For speed, count steps where possible:
   a ratio of times fails on a busy runner. Inputs: `[`, `[[`, the four in §2

@@ -40,6 +40,36 @@ impl NextMatch {
     }
 }
 
+/// Whether a position lies in one of a note's sorted, disjoint ranges, for
+/// positions that only go up. Each range is passed once.
+#[derive(Debug)]
+pub(crate) struct RangeCursor<'a> {
+    /// The ranges that end after the last position asked for.
+    ahead: &'a [(usize, usize)],
+}
+
+impl<'a> RangeCursor<'a> {
+    pub(crate) fn new(ranges: &'a [(usize, usize)]) -> Self {
+        debug_assert!(
+            ranges.windows(2).all(|w| w[0].1 <= w[1].0),
+            "a RangeCursor needs sorted, disjoint ranges"
+        );
+        Self { ahead: ranges }
+    }
+
+    /// `at` must never go down between calls.
+    pub(crate) fn contains(&mut self, at: usize) -> bool {
+        add_steps(1);
+        while let [(_, end), rest @ ..] = self.ahead
+            && *end <= at
+        {
+            add_steps(1);
+            self.ahead = rest;
+        }
+        self.ahead.first().is_some_and(|&(start, _)| start <= at)
+    }
+}
+
 /// Record `n` bytes read, so that a test can count work instead of timing it:
 /// a ratio of times fails on a busy runner. Does nothing outside tests.
 #[cfg(not(test))]
@@ -47,7 +77,7 @@ impl NextMatch {
 pub(crate) fn add_steps(_n: usize) {}
 
 #[cfg(test)]
-pub(crate) use testing::{add_steps, assert_linear, for_each_text};
+pub(crate) use testing::{add_steps, assert_linear, assert_steady, for_each_text};
 
 #[cfg(test)]
 mod testing {
@@ -73,6 +103,29 @@ mod testing {
             source.len()
         );
         result
+    }
+
+    /// Run `scan` on a note of `units` units and on one eight times as long,
+    /// and fail if the longer one takes more steps for each byte. A search
+    /// that halves the note each time passes [`assert_linear`], not this.
+    /// `note` must give every unit the same length.
+    pub(crate) fn assert_steady<R>(
+        name: &str,
+        units: usize,
+        note: impl Fn(usize) -> String,
+        scan: impl Fn(&str) -> R,
+    ) {
+        let steps_for_each_byte = |units: usize| {
+            let source = note(units);
+            assert_linear(name, &source, &scan);
+            STEPS.with(Cell::get) as f64 / source.len() as f64
+        };
+        let short = steps_for_each_byte(units);
+        let long = steps_for_each_byte(units * 8);
+        assert!(
+            long <= short * 1.02,
+            "{name}: {short:.3} steps for each byte, then {long:.3} in a longer note"
+        );
     }
 
     /// Call `check` with every text of up to `max_len` characters of
@@ -106,6 +159,18 @@ mod tests {
                 let fresh = (from..bytes.len()).find(|&p| bytes[p] == b'x');
                 let kept = next.at_or_after(from, bytes.len(), |&p| bytes[p] == b'x');
                 assert_eq!(kept, fresh, "from {from}, stride {stride}");
+            }
+        }
+    }
+
+    #[test]
+    fn range_cursor_finds_what_a_search_of_every_range_finds() {
+        let ranges = [(1, 3), (3, 4), (6, 9), (9, 9), (12, 13)];
+        for stride in 1..=5 {
+            let mut cursor = RangeCursor::new(&ranges);
+            for at in (0..16).step_by(stride) {
+                let any = ranges.iter().any(|&(start, end)| start <= at && at < end);
+                assert_eq!(cursor.contains(at), any, "at {at}, stride {stride}");
             }
         }
     }

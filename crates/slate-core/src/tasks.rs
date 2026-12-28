@@ -94,6 +94,7 @@ pub fn extract_tasks(source: &str) -> Vec<TaskItem> {
     }
 
     let excluded = excluded_byte_ranges(source);
+    let mut excluded = crate::forward_scan::RangeCursor::new(&excluded);
     let mut out = Vec::new();
     let mut ordinal: u32 = 0;
     let mut byte_offset: u32 = 0;
@@ -105,7 +106,7 @@ pub fn extract_tasks(source: &str) -> Vec<TaskItem> {
         let line_start = byte_offset;
         byte_offset = byte_offset.saturating_add(line.len() as u32);
 
-        if byte_in_excluded_range(line_start as usize, &excluded) {
+        if excluded.contains(line_start as usize) {
             continue;
         }
         let Some(parsed) = parse_task_line(trimmed_end) else {
@@ -506,11 +507,6 @@ fn coalesce_ranges(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
         }
     }
     out
-}
-
-pub(crate) fn byte_in_excluded_range(byte: usize, ranges: &[(usize, usize)]) -> bool {
-    let next = ranges.partition_point(|&(_, end)| end <= byte);
-    ranges.get(next).is_some_and(|&(start, _)| start <= byte)
 }
 
 #[cfg(test)]
