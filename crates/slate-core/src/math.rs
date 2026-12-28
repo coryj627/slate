@@ -814,7 +814,7 @@ fn latex_to_mathml(latex: &str) -> String {
 struct MathTrees {
     /// The primes of a long run stay as parsed. `MathBlock.mathml` holds
     /// this tree, Windows exposes it, and braille is read from it unless
-    /// `braille` holds one: MathCAT 0.7.7's Nemeth cells for `‴` and `⁗`
+    /// `braille` holds one: MathCAT 0.7.8's Nemeth cells for `‴` and `⁗`
     /// hold a stray full stop (`Rules/Braille/Nemeth/unicode-full.yaml:686-687`),
     /// and a loose run of single primes brailles right.
     loose: String,
@@ -1536,7 +1536,7 @@ fn unmark_functions(marked: &str) -> (String, Vec<bool>) {
 /// it rejects.
 ///
 /// Three or more primes are what `long_runs` says (#1628, CD21). No
-/// superscript MathCAT 0.7.7 reads gives correct Nemeth for them (`‴`
+/// superscript MathCAT 0.7.8 reads gives correct Nemeth for them (`‴`
 /// brailles a stray `.`, `Rules/Braille/Nemeth/unicode-full.yaml:686-687`,
 /// and a run of `′` gains a level indicator), while the loose run keeps the
 /// braille right but is spoken as a product ("f prime prime, prime, times
@@ -1784,7 +1784,7 @@ enum LongPrimeRuns {
     /// Kept as parsed: the tree the exposed MathML comes from.
     Loose,
     /// Kept loose, an authored `‴` or `⁗` spelled as three or four `′`:
-    /// the tree braille comes from, since MathCAT 0.7.7's Nemeth cells for
+    /// the tree braille comes from, since MathCAT 0.7.8's Nemeth cells for
     /// the two glyphs hold a stray full stop.
     Spelled,
     /// A superscript, as one or two primes are: the tree speech comes from.
@@ -1822,7 +1822,7 @@ const APPLICATION_MARK: &str = "<mo>\u{2061}</mo>";
 
 /// The number of children MathCAT takes for an element it holds to a fixed
 /// count, which it requires exactly (`canonicalize.rs:455-457`, `:638-646`
-/// in mathcat 0.7.7), and whether the element is a script; `None` for any
+/// in mathcat 0.7.8), and whether the element is a script; `None` for any
 /// other element.
 fn fixed_arity(name: &str) -> Option<(usize, bool)> {
     match name {
@@ -2284,7 +2284,7 @@ fn begins_reference(text: &str) -> bool {
 /// How deep a formula's MathML may nest before MathCAT sees it (#2006):
 /// `<math>` at depth 0, and a tree with an element deeper than this falls
 /// back to its source. MathCAT takes up to 512 levels
-/// (`libmathcat::interface::MAX_DEPTH` in 0.7.7) but recurses once or more
+/// (`libmathcat::interface::MAX_DEPTH` in 0.7.8) but recurses once or more
 /// per level, and the WebAssembly build renders in place on its Web
 /// Worker's stack (1 MiB by default), where no worker thread's stack can be
 /// sized. No formula a person writes nests near this (the golden corpus
@@ -4150,7 +4150,7 @@ mod tests {
 
     /// #1628 (the plan lead's second ruling): an authored triple or quadruple
     /// prime after a carrier brailles as the primes typed one by one do,
-    /// without the full stop MathCAT 0.7.7's Nemeth cells for `‴` and `⁗`
+    /// without the full stop MathCAT 0.7.8's Nemeth cells for `‴` and `⁗`
     /// hold, in both codes; it is still spoken as one, and the MathML the
     /// block keeps still holds the glyph as written.
     #[test]
@@ -4324,7 +4324,7 @@ mod tests {
 
     /// #1628, CD21: a long run of primes is spoken from a folded tree, but
     /// its braille and the MathML Windows exposes stay the loose form's,
-    /// whose Nemeth is right (MathCAT 0.7.7's `‴` and `⁗` cells hold a
+    /// whose Nemeth is right (MathCAT 0.7.8's `‴` and `⁗` cells hold a
     /// stray full stop).
     #[test]
     fn a_long_prime_run_keeps_its_loose_braille_and_mathml() {
