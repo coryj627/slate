@@ -148,6 +148,60 @@ public sealed class GateJourneyTests : IDisposable
         Assert.Equal("the app's last line\n", GateFile.ReadText(Path.Combine(Evidence, "A_Journey", GateJourney.AppLog)));
     }
 
+    /// <summary>A line that cannot be said never replaces the journey's own
+    /// failure, and never keeps the next entry from being kept.</summary>
+    [Fact]
+    public void ALineThatCannotBeSaidLeavesTheJourneysFailureAndTheNextEntryKept()
+    {
+        InvalidOperationException failure = Assert.Throws<InvalidOperationException>(() => GateJourney.RunKeeping(
+            Evidence,
+            () => [("A_Journey", Logs), ("A_Journey/relaunch", Logs)],
+            () =>
+            {
+                WriteTheAppLog("the app's last line\n");
+                throw new InvalidOperationException("the journey's own failure");
+            },
+            TearDown,
+            _ => throw new FormatException("the line could not be said")));
+
+        Assert.Equal("the journey's own failure", failure.Message);
+        Assert.Equal("the app's last line\n", GateFile.ReadText(Path.Combine(Evidence, "A_Journey", GateJourney.AppLog)));
+        Assert.Equal("the app's last line\n", GateFile.ReadText(Path.Combine(Evidence, "A_Journey", "relaunch", GateJourney.AppLog)));
+    }
+
+    /// <summary>A keep reads its files before it deletes what stands under
+    /// the name, so one whose folder is already empty leaves the log kept
+    /// there and says it kept nothing.</summary>
+    [Fact]
+    public void AKeepThatReadsNothingLeavesWhatStandsUnderItsName()
+    {
+        string name = "GateJourneyTests-" + Guid.NewGuid().ToString("N");
+        string local = Path.Combine(GateJourney.LocalEvidenceRoot(), name);
+        try
+        {
+            Directory.CreateDirectory(local);
+            File.WriteAllText(Path.Combine(local, GateJourney.AppLog), "the kept line\n");
+            Directory.CreateDirectory(Logs);
+
+            Assert.Null(GateJourney.Keep(GateJourney.LocalEvidenceRoot(), name, Logs));
+
+            Assert.Equal("the kept line\n", GateFile.ReadText(Path.Combine(local, GateJourney.AppLog)));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(local, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
     /// <summary>Under the local root, a later keep under a name replaces what
     /// an earlier run kept there, and leaves another name's folder within it;
     /// under a run's own root nothing already there is deleted.</summary>

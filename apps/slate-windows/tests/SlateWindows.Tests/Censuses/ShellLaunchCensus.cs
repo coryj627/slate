@@ -196,6 +196,10 @@ public sealed class ShellLaunchCensus
         { "a launch in the teardown", "[Fact] public void F() => GateJourney.Run(\"f\", \"logs\", () => { }, () => { Start(); });", "outside" },
         { "a launch in the evidence", "[Fact] public void F() => GateJourney.Run(() => { Start(); return (\"f\", \"logs\"); }, () => { }, () => { });", "outside" },
         { "a launch in the journey of the evidence overload", "[Fact] public void F() => GateJourney.Run(() => (\"f\", \"logs\"), () => { Start(); }, () => { });", "inside" },
+        { "a launch a journey hands to a task", "[Fact] public void F() => GateJourney.Run(\"f\", \"logs\", () => { System.Threading.Tasks.Task.Run(() => { Start(); }); }, () => { });", "outside" },
+        { "a helper also handed on as a method group", "private static void Open() => Start(); [Fact] public void F() => GateJourney.Run(\"f\", \"logs\", () => { Open(); }, () => { }); [Fact] public void G() { Action launch = Open; launch(); }", "outside" },
+        { "a helper also handed on through its type", "private static void Open() => Start(); [Fact] public void F() => GateJourney.Run(\"f\", \"logs\", () => { Open(); }, () => { }); [Fact] public void G() { Action launch = Planted.Open; launch(); }", "outside" },
+        { "a helper whose name is also read as text", "private static void Open() => Start(); [Fact] public void F() => GateJourney.Run(nameof(Open), \"logs\", () => { Open(); }, () => { });", "inside" },
     };
 
     /// <summary>The walk on a planted source sees each branch as it reads
