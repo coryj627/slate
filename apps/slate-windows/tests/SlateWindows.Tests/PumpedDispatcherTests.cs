@@ -50,15 +50,19 @@ public sealed class PumpedDispatcherTests
     {
         int first = -1;
         int second = -1;
+        int afterAnUncountedDrain = -1;
         StaThread.RunPumped(() =>
         {
             _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Normal, () => { });
             _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Normal, () => { });
             first = PumpedDispatcher.DrainCounted();
             second = PumpedDispatcher.DrainCounted();
+            PumpedDispatcher.Drain();
+            afterAnUncountedDrain = PumpedDispatcher.DrainCounted();
         }, TimeSpan.FromSeconds(30), "the drain did not return");
         Assert.Equal(2, first);
         Assert.Equal(0, second);
+        Assert.Equal(0, afterAnUncountedDrain);
     }
 
     /// <summary>#1924: the answer is the read that ended the wait, never a
