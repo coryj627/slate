@@ -342,7 +342,6 @@ public sealed partial class ShellAccessibilityTests
             System.Drawing.Rectangle chip = loop.Properties.BoundingRectangle.Value;
             window.SetForeground();
             Mouse.MoveTo(new System.Drawing.Point(cardRect.X + 6, cardRect.Y + 6));
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(400));
             Assert.True(
                 Retry.WhileFalse(
                     () => TooltipText(automation, process.Id, LongTitle)?.Properties.Name.ValueOrDefault == LongTitle,
@@ -364,7 +363,6 @@ public sealed partial class ShellAccessibilityTests
                 "the card's tooltip closed as the pointer moved onto it (1.4.13: hoverable).");
 
             Mouse.MoveTo(new System.Drawing.Point(chip.X + (chip.Width / 2), chip.Y + (chip.Height / 2)));
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(400));
             string shown = "(nothing)";
             AutomationElement? tip = Retry.WhileNull(
                 () =>

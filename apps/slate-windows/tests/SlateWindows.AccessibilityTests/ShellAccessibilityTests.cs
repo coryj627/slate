@@ -5652,7 +5652,6 @@ public sealed partial class ShellAccessibilityTests
                 VirtualKeyShort.CONTROL, VirtualKeyShort.SHIFT, VirtualKeyShort.KEY_P);
             _ = WaitForElement(window, "CommandPalette", TimeSpan.FromSeconds(10));
             PressKey(VirtualKeyShort.ESCAPE);
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
 
             Assert.True(
                 SpinWait.SpinUntil(
@@ -5988,7 +5987,6 @@ public sealed partial class ShellAccessibilityTests
             AutomationElement filesTree = WaitForElement(
                 window, "FilesTree", TimeSpan.FromSeconds(10));
             filesTree.Focus();
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
             AutomationElement? focusedBefore = null;
             Assert.True(
                 SpinWait.SpinUntil(
@@ -5997,7 +5995,7 @@ public sealed partial class ShellAccessibilityTests
                         try
                         {
                             focusedBefore = automation.FocusedElement();
-                            return focusedBefore is not null;
+                            return focusedBefore is not null && IsDescendantOf(focusedBefore, filesTree);
                         }
                         catch (Exception exception) when (IsTransientUiaFault(exception))
                         {
@@ -6005,7 +6003,7 @@ public sealed partial class ShellAccessibilityTests
                         }
                     },
                     TimeSpan.FromSeconds(10)),
-                "no element reported keyboard focus before the reopen");
+                "the Files tree did not take the keys before the reopen");
             int[] runtimeIdBefore = focusedBefore!.Properties.RuntimeId.Value;
 
             window.SetForeground();
@@ -6032,7 +6030,6 @@ public sealed partial class ShellAccessibilityTests
                 "the reopened overlay did not focus its search box");
 
             PressKey(VirtualKeyShort.ESCAPE);
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
 
             Assert.True(
                 SpinWait.SpinUntil(
@@ -6117,7 +6114,6 @@ public sealed partial class ShellAccessibilityTests
             AutomationElement parkedBeforeSearch = WaitForElement(
                 window, "FilesTree", TimeSpan.FromSeconds(10));
             parkedBeforeSearch.Focus();
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
             AutomationElement? parkedOn = null;
             Assert.True(
                 SpinWait.SpinUntil(
@@ -6888,7 +6884,6 @@ public sealed partial class ShellAccessibilityTests
             AssertAxeClean(process, "move-to-picker");
 
             Keyboard.Type("arch");
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
             AutomationElement destinations = WaitForElement(
                 window, "MoveToList", TimeSpan.FromSeconds(10));
             Assert.True(
@@ -7451,7 +7446,6 @@ public sealed partial class ShellAccessibilityTests
             draft.Focus();
             AssertEventuallyFocused(draft, "the draft box could not take focus.");
             Keyboard.Type("Hello from the journey");
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
             Assert.True(
                 SpinWait.SpinUntil(
                     () => draft.Patterns.Value.Pattern.Value.ValueOrDefault
@@ -7698,7 +7692,6 @@ public sealed partial class ShellAccessibilityTests
                 }
                 row!.Patterns.SelectionItem.Pattern.Select();
                 PressKey(VirtualKeyShort.ENTER);
-                Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
             }
 
             // §G2 TG2-4: New Card LANDS IN THE EDITOR (mac's shape); Escape
@@ -8097,7 +8090,6 @@ public sealed partial class ShellAccessibilityTests
                 }
                 row!.Patterns.SelectionItem.Pattern.Select();
                 PressKey(VirtualKeyShort.ENTER);
-                Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
             }
 
             bool SheetIsGone(string automationId)
@@ -8839,7 +8831,6 @@ public sealed partial class ShellAccessibilityTests
             AssertEventuallyFocused(
                 textCardToOpen, "the outline row never took keyboard focus");
             PressKey(VirtualKeyShort.RETURN);
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(500));
             // Enter opens the editor sheet now (TE-11b): close it so
             // the legs below are not under a modal.
             _ = WaitForElement(
@@ -9033,7 +9024,6 @@ public sealed partial class ShellAccessibilityTests
             AssertEventuallyFocused(
                 firstTypeCell, "the canvas table's first cell never took focus");
             PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.ALT, VirtualKeyShort.KEY_S);
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(500));
 
             Assert.True(
                 SpinWait.SpinUntil(
@@ -9440,7 +9430,6 @@ public sealed partial class ShellAccessibilityTests
             System.Drawing.Rectangle before = cards[0].Properties.BoundingRectangle.Value;
             board.Focus();
             Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.OEM_PLUS);
-            Wait.UntilInputIsProcessed();
             AutomationElement after = Retry.WhileNull(
                 () => board.FindAllChildren(
                         finder => finder.ByControlType(ControlType.Button))
@@ -9566,7 +9555,6 @@ public sealed partial class ShellAccessibilityTests
             AutomationElement filter = WaitForElement(
                 window, "CanvasFilterField", TimeSpan.FromSeconds(10));
             filter.Patterns.Value.Pattern.SetValue("Core question");
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(500));
             AutomationElement summary = WaitForElement(
                 window, "CanvasFilterSummary", TimeSpan.FromSeconds(10));
             Assert.True(

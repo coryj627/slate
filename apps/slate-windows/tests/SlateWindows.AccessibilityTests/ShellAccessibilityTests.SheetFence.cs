@@ -117,7 +117,6 @@ public sealed partial class ShellAccessibilityTests
             topic.Patterns.Value.Pattern.SetValue("Quarterly sync");
             PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
             Keyboard.Type("Weekly");
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
             Assert.True(
                 SpinWait.SpinUntil(
                     () => topic.Patterns.Value.Pattern.Value.ValueOrDefault == "Weekly",
@@ -208,7 +207,6 @@ public sealed partial class ShellAccessibilityTests
             FocusTheEditor(window, editor);
             PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.END);
             Keyboard.Type("x");
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
             string typed = Note + "x";
             Assert.True(
                 SpinWait.SpinUntil(() => EditorText(editor) == typed, TimeSpan.FromSeconds(10)),

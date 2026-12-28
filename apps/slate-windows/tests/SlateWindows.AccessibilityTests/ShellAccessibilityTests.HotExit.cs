@@ -242,7 +242,6 @@ public sealed partial class ShellAccessibilityTests
         FocusTheEditor(window, editor);
         PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.END);
         Keyboard.Type(HotExitTyped);
-        Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));
         Assert.True(
             SpinWait.SpinUntil(
                 () => EditorText(editor).TrimEnd('\n').EndsWith(HotExitTyped, StringComparison.Ordinal),
