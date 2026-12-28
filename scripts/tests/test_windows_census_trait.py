@@ -276,6 +276,36 @@ class TrxFacts(unittest.TestCase):
         code, out = self.run_main("")
         self.assertEqual(1, code, out)
 
+    def run_parts(self, results: dict[str, str]) -> tuple[int, str]:
+        """The check over a run in parts: a results file in a folder for each part."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(Path(tmp), {f"{TESTS}/MacTests.cs": test_class("MacTests", MAC_READ, tagged=True)})
+            folder = root / "results"
+            folder.mkdir()
+            for part, rows in results.items():
+                (folder / part).mkdir()
+                (folder / part / f"slate-windows-app-{part}.trx").write_text(TRX.format(results=rows), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = census.main(["check", "--trx", str(folder)], root)
+            return code, out.getvalue()
+
+    def test_a_run_in_parts_is_read_from_every_results_file_under_the_folder(self):
+        code, out = self.run_parts({"censuses": '<UnitTestResult testId="t2" outcome="Passed" />',
+                                    "windows": '<UnitTestResult testId="t1" outcome="Passed" />'})
+        self.assertEqual(0, code, out)
+        self.assertIn("2 classes", out)
+
+    def test_a_run_in_parts_none_of_which_ran_a_tagged_class_fails(self):
+        code, out = self.run_parts({"censuses": '<UnitTestResult testId="t2" outcome="Passed" />',
+                                    "windows": '<UnitTestResult testId="t1" outcome="NotExecuted" />'})
+        self.assertEqual(1, code, out)
+        self.assertIn("MacTests", out)
+
+    def test_a_folder_with_no_results_file_fails(self):
+        code, out = self.run_parts({})
+        self.assertEqual(1, code, out)
+
 
 class RepositoryFacts(unittest.TestCase):
     def test_the_checks_the_issue_names_are_census_readers(self):

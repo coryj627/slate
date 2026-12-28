@@ -2066,8 +2066,10 @@ Describe 'windows.yml census tier' {
         $test = @($appSteps | Where-Object { $_ -match '(?m)^      - name: Test[ \t]*\r?$' })
         $test.Count | Should -Be 1
         $test[0] | Should -Match (Get-Lines @("          TEST_FILTER: `${{ needs.changes.outputs.scope == 'census' && 'tier=census&FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark' || 'FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark' }}"))
-        $test[0] | Should -Match (Get-Lines @('          --filter "$env:TEST_FILTER"'))
-        $test[0] | Should -Match ([regex]::Escape('--logger "trx;LogFileName=slate-windows-app.trx"'))
+        # The script gives each part its filter, logger and results folder.
+        $test[0] | Should -Match (Get-Lines @('          python -I scripts/windows/run_tests_in_parts.py scripts/windows/unit-test-parts.json',
+                '          "$env:TEST_FILTER" "${{ runner.temp }}\slate-app-results"'))
+        $test[0] | Should -Not -Match '--filter|--logger|--results-directory'
     }
     It 'proves right after the tests, in both scopes, that every type the guard requires the trait on ran' {
         # A filter that matches nothing passes dotnet test.
@@ -2075,7 +2077,7 @@ Describe 'windows.yml census tier' {
         $at = [array]::IndexOf($names, 'Every test type that reads a census-only path ran')
         $at | Should -Be ([array]::IndexOf($names, 'Test') + 1)
         $appSteps[$at] | Should -Not -Match '(?m)^        if:' -Because 'a full run exercises the check too'
-        $appSteps[$at] | Should -Match (Get-Lines @("        run: python -I scripts/check_windows_census_trait.py --trx '`${{ runner.temp }}\slate-app-results\slate-windows-app.trx'"))
+        $appSteps[$at] | Should -Match (Get-Lines @("        run: python -I scripts/check_windows_census_trait.py --trx '`${{ runner.temp }}\slate-app-results'"))
     }
     It 'skips nothing else in the app job but the format gate, so every green app job still uploads the shell gate''s binaries' {
         $format = @($appSteps | Where-Object { $_ -match '(?m)^      - name: Format gate' })

@@ -110,11 +110,14 @@ public sealed class DeviceStateCensus
             File.ReadAllBytes(carried));
 
         // Both CI test steps run under the guard: the unit step from the
-        // checkout, the gate step from the artifact's copy (that job has no
-        // checkout).
+        // checkout, around every part of the suite at once, the gate step
+        // from the artifact's copy (that job has no checkout).
         string workflow = File.ReadAllText(Path.Combine(repo, ".github", "workflows", "windows.yml"));
         Assert.Contains(
-            "pwsh -NoProfile -File scripts/windows/guard-device-state.ps1 -- dotnet test apps/slate-windows/tests/SlateWindows.Tests/SlateWindows.Tests.csproj",
+            "pwsh -NoProfile -File scripts/windows/guard-device-state.ps1 --"
+            + " python -I scripts/windows/run_tests_in_parts.py scripts/windows/unit-test-parts.json"
+            + " \"$env:TEST_FILTER\" \"${{ runner.temp }}\\slate-app-results\""
+            + " dotnet test apps/slate-windows/tests/SlateWindows.Tests/SlateWindows.Tests.csproj",
             Step(workflow, "windows", "Test"),
             StringComparison.Ordinal);
         Assert.Contains(
