@@ -66,11 +66,22 @@ public sealed class SyncDiagnosticsAsyncTests : IDisposable
         }
     }
 
+    /// <summary>Drains to the panel's fixed point: two passes in a row
+    /// that each find no probe listed before the drain and none after it,
+    /// so a probe a drained body queued is drained too. The null context
+    /// publishes inline, so an ended probe has published. Each drain, and
+    /// the run of passes that found work, are bounded by
+    /// <see cref="Parks.Bound"/>.</summary>
     private static async Task QuiesceAsync(SyncDiagnosticsViewModel panel)
     {
-        for (int round = 0; round < 10; round++)
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int quiet = 0;
+        while (quiet < 2)
         {
-            await panel.DrainForTests();
+            bool idle = panel.PendingWorkForTests == 0;
+            await panel.WhenPublishedAsync().WaitAsync(Parks.Bound);
+            quiet = idle && panel.PendingWorkForTests == 0 ? quiet + 1 : 0;
+            Assert.True(quiet > 0 || clock.Elapsed < Parks.Bound, "the sync panel never reached its fixed point");
             await Task.Delay(2);
         }
     }

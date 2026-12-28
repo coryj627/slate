@@ -42,6 +42,25 @@ public sealed class PumpedDispatcherTests
         Assert.True(answer);
     }
 
+    /// <summary>A counted drain answers the operations its frame ran besides
+    /// its own, so a settle can tell a pass that ran work from one that ran
+    /// nothing.</summary>
+    [Fact]
+    public void ACountedDrainAnswersTheOperationsItRanBesidesItsOwn()
+    {
+        int first = -1;
+        int second = -1;
+        StaThread.RunPumped(() =>
+        {
+            _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Normal, () => { });
+            _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Normal, () => { });
+            first = PumpedDispatcher.DrainCounted();
+            second = PumpedDispatcher.DrainCounted();
+        }, TimeSpan.FromSeconds(30), "the drain did not return");
+        Assert.Equal(2, first);
+        Assert.Equal(0, second);
+    }
+
     /// <summary>#1924: the answer is the read that ended the wait, never a
     /// second read. A moving condition, such as a store between a late write
     /// and its retirement, must not fail a wait it was seen to meet.</summary>

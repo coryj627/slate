@@ -362,12 +362,9 @@ public sealed partial class RescanTests
         using Harness h = DependentsHarness("graph-connections-fail");
         h.Workspace.OpenGraph();
         h.PumpUntil(() => h.Workspace.GraphDocument is { IsRetired: false }, "the graph tab");
-        for (int turn = 0; turn < 20; turn++)
-        {
-            h.Context.Drain();
-            PumpedDispatcher.Drain();
-            Thread.Sleep(5);
-        }
+        // The graph tab's first load and the Connections leaf's probe have
+        // published before the open's lines are cleared.
+        h.SettleSchedulers("the graph tab and the Connections leaf", h.Workspace.GraphDocument!, h.Workspace.Connections);
 
         h.Events.Clear();
         h.Workspace.RescanPublicationForTests = async (publishing, _, publish) =>

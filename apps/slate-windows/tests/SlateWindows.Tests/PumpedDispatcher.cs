@@ -107,6 +107,27 @@ internal static class PumpedDispatcher
         }
     }
 
+    /// <summary><see cref="Drain()"/>, answering how many other operations
+    /// its frame ran: every operation the dispatcher completed while the
+    /// frame pumped, less the frame's own. A settle reads a zero as a pass
+    /// in which nothing on the dispatcher ran.</summary>
+    internal static int DrainCounted()
+    {
+        DispatcherHooks hooks = Dispatcher.CurrentDispatcher.Hooks;
+        int completed = 0;
+        void Count(object? sender, DispatcherHookEventArgs e) => completed++;
+        hooks.OperationCompleted += Count;
+        try
+        {
+            Drain();
+        }
+        finally
+        {
+            hooks.OperationCompleted -= Count;
+        }
+        return Math.Max(0, completed - 1);
+    }
+
     /// <summary>The watchdog's direct wake of a thread blocked in its message
     /// loop: a WM_NULL thread message, which needs no window. A seam, so a
     /// witness can see the wake happen and succeed; answers whether it was

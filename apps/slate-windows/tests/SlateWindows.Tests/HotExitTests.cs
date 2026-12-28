@@ -618,10 +618,17 @@ public sealed class HotExitTests
         host.PumpUntil(() => Volatile.Read(ref beforeClaims) == 1, "the first claim never started");
         // The reader ends episode one, then starts episode two.
         tab.Text = original;
-        host.PumpFor(TimeSpan.FromMilliseconds(50));
+        host.PumpUntil(() => !tab.IsDirty, "the tab never turned clean");
+        // The clean tab ends episode one: its retirement is asked for while
+        // the first claim is held.
+        host.PumpUntil(
+            () => host.Store.CallsAskedForTests(host.Key, HotExitCallKind.Retire) == 1,
+            "episode one's retirement was never asked for");
         tab.Text += "two";
-        // Past the debounce: episode two's claim is issued, queued behind one.
-        host.PumpFor(HotExitWriter.DebounceDelay + TimeSpan.FromMilliseconds(500));
+        // Episode two's claim is asked for at once, and queued behind one.
+        host.PumpUntil(
+            () => host.Store.CallsAskedForTests(host.Key, HotExitCallKind.Claim) == 2,
+            "episode two's claim was never asked for");
         gate.Set();
         host.PumpUntil(() => Volatile.Read(ref afterClaims) >= 1, "the second claim never reached the store");
         host.PumpFor(TimeSpan.FromMilliseconds(200));
@@ -975,7 +982,12 @@ public sealed class HotExitTests
         tab.Text = baseline + "x";
         host.PumpUntil(() => Volatile.Read(ref claims) == 1, "the claim never started");
         tab.Text = baseline;
-        host.PumpFor(TimeSpan.FromMilliseconds(100));
+        host.PumpUntil(() => !tab.IsDirty, "the tab never turned clean");
+        // The reader has ended the episode while the claim is held: its
+        // retirement is asked for while that claim is still held.
+        host.PumpUntil(
+            () => host.Store.CallsAskedForTests(host.Key, HotExitCallKind.Retire) == 1,
+            "the ended episode's retirement was never asked for");
         gate.Set();
         host.PumpUntil(() => !host.Store.HasUnresolved(host.Key), "never resolved");
         Assert.Empty(host.Snapshot().Claims);
@@ -1200,7 +1212,12 @@ public sealed class HotExitTests
         tab.Text = baseline + "old";
         host.PumpUntil(() => Volatile.Read(ref writes) == 1, "the old write never started");
         tab.Text = baseline;
-        host.PumpFor(TimeSpan.FromMilliseconds(100));
+        host.PumpUntil(() => !tab.IsDirty, "the tab never turned clean");
+        // The clean tab ends the old episode: its retirement is asked for
+        // while the old write is held.
+        host.PumpUntil(
+            () => host.Store.CallsAskedForTests(host.Key, HotExitCallKind.Retire) == 1,
+            "the old episode's retirement was never asked for");
         tab.Text = baseline + "new";
         string final = tab.Text;
         host.PumpUntil(() => host.StoredText(tab) == final, "the new claim's write never landed");
