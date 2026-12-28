@@ -258,29 +258,32 @@ public sealed class ShellLaunchCensus
                     continue;
                 }
                 launches++;
-                SyntaxNode launch = StartOf(exe) ?? exe;
-                string where = $"{relative}:{launch.GetLocation().GetLineSpan().StartLinePosition.Line + 1}";
-                if (journeys.Outside(launch) is { } why)
+                InvocationExpressionSyntax[] starts = StartsOf(exe);
+                foreach (SyntaxNode launch in starts.Length == 0 ? [exe] : starts)
                 {
-                    failures.Add($"{where}: {why}");
+                    string where = $"{relative}:{launch.GetLocation().GetLineSpan().StartLinePosition.Line + 1}";
+                    if (journeys.Outside(launch) is { } why)
+                    {
+                        failures.Add($"{where}: {why}");
+                    }
                 }
             }
         }
         return (launches, failures);
     }
 
-    /// <summary>The <c>Process.Start</c> that takes the start info built
+    /// <summary>Every <c>Process.Start</c> that takes the start info built
     /// around <paramref name="exe"/>, in the function that builds it.</summary>
-    private static InvocationExpressionSyntax? StartOf(InvocationExpressionSyntax exe)
+    private static InvocationExpressionSyntax[] StartsOf(InvocationExpressionSyntax exe)
     {
         if (exe.Ancestors().OfType<VariableDeclaratorSyntax>().FirstOrDefault() is not { } declarator)
         {
-            return null;
+            return [];
         }
         string local = declarator.Identifier.ValueText;
         SyntaxNode? function = declarator.Ancestors().FirstOrDefault(node =>
             node is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax);
-        return function?.DescendantNodes().OfType<InvocationExpressionSyntax>().FirstOrDefault(invocation =>
+        return function is null ? [] : [.. function.DescendantNodes().OfType<InvocationExpressionSyntax>().Where(invocation =>
             invocation.SpanStart > declarator.SpanStart
             && invocation.Expression is MemberAccessExpressionSyntax
             {
@@ -288,7 +291,7 @@ public sealed class ShellLaunchCensus
                 Name.Identifier.ValueText: "Start",
             }
             && invocation.ArgumentList.Arguments.Any(argument =>
-                argument.Expression is IdentifierNameSyntax { Identifier.ValueText: var name } && name == local));
+                argument.Expression is IdentifierNameSyntax { Identifier.ValueText: var name } && name == local))];
     }
 
     /// <summary>#1955: follows a launch up to the journey that runs it.</summary>
@@ -377,8 +380,9 @@ public sealed class ShellLaunchCensus
         }
 
         /// <summary>Whether <paramref name="lambda"/> is the journey a
-        /// <c>GateJourney.Run</c> call is handed: the argument before the
-        /// teardown, which is the last, in every overload.</summary>
+        /// <c>GateJourney.Run</c> call is handed: the argument named
+        /// <c>journey</c>, or the unnamed one before the teardown, which is
+        /// the last parameter of every overload.</summary>
         private static bool IsHandedToGateJourney(AnonymousFunctionExpressionSyntax lambda) =>
             lambda.Parent is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax call } arguments } argument
             && call.Expression is MemberAccessExpressionSyntax
@@ -387,7 +391,9 @@ public sealed class ShellLaunchCensus
                 Name.Identifier.ValueText: "Run",
             }
             && arguments.Arguments.Count >= 3
-            && arguments.Arguments.IndexOf(argument) == arguments.Arguments.Count - 2;
+            && (argument.NameColon is { Name.Identifier.ValueText: var parameter }
+                ? parameter == "journey"
+                : arguments.Arguments.IndexOf(argument) == arguments.Arguments.Count - 2);
 
         private static bool IsTest(MethodDeclarationSyntax method) =>
             method.AttributeLists.SelectMany(list => list.Attributes)
