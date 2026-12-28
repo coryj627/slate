@@ -303,6 +303,9 @@ internal sealed partial class FilesSidebarViewModel
             && !InTree(selected)
                 ? selected.Path
                 : null;
+        // Plan 47 CB-46 (46-50a, #2110): the folders the dual pane lists at
+        // this publication, which the worker reads with the tree.
+        PaneFolders? paneFolders = PaneFoldersToList();
         if (_treeUiContext is null)
         {
             using CancellationTokenSource? synchronousLink = inheritedLink;
@@ -322,6 +325,7 @@ internal sealed partial class FilesSidebarViewModel
                         expandedPaths,
                         tagGeneration,
                         listRowPath,
+                        paneFolders,
                         external);
                 }
 
@@ -388,6 +392,7 @@ internal sealed partial class FilesSidebarViewModel
             expandedPaths,
             tagGeneration,
             listRowPath,
+            paneFolders,
             reportCount,
             silent,
             cancellation,
@@ -417,6 +422,7 @@ internal sealed partial class FilesSidebarViewModel
         IReadOnlySet<string> expandedPaths,
         int tagGeneration,
         string? listRowPath,
+        PaneFolders? paneFolders,
         bool reportCount,
         bool silent,
         CancellationTokenSource cancellation,
@@ -447,6 +453,7 @@ internal sealed partial class FilesSidebarViewModel
                     expandedPaths,
                     tagGeneration,
                     listRowPath,
+                    paneFolders,
                     token),
                 token).ConfigureAwait(false);
             if (!admitted)
@@ -620,6 +627,7 @@ internal sealed partial class FilesSidebarViewModel
         IReadOnlySet<string> expandedPaths,
         int tagGeneration,
         string? listRowPath,
+        PaneFolders? paneFolders,
         CancellationToken cancellationToken)
     {
         DirectoryLevel level = LoadDirectoryLevel(
@@ -646,7 +654,52 @@ internal sealed partial class FilesSidebarViewModel
             tags,
             tagGeneration,
             listRowPath is null ? null : new ListRowFile(listRowPath, IndexHolds(listRowPath)),
-            ordering);
+            ordering,
+            paneFolders,
+            paneFolders is null ? null : ListThePaneFolders(paneFolders, rootNodes, cancellationToken));
+    }
+
+    /// <summary>Plan 47 CB-46 (46-50a, #2110): the refresh's worker reads the
+    /// files of each folder the dual pane lists at the publication
+    /// (<paramref name="pane"/>), so the window's thread reads none: the
+    /// pane's folder, where a rename, a move or an undo moved it, and the
+    /// folder the publication seats, when the fresh tree holds it. A read that
+    /// fails is kept, for the step that would have shown it to
+    /// report.</summary>
+    private Dictionary<string, PaneListing> ListThePaneFolders(
+        PaneFolders pane,
+        IEnumerable<FileTreeNodeViewModel> rootNodes,
+        CancellationToken cancellationToken)
+    {
+        var listings = new Dictionary<string, PaneListing>(StringComparer.Ordinal);
+        void Read(string? folder)
+        {
+            if (folder is null || listings.ContainsKey(folder))
+            {
+                return;
+            }
+
+            try
+            {
+                listings[folder] = new PaneListing(
+                    LoadDirectoryLevel(folder, 1, includeDirectories: false, cancellationToken: cancellationToken),
+                    Failure: null);
+            }
+            catch (VaultException exception)
+            {
+                listings[folder] = new PaneListing(Level: null, exception);
+            }
+        }
+
+        Read(pane.Relist);
+        Read(pane.MovedTo);
+        if (pane.Seat is { } seat
+            && Flatten(rootNodes).Any(node => node is { IsDirectory: true, IsPlaceholder: false } && node.Path == seat))
+        {
+            Read(seat);
+        }
+
+        return listings;
     }
 
     /// <summary>Plan 47 CB-40 (#1669, D2 (c)): whether the index holds the
@@ -751,7 +804,10 @@ internal sealed partial class FilesSidebarViewModel
         // select. Other mutations stage a plain selection/focus
         // reconciliation (red team, a11y 2).
         ConsumePendingRenameArm();
-        ConsumePendingSelection();
+        ConsumePendingSelection(outcome.PaneListings);
+        // Plan 47 CB-46 (46-50a, #2110): the dual pane's folder, read with the
+        // tree, so the pane shows the vault as it is at every publication.
+        RelistThePane(outcome.PaneFolders, outcome.PaneListings);
         // W6-2 PR A (contract A-8): a surface's "Reveal in File Tree" whose
         // node the previous tree had not materialised. Plan 47 CB-39: one more
         // listing step for it, which seats it, opens the next folder on its
@@ -1277,7 +1333,9 @@ internal sealed partial class FilesSidebarViewModel
         TagLoadOutcome Tags,
         int TagGeneration,
         ListRowFile? ListRowFile,
-        DirectoryOrdering Ordering);
+        DirectoryOrdering Ordering,
+        PaneFolders? PaneFolders,
+        Dictionary<string, PaneListing>? PaneListings);
 
     /// <summary>Plan 47 CB-40 (#1669, D2 (c)): the file of the list's row that
     /// held the selection when the refresh was asked for, and whether the

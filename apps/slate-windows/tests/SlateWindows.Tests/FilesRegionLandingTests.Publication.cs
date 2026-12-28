@@ -1302,8 +1302,9 @@ public sealed partial class FilesRegionLandingTests
     /// papers' files now. later-rename: m.md is renamed to n.md, a rename that
     /// moved no folder and cleared the first one's record; the pane lists
     /// papers' files, and n.md holds the selection. undo-back: the rename is
-    /// undone and z.md picked; the two moves come to none, so the pane keeps
-    /// the same rows and reads nothing (a guard). folder-picked: the reader
+    /// undone and z.md picked; the two moves come to none, so the pane relists
+    /// docs' files, as new rows: a row Slate's own change left at an old path
+    /// takes no File action, so it is never kept. folder-picked: the reader
     /// picks the folder box, which lists its own files at once, and the pane
     /// keeps them (a guard). ancestor: the pane lists docs/sub when docs is
     /// renamed, and the reader picks z.md; only the folder itself counted, so
@@ -1313,7 +1314,7 @@ public sealed partial class FilesRegionLandingTests
     /// carried nothing, so the pane kept
     /// docs' paths, and it lists archive/docs' files now. batch-undo: the
     /// move is undone and z.md picked; its changes come to none, so the pane
-    /// keeps the same rows (a guard). batch-redo: the move is undone and
+    /// relists docs' files the same way. batch-redo: the move is undone and
     /// redone, and z.md picked; the pane lists archive/docs' files.
     /// pane-off-on: the pane is turned off and on, which lists the
     /// selection's old folder, and nothing is picked. The pane no longer
@@ -1387,6 +1388,7 @@ public sealed partial class FilesRegionLandingTests
         }
 
         FileTreeNodeViewModel[] kept = [];
+        FileTreeNodeViewModel[] replaced = [];
         switch (row)
         {
             case "later-rename":
@@ -1399,7 +1401,7 @@ public sealed partial class FilesRegionLandingTests
             case "batch-undo":
                 host.Sidebar.UndoStructural();
                 Assert.True(Directory.Exists(Path.Combine(host.Root, "docs")), "premise: the undo did not put docs back");
-                kept = [.. host.Sidebar.DualPaneFiles];
+                replaced = [.. host.Sidebar.DualPaneFiles];
                 host.Sidebar.SelectedNode = host.Sidebar.RootNodes.Single(node => node.Path == "z.md");
                 break;
             case "batch-redo":
@@ -1462,6 +1464,8 @@ public sealed partial class FilesRegionLandingTests
                 kept.SequenceEqual(host.Sidebar.DualPaneFiles, ReferenceEqualityComparer.Instance),
                 "the publication listed the pane afresh");
         }
+
+        Assert.DoesNotContain(host.Sidebar.DualPaneFiles, file => replaced.Contains(file, ReferenceEqualityComparer.Instance));
 
         Assert.DoesNotContain(
             host.Announced,

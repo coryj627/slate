@@ -1076,6 +1076,12 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// and the list shows it selected. Null without a window.</summary>
     internal Action<FileTreeNodeViewModel>? ResultsMarkSetter { get; set; }
 
+    /// <summary>Plan 47 CB-46 (46-50a, #2110): the window's answer to which row
+    /// the dual pane marks selected. The pane keeps its mark while another
+    /// list's row or a tree row holds the selection, so a publication's relist
+    /// anchors it beside the selection. Null without a window.</summary>
+    internal Func<FileTreeNodeViewModel?>? PaneMarkProbe { get; set; }
+
     // Plan 47 CB-46 (#1955): the row the reader chose last (ChooseRow, the
     // setter's pick, KeysGoBackToTheSeatedRow), by its list and its key
     // (RowKey), never the row object; the row the keys were last on since
@@ -3951,12 +3957,34 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         }
     }
 
-    /// <summary>Plan 47 CB-46 (46-65): whether the dual pane lists the files of
-    /// the folder at <paramref name="folderPath"/>, by a row of a file
-    /// there.</summary>
+    /// <summary>Plan 47 CB-46 (46-50a, #2110): the folder whose files the dual
+    /// pane lists, an empty folder too: the folder its last listing read, or
+    /// the folder a publication's listing that failed emptied it for; null
+    /// while the pane is off or has listed nothing since it was turned
+    /// on.</summary>
+    private string? _paneFolder;
+
+    /// <summary>Plan 47 CB-46 (46-50a, #2110): the row the pane's own landing
+    /// puts the keys on after a publication's relist took away the row they
+    /// were on (<see cref="ReconcileThePane"/>); null when none waits.</summary>
+    private FileTreeNodeViewModel? _paneLanding;
+
+    /// <summary>Plan 47 CB-46 (46-65; 46-50a, #2110): whether the dual pane
+    /// lists the files of the folder at <paramref name="folderPath"/>: the
+    /// folder it recorded at its last listing, not a row of a file there,
+    /// so an empty folder counts.</summary>
     private bool DualPaneListsTheFilesOf(string folderPath) =>
-        DualPaneFiles.Any(row =>
-            !row.IsPlaceholder && string.Equals(ParentPath(row.Path), folderPath, StringComparison.Ordinal));
+        string.Equals(_paneFolder, folderPath, StringComparison.Ordinal);
+
+    /// <summary>Plan 47 CB-46 (46-50a, #2110): the row the pane's own landing
+    /// puts the keys on, once, after a publication's relist took away the row
+    /// they were on, while the pane still lists it; else null.</summary>
+    internal FileTreeNodeViewModel? TakePaneLanding()
+    {
+        FileTreeNodeViewModel? landing = _paneLanding;
+        _paneLanding = null;
+        return landing is not null && DualPaneFiles.Contains(landing) ? landing : null;
+    }
 
     /// <summary>Plan 47 CB-46 (46-18c): a dual pane turned off
     /// holds nothing. Its rows go, and the record of where its folder moved
@@ -3971,6 +3999,8 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         _paneFolderListed = null;
         _paneFolderMovedTo = null;
         _paneRowsNowAt = null;
+        _paneFolder = null;
+        _paneLanding = null;
     }
 
     private void LoadDualPane(string parentPath)
@@ -3992,41 +4022,54 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                 return;
             }
 
-            DualPaneFiles.Clear();
-            foreach (FileTreeNodeViewModel item in level.FileNodes)
-            {
-                DualPaneFiles.Add(item);
-            }
-
-            // Plan 47 CB-46 (46-18c): a listing is read from the
-            // index as it is now, so the record of where the pane's folder moved
-            // (NoteWhereThePaneFolderMoved) belonged to the rows it replaced, and
-            // goes with them. A picked folder or a seat's own listing then never
-            // follows an earlier folder, and no row of it is seated as that
-            // folder's file. A publication takes the record
-            // before it lists (ConsumePendingSelection). A read that fails lists
-            // nothing and keeps it. Where its files went (_paneRowsNowAt) goes
-            // with it too.
-            _paneFolderListed = null;
-            _paneFolderMovedTo = null;
-            _paneRowsNowAt = null;
-
-            if (level.Truncated)
-            {
-                DualPaneFiles.Add(FileTreeNodeViewModel.Overflow(
-                    $"More than {MaxMaterializedDirectoryItems:N0} items; refine the folder."));
-                // Plan 47 CB-16 (#1791, W9): the tree's own line.
-                WriteTreeStatus(DirectoryOverflowStatus(parentPath));
-            }
-
-            // Plan 47 CB-46 (#1955): a listing with or without the row the keys
-            // came from asks the File actions' states again.
-            KeysRowsChanged();
+            ShowThePaneListing(parentPath, level);
         }
         catch (VaultException exception)
         {
             ReportTreeReadFailure($"Could not load folder files: {FailureDetail.Of(exception)}");
         }
+    }
+
+    /// <summary>Plan 47 CB-46 (46-50a, #2110): the dual pane shows
+    /// <paramref name="level"/>, the files of the folder at
+    /// <paramref name="parentPath"/>, as new rows, and records that folder,
+    /// whether the listing was read on the window's thread or by a
+    /// publication's worker.</summary>
+    private void ShowThePaneListing(string parentPath, DirectoryLevel level)
+    {
+        DualPaneFiles.Clear();
+        foreach (FileTreeNodeViewModel item in level.FileNodes)
+        {
+            DualPaneFiles.Add(item);
+        }
+
+        // Plan 47 CB-46 (46-18c): a listing is read from the
+        // index as it is now, so the record of where the pane's folder moved
+        // (NoteWhereThePaneFolderMoved) belonged to the rows it replaced, and
+        // goes with them. A picked folder or a seat's own listing then never
+        // follows an earlier folder, and no row of it is seated as that
+        // folder's file. A publication takes the record
+        // before it lists (ConsumePendingSelection). A read that fails lists
+        // nothing and keeps it. Where its files went (_paneRowsNowAt) goes
+        // with it too.
+        _paneFolderListed = null;
+        _paneFolderMovedTo = null;
+        _paneRowsNowAt = null;
+        _paneFolder = parentPath;
+        _paneLanding = null;
+        _paneListings++;
+
+        if (level.Truncated)
+        {
+            DualPaneFiles.Add(FileTreeNodeViewModel.Overflow(
+                $"More than {MaxMaterializedDirectoryItems:N0} items; refine the folder."));
+            // Plan 47 CB-16 (#1791, W9): the tree's own line.
+            WriteTreeStatus(DirectoryOverflowStatus(parentPath));
+        }
+
+        // Plan 47 CB-46 (#1955): a listing with or without the row the keys
+        // came from asks the File actions' states again.
+        KeysRowsChanged();
     }
 
     private sealed record DirectoryOrdering(

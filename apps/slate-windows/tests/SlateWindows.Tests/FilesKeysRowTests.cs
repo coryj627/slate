@@ -888,11 +888,12 @@ public sealed class FilesKeysRowTests
     });
 
     /// <summary>Rename by its button with the keys from a dual pane row a key
-    /// chose. The chosen row follows the rename to its new path, which the dual pane does not list (#2110), so
-    /// Copy path is off with the palette's sentence. The undo brings the file back to its path,
-    /// but the pane's row there is the one the rename left, which takes nothing until the pane
-    /// lists f again, so Copy path stays off. Main renamed the folder selected behind the
-    /// row.</summary>
+    /// chose. The chosen row follows the rename to its new path, and the rename's publication
+    /// relists f, so the pane lists f/z.md and Copy path copies it. The undo brings the file back
+    /// to its path, its publication relists f again, and Copy path copies f/y.md, from the row of
+    /// that listing. Main renamed the folder selected behind the row; before the pane relisted at
+    /// each publication, Copy path was off after both, the pane still listing the rows the rename
+    /// left.</summary>
     [Fact]
     public void ARenameAndItsUndoCarryTheDualPaneRecord() => RunSta(() =>
     {
@@ -910,14 +911,17 @@ public sealed class FilesKeysRowTests
         pane.SettleThePublication();
 
         Assert.True(File.Exists(Path.Combine(host.Root, "f", "z.md")), "premise: the rename did not land on f/z.md");
-        Assert.False(pane.Sidebar.CopyPathCommand.CanExecute(null), "Copy path is on for a path no shown list holds");
-        Assert.Equal(SlateCommandRegistrar.UnavailableReason, SlateCommandRegistrar.DisabledReason(host.Lifecycle, ChordTable.Ids.CopyPath));
+        Assert.Equal(new[] { "f/x.md", "f/z.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path).Order(StringComparer.Ordinal));
+        pane.RunCommand(pane.Sidebar.CopyPathCommand);
+        Assert.Equal(new[] { "f/z.md" }, pane.Copied);
 
         pane.Sidebar.UndoStructural();
         pane.SettleThePublication();
 
         Assert.True(File.Exists(Path.Combine(host.Root, "f", "y.md")), "premise: the undo did not bring f/y.md back");
-        Assert.False(pane.Sidebar.CopyPathCommand.CanExecute(null), "Copy path is on for the row the rename left, before the pane lists f again");
+        Assert.Equal(new[] { "f/x.md", "f/y.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path).Order(StringComparer.Ordinal));
+        pane.RunCommand(pane.Sidebar.CopyPathCommand);
+        Assert.Equal(new[] { "f/z.md", "f/y.md" }, pane.Copied);
     });
 
     /// <summary>Expand loaded folders: as Collapse All's fact, the row chosen
@@ -4155,13 +4159,13 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("z.md");
     });
 
-    /// <summary>A delete outside Slate under the palette while the dual pane still lists the
-    /// gone file. The dual pane turned on and f picked in the tree, so the pane lists f/x.md and
+    /// <summary>A delete outside Slate under the palette, with the dual pane on or off. The
+    /// dual pane turned on and f picked in the tree, so the pane lists f/x.md and
     /// f/y.md; then f opened and Down, which picks f/x.md in the tree; then the dual pane turned
     /// off again when <paramref name="dualPane"/> is "off". The palette opened by its chord;
     /// f/x.md deleted on disk by another program and the rescan's update published while the
-    /// palette holds the keys. The rescan does not list the pane again, so with the pane on its
-    /// rows still hold f/x.md; turned off, it lists nothing. The palette's close then lands the
+    /// palette holds the keys. The rescan's publication relists the pane, so with the pane on
+    /// it lists f/y.md alone; turned off, it lists nothing. The palette's close then lands the
     /// keys on a.md, the tree's first row, unselected.
     /// The Delete key there does nothing and says nothing: nothing is staged, and a.md and f/y.md
     /// stay on disk. Main does the same: a.md is not its selection.</summary>
@@ -4191,11 +4195,55 @@ public sealed class FilesKeysRowTests
         File.Delete(Path.Combine(host.Root, "f", "x.md"));
         PublishARescan(host, pane);
         AssertTheRemovalLandedUnder(host, pane, host.Shell.CommandPaletteOverlay, ModalSurface.CommandPalette, "f/x.md");
-        Assert.Equal(dualPane == "on" ? ["f/x.md", "f/y.md"] : [], pane.Sidebar.DualPaneFiles.Select(row => row.Path).ToArray());
+        Assert.Equal(dualPane == "on" ? ["f/y.md"] : [], pane.Sidebar.DualPaneFiles.Select(row => row.Path).ToArray());
         host.Lifecycle.Palette.Dismiss();
         host.Settle();
 
         AssertADeleteDoesNothingOnTheLandedRow(pane, "a.md", staged: [], kept: ["a.md", "f/y.md"]);
+    });
+
+    /// <summary>The dual pane's landing after its relist is a landing of Slate's own. The dual
+    /// pane on and f picked in the tree, so the pane lists f/x.md, f/y.md and f/z.md; the keys on
+    /// the pane's f/y.md, unselected; f/y.md deleted on disk by another program and the rescan's
+    /// update published. The publication relists f, takes the f/y.md row out of the pane and
+    /// lands the keys on the row after it, unselected. The Delete key there does nothing, says
+    /// nothing and chooses nothing: the name box names what it named before, nothing is staged,
+    /// and f/x.md and f/z.md stay on disk. Main keeps the f/y.md row with the keys on it, and its
+    /// Delete key in the dual pane trashes nothing.</summary>
+    [Fact]
+    public void TheDeleteKeyChoosesNothingOnTheDualPaneRowARelistLandsOn() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("f/x.md", "# X\n"), ("f/y.md", "# Y\n"), ("f/z.md", "# Z\n"));
+        using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        _ = pane.PickTreeRow("f");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => pane.Sidebar.DualPaneFiles.Count == 3, TimeSpan.FromSeconds(30)),
+            "premise: the dual pane never listed f");
+        string[] listed = [.. pane.Sidebar.DualPaneFiles.Select(row => row.Path)];
+        int gone = Array.IndexOf(listed, "f/y.md");
+        string survivor = gone + 1 < listed.Length ? listed[gone + 1] : listed[gone - 1];
+        _ = pane.KeysOnListRow(pane.DualPane, "f/y.md");
+        string named = pane.Sidebar.MutationName;
+
+        File.Delete(Path.Combine(host.Root, "f", "y.md"));
+        PublishARescan(host, pane);
+
+        Assert.Equal(new[] { "f/x.md", "f/z.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path).Order(StringComparer.Ordinal));
+        ListBoxItem landed = ShownListRow(pane.DualPane, survivor);
+        Assert.Same(landed, Keyboard.FocusedElement);
+        Assert.False(landed.IsSelected, $"the relist's landing selected {survivor}'s pane row");
+        int said = pane.Said.Count;
+
+        pane.Send(Key.Delete, ModifierKeys.None);
+        pane.SettleTheTrash();
+
+        Assert.Equal(named, pane.Sidebar.MutationName);
+        Assert.Empty(pane.Staged);
+        pane.AssertOnDisk("f/x.md", "f/z.md");
+        Assert.Same(landed, Keyboard.FocusedElement);
+        Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.PaletteCommandUnavailable);
     });
 
     /// <summary>Escape in the name box after a delete outside Slate. x.md picked and the keys
@@ -5030,19 +5078,17 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("aa.md", "m.md", "z.md");
     });
 
-    /// <summary>Until 46-50a relists the pane: a dual pane row whose file
-    /// Slate renamed (<paramref name="route"/> "rename") or trashed ("trash") stays in the pane at
-    /// its old path and takes no action when the keys come back to it. f open and picked with the
-    /// dual pane on, the keys on f/y.md and the Menu key there; then Rename by its button to z.md,
-    /// or the palette's Move to Trash, let finish; then the keys back on the f/y.md row. Copy path
-    /// and Delete are off, the palette has its sentence, and run anyway they copy and stage
-    /// nothing. Once the pane lists f again (g picked, then f), its row f/z.md, or f/x.md after
-    /// the trash, takes Copy path. Main takes the selection, never the row; the change before
-    /// this fix took the old path.</summary>
+    /// <summary>A dual pane row whose file Slate renamed (<paramref name="route"/> "rename") or
+    /// trashed ("trash") leaves the pane at the change's publication, with no other pick of the
+    /// folder. f open and picked with the dual pane on, the keys on f/y.md and the Menu key there;
+    /// then Rename by its button to z.md, or the palette's Move to Trash, let finish. The pane
+    /// lists f/x.md and f/z.md, or f/x.md alone, and its row f/z.md, or f/x.md after the trash,
+    /// takes Copy path. Before the pane relisted at each publication, the f/y.md row stayed at
+    /// its old path and took no action until another folder was picked and then f.</summary>
     [Theory]
     [InlineData("rename")]
     [InlineData("trash")]
-    public void AGoneDualPaneRowTakesNoActionUntilThePaneListsAgain(string route) => RunSta(() =>
+    public void ARowSlateRenamedOrTrashedLeavesTheDualPaneAtThePublication(string route) => RunSta(() =>
     {
         using var host = new ShownShell(("f/x.md", "# X\n"), ("f/y.md", "# Y\n"), ("g/w.md", "# W\n"));
         using var pane = new KeysPane(host);
@@ -5071,35 +5117,78 @@ public sealed class FilesKeysRowTests
             Assert.False(File.Exists(Path.Combine(host.Root, "f", "y.md")), "premise: the trash left f/y.md on disk");
         }
 
-        Assert.Contains(pane.Sidebar.DualPaneFiles, row => row.Path == "f/y.md");
-        pane.TakeTheKeys(ShownListRow(pane.DualPane, "f/y.md"));
-        int staged = pane.Staged.Count;
-
-        Assert.False(pane.Sidebar.CopyPathCommand.CanExecute(null), "Copy path is on for a row whose file Slate moved or removed");
-        Assert.False(pane.Sidebar.DeleteCommand.CanExecute(null), "Delete is on for a row whose file Slate moved or removed");
-        Assert.Equal(SlateCommandRegistrar.UnavailableReason, SlateCommandRegistrar.DisabledReason(host.Lifecycle, ChordTable.Ids.CopyPath));
-        pane.Sidebar.CopyPathCommand.Execute(null);
-        pane.Sidebar.DeleteCommand.Execute(null);
-        pane.SettleTheTrash();
-        Assert.Empty(pane.Copied);
-        Assert.Equal(staged, pane.Staged.Count);
-
-        pane.Select("g");
-        pane.Select("f");
+        Assert.DoesNotContain(pane.Sidebar.DualPaneFiles, row => row.Path == "f/y.md");
+        Assert.Equal(
+            route == "rename" ? new[] { "f/x.md", "f/z.md" } : new[] { "f/x.md" },
+            pane.Sidebar.DualPaneFiles.Select(row => row.Path).Order(StringComparer.Ordinal));
         pane.TakeTheKeys(ShownListRow(pane.DualPane, kept));
         pane.RunCommand(pane.Sidebar.CopyPathCommand);
         Assert.Equal(new[] { kept }, pane.Copied);
     });
 
+    /// <summary>#2223: with the dual pane on and f picked, folder g, holding v.md and w.md, goes
+    /// to the trash: picked first and trashed from the palette opened by its chord
+    /// (<paramref name="route"/> "picked"), or with the keys on its tree row, unselected, by the
+    /// palette ("keys-palette"), by the File actions' Delete button pressed by UI Automation's
+    /// Invoke, which leaves the keys on g ("keys-button"), or by the Delete key ("keys-key"),
+    /// confirmed each time. Either way the action makes g the selection and lists its files
+    /// first. The trash's publication relists g, which holds nothing now, so no row of g's files
+    /// stays in the pane. Before the pane relisted at each publication, it kept listing g/v.md and
+    /// g/w.md, files that are gone.</summary>
+    [Theory]
+    [InlineData("picked")]
+    [InlineData("keys-palette")]
+    [InlineData("keys-button")]
+    [InlineData("keys-key")]
+    public void AFolderMovedToTheTrashTakesItsFilesOutOfTheDualPane(string route) => RunSta(() =>
+    {
+        using var host = new ShownShell(("f/x.md", "# X\n"), ("g/v.md", "# V\n"), ("g/w.md", "# W\n"), ("b.md", "# B\n"));
+        using var pane = new KeysPane(host);
+        pane.Sidebar.TrashWorkerStartingForTesting = null;
+        pane.Confirm = _ => true;
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        pane.Select("f");
+        Assert.Equal(new[] { "f/x.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        switch (route)
+        {
+            case "picked":
+                pane.Select("g");
+                pane.TakeTheKeys(pane.TreeRow("g"));
+                pane.RunFromThePalettesChord(ChordTable.Ids.DeleteEntry);
+                break;
+            case "keys-palette":
+                _ = pane.KeysOnTreeRowUnselected("g");
+                pane.RunFromThePalettesChord(ChordTable.Ids.DeleteEntry);
+                break;
+            case "keys-button":
+                _ = pane.KeysOnTreeRowUnselected("g");
+                Invoke(pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.DeleteCommand));
+                break;
+            default:
+                _ = pane.KeysOnTreeRowUnselected("g");
+                pane.Send(Key.Delete, ModifierKeys.None);
+                break;
+        }
+
+        pane.SettleTheTrash();
+        pane.SettleThePublication();
+
+        Assert.False(Directory.Exists(Path.Combine(host.Root, "g")), "premise: the trash left g on disk");
+        Assert.Equal(new[] { "g" }, pane.Staged);
+        Assert.DoesNotContain(pane.Sidebar.DualPaneFiles, row => row.Path.StartsWith("g/", StringComparison.Ordinal));
+    });
+
     /// <summary>A row Slate's own rename left at its old path, chosen,
     /// leaves the actions off; it never sends them to the file chosen before it. f open and picked
-    /// with the dual pane on, f/y.md renamed to z.md from the pane, which still lists f/y.md; then
-    /// f/x.md picked by a click, and the stale f/y.md chosen by Down, which selects it
-    /// (<paramref name="route"/> "arrow"), or by the palette opened on it with the keys moved
-    /// there without selecting ("palette"). The palette's Move to Trash is off with its sentence,
-    /// and run anyway it stages nothing; the Delete button is off too, and Delete run anyway
-    /// stages nothing. f/x.md and f/z.md stay on disk. Main trashes the selection; the change
-    /// before this fix trashed f/x.md.</summary>
+    /// with the dual pane on, f/y.md renamed to z.md from the pane while the tree's work is held,
+    /// so the pane still lists f/y.md until the rename's publication; then f/x.md picked by a
+    /// click, and the stale f/y.md chosen by Down, which selects it (<paramref name="route"/>
+    /// "arrow"), or by the palette opened on it with the keys moved there without selecting
+    /// ("palette"). The palette's Move to Trash is off with its sentence, and run anyway it stages
+    /// nothing; the Delete button is off too, and Delete run anyway stages nothing. f/x.md and
+    /// f/z.md stay on disk, and the publication takes the f/y.md row out of the pane. Main
+    /// trashes the selection.</summary>
     [Theory]
     [InlineData("arrow")]
     [InlineData("palette")]
@@ -5116,8 +5205,9 @@ public sealed class FilesKeysRowTests
         Button rename = pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.RenameCommand);
         Button delete = pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.DeleteCommand);
         pane.TakeTheKeys(rename);
+        pane.HoldTreeWork();
         Invoke(rename);
-        pane.SettleThePublication();
+        host.Settle();
         Assert.True(File.Exists(Path.Combine(host.Root, "f", "z.md")), "premise: the rename did not land on f/z.md");
         Assert.Contains(pane.Sidebar.DualPaneFiles, row => row.Path == "f/y.md");
         ClickAsTheMouseDoes(ShownListRow(pane.DualPane, "f/x.md"));
@@ -5153,6 +5243,10 @@ public sealed class FilesKeysRowTests
         pane.SettleTheTrash();
         Assert.Empty(pane.Staged);
         pane.AssertOnDisk("f/x.md", "f/z.md");
+
+        pane.ReleaseTreeWork();
+        pane.SettleThePublication();
+        Assert.DoesNotContain(pane.Sidebar.DualPaneFiles, row => row.Path == "f/y.md");
     });
 
     /// <summary>The vault the results facts filter: docs holds a.md and x.md, and three files
