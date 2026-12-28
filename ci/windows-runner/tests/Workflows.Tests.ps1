@@ -20,7 +20,8 @@
 # job, and over the license-header lane's run of the header script's tests
 # (#1959), and over each home limit against the host's clock: the latest
 # pickup plus the job's timeout-minutes inside its lane's MaxMinutes plus the
-# grace, every number read from the host's own files (#2134).
+# grace, every number read from the host's own files (#2134), and over
+# wasm.yml's check that slate-core compiles for WebAssembly (#2155).
 # YAML parsing happens on push (GitHub refuses a malformed workflow at the
 # first run); these tests pin the routing contract, the delete switch, the
 # gate and the pause themselves, and the path filters that make
@@ -1545,7 +1546,7 @@ Describe 'windows-runner-tests.yml path filters' {
         ([regex]::Matches($lane, (Get-Lines @("      - '.github/dependabot.yml'")))).Count | Should -Be 1
     }
     It 'runs the lane decision''s guards and the script''s tests when a lane, lane-changes.yml or the script changes' {
-        $paths = @('a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'windows-runner-tests', 'windows', 'lane-changes' |
+        $paths = @('a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'wasm', 'windows-runner-tests', 'windows', 'lane-changes' |
                 ForEach-Object { ".github/workflows/$_.yml" }) + @('scripts/lane_changes.py', 'scripts/tests/test_lane_changes.py')
         foreach ($path in $paths) {
             ([regex]::Matches($lane, (Get-Lines @("      - '$path'")))).Count | Should -Be 1 -Because "$path must be in the lane's path list"
@@ -1651,6 +1652,78 @@ Describe 'license-headers.yml' {
     }
 }
 
+Describe 'wasm.yml' {
+    # #2155: one job proves slate-core still compiles for wasm32-unknown-unknown, its C included, with the image's own
+    # clang through ci/wasm32/cc.sh and the repository's toolchain; the only download it adds is that toolchain's
+    # wasm32 target. It proves the build, not a run in a browser. windows-runner-tests.yml lists wasm.yml, so a
+    # change to it runs these.
+    BeforeAll {
+        $script:wasm = Get-Content -Raw (Join-Path $wf 'wasm.yml')
+        $script:wasmCheck = Get-JobBlock $wasm 'check'
+        $script:wasmSteps = Get-Steps $wasmCheck
+        function Get-WasmStep([string]$Name) {
+            @($wasmSteps | Where-Object { $_ -match ('(?m)\A      - name: ' + [regex]::Escape($Name) + '[ \t]*\r?$') })
+        }
+        # A step's lines without blanks and comments, so nothing can soften it (an if:, a continue-on-error:, an env:).
+        function Get-WasmOwnLines([string]$Step) {
+            @($Step -split '\r?\n' | Where-Object { $_ -match '\S' -and $_ -notmatch '^[ \t]*#' } | ForEach-Object { $_.TrimEnd() })
+        }
+    }
+    It 'starts the lane on a change under crates/, Cargo.toml or Cargo.lock, and on its cargo config, toolchain, helper and workflow' {
+        $onPush = [regex]::Match($wasm, '(?ms)^  push:\r?\n.*?^    paths:\r?\n(?<list>(?:      [^\n]*\n)+)').Groups['list'].Value
+        $paths = @([regex]::Matches($onPush, "(?m)^      - '([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+        $paths | Should -BeExactly @('crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml', 'ci/wasm32/**',
+            '.github/workflows/wasm.yml')
+    }
+    It 'has one job besides changes, on the pinned hosted image, with a time limit, a read-only token and no secrets' {
+        $at = [regex]::Match($wasm, '(?m)^jobs:[ \t]*\r?$')
+        $at.Success | Should -BeTrue
+        $ids = @([regex]::Matches($wasm.Substring($at.Index), '(?m)^  ([A-Za-z0-9_-]+):[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value })
+        $ids -join ', ' | Should -BeExactly 'changes, check'
+        $wasmCheck | Should -Match (Get-JobLine 'name: cargo check (wasm32-unknown-unknown)')
+        # Not ubuntu-latest: the helper names this image's clang-18, and a moving label could change the compiler unseen.
+        $wasmCheck | Should -Match (Get-JobLine 'runs-on: ubuntu-24.04')
+        $wasmCheck | Should -Match (Get-JobLine 'timeout-minutes: 30')
+        $wasmCheck | Should -Match (Get-Lines @('    permissions:', '      contents: read'))
+        $wasm | Should -Match (Get-Lines @('permissions:', '  contents: read'))
+        $wasm | Should -Not -Match 'secrets\.'
+        $wasm | Should -Not -Match 'namespace-profile' -Because 'a hosted runner, no paid cache volume'
+    }
+    It 'downloads nothing new: the checkout pin the other workflows use, and no cache, toolchain, Python or install action' {
+        $checkout = [regex]::Match($lane, 'uses: actions/checkout@[0-9a-f]{40}  # v\d+(?:\.\d+)*').Value
+        $checkout | Should -Not -BeNullOrEmpty
+        $uses = @([regex]::Matches($wasm, '(?m)^[ \t]*(?:- )?(uses: .*?)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value })
+        $uses | Should -BeExactly @('uses: ./.github/workflows/lane-changes.yml', $checkout)
+    }
+    It 'tests the helper, installs the pinned toolchain with the wasm32 target, then checks slate-core with the helper as that target''s C compiler' {
+        $names = @($wasmSteps | ForEach-Object { [regex]::Match($_, '(?m)^      - name: (.*?)[ \t]*\r?$').Groups[1].Value })
+        $names | Should -BeExactly @('Checkout', 'Test the clang helper', 'Install repository-pinned Rust with the wasm32 target',
+            'Show the C compiler', 'cargo check -p slate-core --target wasm32-unknown-unknown')
+        Get-WasmOwnLines (Get-WasmStep 'Test the clang helper') | Should -BeExactly @('      - name: Test the clang helper',
+            '        run: python3 -I -m unittest discover -v -s ci/wasm32/tests -p test_cc.py') -Because 'a broken helper fails before the check'
+        Get-WasmOwnLines (Get-WasmStep 'Install repository-pinned Rust with the wasm32 target') | Should -BeExactly @(
+            '      - name: Install repository-pinned Rust with the wasm32 target', '        run: |',
+            '          slate_toolchain=$(python3 -c ''import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])'')',
+            '          rustup toolchain install "$slate_toolchain" --profile minimal --target wasm32-unknown-unknown')
+        Get-WasmOwnLines (Get-WasmStep 'cargo check -p slate-core --target wasm32-unknown-unknown') | Should -BeExactly @(
+            '      - name: cargo check -p slate-core --target wasm32-unknown-unknown', '        run: |',
+            '          export CC_wasm32_unknown_unknown="$GITHUB_WORKSPACE/ci/wasm32/cc.sh"',
+            '          export SLATE_WASM_SWAP_LOG="$RUNNER_TEMP/swaps"',
+            '          : > "$SLATE_WASM_SWAP_LOG"',
+            '          cargo check -p slate-core --target wasm32-unknown-unknown --locked',
+            '          swapped=$(LC_ALL=C sort -u "$SLATE_WASM_SWAP_LOG" | paste -sd '' '' -)',
+            '          expected="tree-sitter-c tree-sitter-css tree-sitter-md"',
+            '          if [ "$swapped" != "$expected" ]; then',
+            '            echo "::error file=ci/wasm32/cc.sh::cc.sh swapped the tree-sitter 0.26 libc stubs of [$swapped], not [$expected]. Its comment names the grammars that compile them and why; change the swap, that comment and this list together."',
+            '            exit 1',
+            '          fi') -Because 'nothing may skip or soften the check, and the stub swap may neither go dead nor widen unseen'
+        foreach ($step in $wasmSteps) {
+            $step | Should -Not -Match '(?m)^        (if|continue-on-error):' -Because 'every step runs, and a failure fails the job'
+        }
+        $wasmCheck | Should -Not -Match '(?m)^    (continue-on-error|defaults):'
+    }
+}
+
 Describe 'lane change detection' {
     # #1565 (plan 45 XB-13): every lane triggers on every pull request, and its first job, changes, decides from
     # the lane's one path list (on.push.paths) whether the pull request touches the lane. Every other job is
@@ -1739,7 +1812,7 @@ Describe 'lane change detection' {
     }
     It 'triggers on every pull request, with no path filter, and keeps one path list, on.push.paths: <Workflow>' -ForEach @(
         @{ Workflow = 'a11y-check' }, @{ Workflow = 'audit' }, @{ Workflow = 'license-headers' }, @{ Workflow = 'mac-runner-tests' },
-        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
+        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $wf "$Workflow.yml")
         $on = [regex]::Match($text, '(?ms)^on:[ \t]*\r?\n.*?(?=^\S)').Value
@@ -1751,7 +1824,7 @@ Describe 'lane change detection' {
     }
     It 'starts with the changes job, which hands lane-changes.yml the lane''s own workflow file: <Workflow>' -ForEach @(
         @{ Workflow = 'a11y-check' }, @{ Workflow = 'audit' }, @{ Workflow = 'license-headers' }, @{ Workflow = 'mac-runner-tests' },
-        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
+        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $wf "$Workflow.yml")
         @(Get-JobIds $text)[0] | Should -BeExactly 'changes'
@@ -1762,7 +1835,7 @@ Describe 'lane change detection' {
     }
     It 'skips every other job when the pull request touches none of the lane''s paths, and runs it when the decision failed: <Workflow>' -ForEach @(
         @{ Workflow = 'a11y-check' }, @{ Workflow = 'audit' }, @{ Workflow = 'license-headers' }, @{ Workflow = 'mac-runner-tests' },
-        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
+        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $wf "$Workflow.yml")
         (Get-JobIds $text).Count | Should -BeGreaterThan 1
@@ -1797,7 +1870,7 @@ Describe 'lane change detection' {
     }
     It 'every workflow a pull request starts is a lane that decides, the PR gate, or a pilot nothing requires' {
         # A new path-filtered workflow would never report on some pull requests; it joins the lists above instead.
-        $known = 'a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'windows-runner-tests', 'windows',
+        $known = 'a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'wasm', 'windows-runner-tests', 'windows',
         'pr-gate', 'mac-ci-pilot', 'windows-ci-pilot'
         foreach ($file in Get-ChildItem $wf -Filter '*.yml') {
             $text = Get-Content -Raw $file.FullName
@@ -2041,7 +2114,7 @@ Describe 'main runs' {
     # it, so a lane that groups pushes by branch can drop a main run.
     It 'every lane that runs on a push to main groups pushes by commit and pull requests by branch: <Lane>' -ForEach @(
         @{ Lane = 'a11y-check' }, @{ Lane = 'audit' }, @{ Lane = 'license-headers' }, @{ Lane = 'mac-runner-tests' },
-        @{ Lane = 'rust' }, @{ Lane = 'swift-tests' }, @{ Lane = 'windows-runner-tests' }, @{ Lane = 'windows' }
+        @{ Lane = 'rust' }, @{ Lane = 'swift-tests' }, @{ Lane = 'wasm' }, @{ Lane = 'windows-runner-tests' }, @{ Lane = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $PSScriptRoot '..' '..' '..' '.github' 'workflows' "$Lane.yml")
         $text | Should -Match '(?m)^concurrency:\r?\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name == ''pull_request'' && github\.ref \|\| github\.sha \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == ''pull_request'' \}\}'

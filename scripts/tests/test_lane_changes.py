@@ -147,11 +147,27 @@ class TriggerListFacts(unittest.TestCase):
 
     def test_every_lane_in_the_repository_has_a_push_list_the_check_can_read(self):
         for lane in ("a11y-check", "audit", "license-headers", "mac-runner-tests", "rust", "swift-tests",
-                     "windows-runner-tests", "windows"):
+                     "wasm", "windows-runner-tests", "windows"):
             with self.subTest(lane=lane):
                 text = (lane_changes.REPO / ".github" / "workflows" / f"{lane}.yml").read_text(encoding="utf-8")
                 patterns = lane_changes.lane_patterns(text)
                 self.assertIn(f".github/workflows/{lane}.yml", patterns)
+
+    def test_the_wasm_lane_runs_on_a_change_under_crates_or_the_manifests(self):
+        # #2155: the WebAssembly check starts on crates/, Cargo.toml and Cargo.lock, and on its cargo config,
+        # toolchain, helper and workflow; a change only an app, a document or another lane's script reads skips it.
+        text = (lane_changes.REPO / ".github" / "workflows" / "wasm.yml").read_text(encoding="utf-8")
+        patterns = lane_changes.lane_patterns(text)
+        for path in ("crates/slate-core/src/lib.rs", "crates/slate-uniffi/Cargo.toml", "Cargo.toml", "Cargo.lock",
+                     "rust-toolchain.toml", "ci/wasm32/cc.sh", "ci/wasm32/include/slate_wasm_shim.h",
+                     ".github/workflows/wasm.yml", ".cargo/config.toml"):
+            with self.subTest(path=path):
+                self.assertTrue(lane_changes.covered(path, patterns), f"{path} starts the check")
+        for path in ("apps/slate-windows/App.xaml.cs", "apps/slate-mac/Sources/SlateMac/App.swift", "docs/plans/x.md",
+                     "scripts/lane_changes.py", "README.md", ".github/workflows/rust.yml"):
+            with self.subTest(path=path):
+                self.assertFalse(lane_changes.covered(path, patterns), f"{path} does not start the check")
+        self.assertEqual([], lane_changes.census_patterns(text), "the check has no census tier")
 
 
 class DecisionFacts(unittest.TestCase):
