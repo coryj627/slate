@@ -645,7 +645,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             StringComparer.Ordinal);
 
         RefreshCommand = new ReasonedCommand(RequestRefresh, () => RefreshUnavailableReason);
-        RetrySettingsCommand = new RelayCommand(_ => RetrySettings(), _ => _settingsNotice is not null);
+        RetrySettingsCommand = new RelayCommand(SaysWaitDuringAChange(_ => RetrySettings()), _ => _settingsNotice is not null);
         // W7-7 (R-3): Clear covers the tag scope too — text and scope in
         // one change — and is available exactly while a filter or tag scope
         // is active: the Clear filter button's enabled state and Escape's
@@ -658,14 +658,14 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             _ => IsFilterActive);
         ToggleTagsCommand = new RelayCommand(_ => InThePane(() => ShowTags = !ShowTags), _ => true);
         ToggleDualPaneCommand = new RelayCommand(_ => InThePane(() => IsDualPaneEnabled = !IsDualPaneEnabled), _ => true);
-        AddTagCommand = new RelayCommand(_ => EditTag(add: true), _ => !IsImportRunning && !IsTrashing && BatchSelectionCount > 0 && TagInput.Length > 0);
-        RemoveTagCommand = new RelayCommand(_ => EditTag(add: false), _ => !IsImportRunning && !IsTrashing && BatchSelectionCount > 0 && TagInput.Length > 0);
+        AddTagCommand = new RelayCommand(SaysWaitDuringAChange(_ => EditTag(add: true)), _ => !IsImportRunning && !IsTrashing && BatchSelectionCount > 0 && TagInput.Length > 0);
+        RemoveTagCommand = new RelayCommand(SaysWaitDuringAChange(_ => EditTag(add: false)), _ => !IsImportRunning && !IsTrashing && BatchSelectionCount > 0 && TagInput.Length > 0);
         // W5-4 F1/F2: the creates are auto-named and selection-
         // independent — the MutationName text-box flow retired for
         // these verbs.
-        CreateFolderCommand = new RelayCommand(_ => CreateFolder(), _ => !IsImportRunning && !IsTrashing);
-        CreateNoteCommand = new RelayCommand(_ => CreateNote(), _ => !IsImportRunning && !IsTrashing);
-        CreateCanvasCommand = new RelayCommand(_ => CreateCanvas(), _ => !IsImportRunning && !IsTrashing);
+        CreateFolderCommand = new RelayCommand(SaysWaitDuringAChange(_ => CreateFolder()), _ => !IsImportRunning && !IsTrashing);
+        CreateNoteCommand = new RelayCommand(SaysWaitDuringAChange(_ => CreateNote()), _ => !IsImportRunning && !IsTrashing);
+        CreateCanvasCommand = new RelayCommand(SaysWaitDuringAChange(_ => CreateCanvas()), _ => !IsImportRunning && !IsTrashing);
         // Plan 47 CB-46 (#1955; the owner's answer of 2026-12-24, "The one
         // the keys are on (WB-6's two selections stay, the actions follow the
         // keys)"): each verb of one row reads the row the keys are on
@@ -677,7 +677,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         // With no row taking the actions, Rename takes the file the name box
         // names while a list holds its row.
         RenameCommand = new RelayCommand(
-            _ => RenameTheNamedFileOrTheKeysRow(),
+            SaysWaitDuringAChange(_ => RenameTheNamedFileOrTheKeysRow()),
             _ => !IsImportRunning && !IsTrashing && MutationName.Length > 0
                 && (ActionRow is { IsPlaceholder: false, IsGroupHeader: false }
                     ? _nameBoxPath is null || NamedFileRow() is not null
@@ -686,12 +686,12 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         // with Path "" — Delete on one reached DeleteFile("") and spoke
         // a spurious failure; the guard matches every sibling verb.
         DeleteCommand = new AsyncRelayCommand(
-            _ => SeatTheKeysRow() ? (_trashCompletion = DeleteSelectedAsync()) : Task.CompletedTask,
+            SaysWaitDuringAChangeAsync(_ => SeatTheKeysRow() ? (_trashCompletion = DeleteSelectedAsync()) : Task.CompletedTask),
             _ => !IsImportRunning && !IsTrashing && StructuralMutationBlocked is null
                 && ActionRow is { IsPlaceholder: false, IsGroupHeader: false },
             () => StructuralMutationBlocked);
-        CreateFolderNoteCommand = new RelayCommand(OnTheKeysRow(CreateFolderNote), _ => !IsImportRunning && !IsTrashing && ActionRow is { IsDirectory: true, HasFolderNote: false });
-        DeleteFolderNoteCommand = new RelayCommand(OnTheKeysRow(DeleteFolderNote), _ => !IsImportRunning && !IsTrashing && ActionRow is { IsDirectory: true, HasFolderNote: true });
+        CreateFolderNoteCommand = new RelayCommand(SaysWaitDuringAChange(OnTheKeysRow(CreateFolderNote)), _ => !IsImportRunning && !IsTrashing && ActionRow is { IsDirectory: true, HasFolderNote: false });
+        DeleteFolderNoteCommand = new RelayCommand(SaysWaitDuringAChange(OnTheKeysRow(DeleteFolderNote)), _ => !IsImportRunning && !IsTrashing && ActionRow is { IsDirectory: true, HasFolderNote: true });
         // Plan 47 CB-15a: Copy link, Pin and Unpin take the sibling verbs'
         // guard too. On a date-group header Copy link spoke core's refusal of
         // the empty path, and Pin wrote the empty path into the pins. Copy
@@ -702,7 +702,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         // W5-4 Phase B (F5/F7/F8). Duplicate stays executable on a
         // folder so the canonical DuplicateFilesOnly refusal can speak.
         DuplicateCommand = new RelayCommand(
-            OnTheKeysRow(DuplicateSelected),
+            SaysWaitDuringAChange(OnTheKeysRow(DuplicateSelected)),
             _ => !IsImportRunning && !IsTrashing && ActionRow is { IsPlaceholder: false, IsGroupHeader: false });
         CopyPathCommand = new RelayCommand(
             OnTheKeysRow(CopyPathSelected),
@@ -714,13 +714,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         // selection — the verb is live with either.
         // Checked rows still win: Move To seats nothing while any is checked.
         MoveToCommand = new RelayCommand(
-            _ =>
+            SaysWaitDuringAChange(_ =>
             {
                 if (BatchSelectionCount > 0 || SeatTheKeysRow())
                 {
                     OpenMoveTo();
                 }
-            },
+            }),
             _ => !IsImportRunning && !IsTrashing
                 && (BatchSelectionCount > 0
                     || ActionRow is { IsPlaceholder: false, IsGroupHeader: false }));
@@ -743,16 +743,16 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         OpenCurrentCommand = new RelayCommand(OnTheKeysRow(() => OpenSelected(WorkspaceOpenTarget.CurrentTab)), _ => CanOpenSelected());
         OpenNewTabCommand = new RelayCommand(OnTheKeysRow(() => OpenSelected(WorkspaceOpenTarget.NewTab)), _ => CanOpenSelected());
         OpenSplitCommand = new RelayCommand(OnTheKeysRow(() => OpenSelected(WorkspaceOpenTarget.SplitRight)), _ => CanOpenSelected());
-        BatchMoveCommand = new RelayCommand(_ => BatchMove(), _ => !IsImportRunning && !IsTrashing && BatchSelectionCount > 0 && MoveDestination.Length > 0);
+        BatchMoveCommand = new RelayCommand(SaysWaitDuringAChange(_ => BatchMove()), _ => !IsImportRunning && !IsTrashing && BatchSelectionCount > 0 && MoveDestination.Length > 0);
         BatchTrashCommand = new AsyncRelayCommand(
-            _ => _trashCompletion = BatchTrashAsync(),
+            SaysWaitDuringAChangeAsync(_ => _trashCompletion = BatchTrashAsync()),
             _ => !IsImportRunning && !IsTrashing && StructuralMutationBlocked is null && BatchSelectionCount > 0,
             () => StructuralMutationBlocked);
         // Plan 47 CB-17b (#1866, D3): Import… admits while it executes, so it is on while
         // its box is up and the box's close hands the keys back to it; the running import
         // turns it off, and a press while one is admitted starts nothing (StartImport).
         ImportCommand = new AsyncRelayCommand(
-            _ => StartImport(),
+            SaysWaitDuringAChangeAsync(_ => StartImport()),
             () => !IsImportRunning && !IsTrashing && StructuralMutationBlocked is null,
             () => StructuralMutationBlocked,
             admitWhileExecuting: true);
@@ -1679,6 +1679,14 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// command.</summary>
     internal bool TryRenameTheNamedFile()
     {
+        // Plan 47 CB-46, 46-51b (#2190): during a change the busy sentence comes
+        // first, so a press with the keys' row gone says wait, not that row's
+        // sentence.
+        if (TryReportStructuralChangeBusy())
+        {
+            return false;
+        }
+
         if (IsImportRunning || IsTrashing || MutationName.Length == 0)
         {
             return false;
@@ -2220,8 +2228,110 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     internal void RaiseRefreshAvailabilityChanged() =>
         ((ReasonedCommand)RefreshCommand).RaiseCanExecuteChanged();
 
+    /// <summary>Plan 47 CB-46, 46-51b (#2190; the owner's answer of 2026-12-25,
+    /// "Say wait"): true from a change's gesture until its result is said. A
+    /// change is a rename, a single Move To, a batch move, or the undo or redo of
+    /// one. While it is set every other structural command stays on and says the
+    /// busy sentence at the press (CB-17b's "Stay, and speak on a press"). No
+    /// command's availability reads it, so its setter raises no command state.
+    /// Every change still runs on the window's thread here (plan 47 CB-46,
+    /// 46-51b), so only the window's own handlers inside the change see it
+    /// set.</summary>
+    internal bool IsStructuralChangeRunning
+    {
+        get => _isStructuralChangeRunning;
+        private set
+        {
+            if (_isStructuralChangeRunning == value)
+            {
+                return;
+            }
+
+            _isStructuralChangeRunning = value;
+            OnPropertyChanged();
+        }
+    }
+
+    private bool _isStructuralChangeRunning;
+
+    /// <summary>The busy sentence while a change runs, else null.</summary>
+    internal string? StructuralChangeBusyReason =>
+        IsStructuralChangeRunning ? SlateCommandRegistrar.StructuralMutationBusyReason : null;
+
+    /// <summary>The gate's one sidebar route: while a change runs it says the
+    /// busy sentence through the sidebar's failure report and answers true;
+    /// otherwise it says nothing and answers false.</summary>
+    internal bool TryReportStructuralChangeBusy()
+    {
+        if (!IsStructuralChangeRunning)
+        {
+            return false;
+        }
+
+        ReportFailure(SlateCommandRegistrar.StructuralMutationBusyReason);
+        return true;
+    }
+
+    /// <summary>A command's execute that says wait during a change and runs
+    /// otherwise.</summary>
+    private Action<object?> SaysWaitDuringAChange(Action<object?> execute) => parameter =>
+    {
+        if (!TryReportStructuralChangeBusy())
+        {
+            execute(parameter);
+        }
+    };
+
+    /// <summary>The asynchronous twin: a refusal is a completed task, so an
+    /// <see cref="AsyncRelayCommand"/> ends its press at once and stays on.</summary>
+    private Func<object?, Task> SaysWaitDuringAChangeAsync(Func<object?, Task> execute) => parameter =>
+        TryReportStructuralChangeBusy() ? Task.CompletedTask : execute(parameter);
+
+    /// <summary>Sets the flag for a change; the scope's end clears it, however
+    /// the change ends.</summary>
+    private IDisposable BeginStructuralChange()
+    {
+        IsStructuralChangeRunning = true;
+        return new StructuralChangeScope(this);
+    }
+
+    private sealed class StructuralChangeScope(FilesSidebarViewModel sidebar) : IDisposable
+    {
+        public void Dispose() => sidebar.IsStructuralChangeRunning = false;
+    }
+
+    /// <summary>Whether the palette's bridge refuses this command while a
+    /// change runs: every command whose execute says wait.</summary>
+    internal bool IsGuardedDuringAChange(ICommand command) =>
+        Array.IndexOf(CommandsGuardedDuringAChange, command) >= 0;
+
+    private ICommand[] CommandsGuardedDuringAChange =>
+    [
+        AddTagCommand,
+        RemoveTagCommand,
+        CreateFolderCommand,
+        CreateNoteCommand,
+        CreateCanvasCommand,
+        RenameCommand,
+        DeleteCommand,
+        CreateFolderNoteCommand,
+        DeleteFolderNoteCommand,
+        DuplicateCommand,
+        MoveToCommand,
+        BatchMoveCommand,
+        BatchTrashCommand,
+        ImportCommand,
+        RetrySettingsCommand,
+        RefreshCommand,
+    ];
+
     private void RequestRefresh()
     {
+        if (TryReportStructuralChangeBusy())
+        {
+            return;
+        }
+
         if (RescanRequested is Func<Task> rescan)
         {
             _ = rescan();
@@ -3695,6 +3805,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             return;
         }
 
+        // Plan 47 CB-46, 46-51b (#2190): one change at a time.
+        if (TryReportStructuralChangeBusy())
+        {
+            return;
+        }
+
+        using IDisposable structuralChange = BeginStructuralChange();
         BeginStructuralResult();
         // #1435: every item's rename is journaled durably before core can
         // commit the batch; the report's standing changes are what the

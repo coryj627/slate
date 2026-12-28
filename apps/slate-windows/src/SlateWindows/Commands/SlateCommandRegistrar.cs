@@ -65,6 +65,14 @@ internal interface ISlateCommandHost
     ICommand SwitchThemeCommand { get; }
 
     bool IsVaultOpen { get; }
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the busy sentence while a rename,
+    /// a move or an undo runs, else null.</summary>
+    string? StructuralChangeBusyReason => FileSidebar?.StructuralChangeBusyReason;
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): whether the bridge refuses this
+    /// command while a change runs (its execute says wait).</summary>
+    bool IsGuardedDuringAChange(ICommand command) => FileSidebar?.IsGuardedDuringAChange(command) == true;
 }
 
 /// <summary>
@@ -152,6 +160,17 @@ internal sealed class DispatcherCommandAction : CommandAction
         if (disabled is not null)
         {
             throw new CommandException.ActionFailed(disabled);
+        }
+
+        // Plan 47 CB-46, 46-51b (#2190; "Say wait"): a structural row stays on
+        // during a change, and its press is refused here with the busy sentence,
+        // which the palette speaks as an availability rejection and stays open on
+        // the row. The command's own guard is not reached, so it is said once.
+        if (command is not null
+            && _host.StructuralChangeBusyReason is string busy
+            && _host.IsGuardedDuringAChange(command))
+        {
+            throw new CommandException.ActionFailed(busy);
         }
 
         try

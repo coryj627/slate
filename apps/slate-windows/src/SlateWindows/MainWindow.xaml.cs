@@ -2128,11 +2128,45 @@ public partial class MainWindow : Window
     /// release the window reports handled (<see cref="_altNumpadEntry"/>). While the palette
     /// is sealed the preview route takes every release first (#1275,
     /// <see cref="SealTakes"/>).</summary>
+    // Plan 47 CB-46, 46-51b (#2190): the key whose hold has said the busy
+    // sentence, until its release.
+    private Key _keyThatSaidWait = Key.None;
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): whether this press belongs to a
+    /// hold that has already said the busy sentence. The first press of a hold
+    /// answers false and marks its key; the key's release clears the mark
+    /// (<see cref="Window_KeyUp"/>). So a held key says the sentence once a
+    /// hold, however its repeats arrive.</summary>
+    private bool ThisHoldSaidWait(KeyEventArgs e)
+    {
+        Key key = TheKeyOfThePress(e);
+        if (_keyThatSaidWait == key)
+        {
+            return true;
+        }
+
+        _keyThatSaidWait = key;
+        return false;
+    }
+
+    private static Key TheKeyOfThePress(KeyEventArgs e) => e.Key switch
+    {
+        Key.ImeProcessed => e.ImeProcessedKey,
+        Key.System => e.SystemKey,
+        _ => e.Key,
+    };
+
     private void Window_KeyUp(object sender, KeyEventArgs e)
     {
         if (SealTakes(e))
         {
             return;
+        }
+
+        // Plan 47 CB-46, 46-51b (#2190): a released key ends its hold.
+        if (TheKeyOfThePress(e) == _keyThatSaidWait)
+        {
+            _keyThatSaidWait = Key.None;
         }
 
         ModifierKeys modifiers = Keyboard.Modifiers;
@@ -2655,6 +2689,15 @@ public partial class MainWindow : Window
             && FilesTree.IsKeyboardFocusWithin
             && _viewModel.FileSidebar is FilesSidebarViewModel undoSidebar)
         {
+            // Plan 47 CB-46, 46-51b (#2190): while the chords say wait (a change
+            // runs or an import copies), a held chord says it once a hold; the
+            // rest of the hold is handled and says nothing.
+            if (undoSidebar.TheChordsSayWait && ThisHoldSaidWait(e))
+            {
+                e.Handled = true;
+                return;
+            }
+
             if (e.Key == Key.Z)
             {
                 undoSidebar.UndoStructural();
@@ -2703,6 +2746,14 @@ public partial class MainWindow : Window
 
             if (FilesKeysAreOnTheActionRow() && filesForDelete.DeleteCommand.CanExecute(null))
             {
+                // Plan 47 CB-46, 46-51b (#2190): a held Delete during a change
+                // says the busy sentence once a hold.
+                if (filesForDelete.IsStructuralChangeRunning && ThisHoldSaidWait(e))
+                {
+                    e.Handled = true;
+                    return;
+                }
+
                 filesForDelete.DeleteCommand.Execute(null);
                 e.Handled = true;
                 return;
@@ -2724,6 +2775,14 @@ public partial class MainWindow : Window
             }
 
             if (filesForF2.RefuseWhileTheKeysRowIsGone())
+            {
+                e.Handled = true;
+                return;
+            }
+
+            // Plan 47 CB-46, 46-51b (#2190): F2 reads no command; during a change
+            // it says wait and arms nothing.
+            if (filesForF2.TryReportStructuralChangeBusy())
             {
                 e.Handled = true;
                 return;
@@ -2769,6 +2828,14 @@ public partial class MainWindow : Window
     {
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
         {
+            // Plan 47 CB-46, 46-51b (#2190): a held Enter during a change says
+            // the busy sentence once a hold.
+            if (_viewModel.FileSidebar?.IsStructuralChangeRunning == true && ThisHoldSaidWait(e))
+            {
+                e.Handled = true;
+                return;
+            }
+
             SidebarMutationNameTextBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
             // W5-4 F3: focus leaves the field only on SUCCESS — a
             // failed rename keeps the field open with the reason in
