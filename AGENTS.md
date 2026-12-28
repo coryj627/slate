@@ -69,6 +69,10 @@ tests) disagree, the tests and the code win.
   `python scripts/a11y_trigger_ledger.py --write`. Without one, push:
   `windows.yml` fails on drift (`--check`) and prints each stale row with the
   generator's row under it; replace the `-` rows with the `+` rows.
+  Contracts 34 and 35 carry canvas and graph ledgers that list each event's
+  Mac and Windows sites and the Windows facts that build it. They are checked
+  the same way; rerun `python scripts/canvas_trigger_ledger.py --write` or
+  `python scripts/graph_trigger_ledger.py --write`.
 - A Windows test that reads a census-only path (a Mac source, or a plan or
   help document in `census-paths`) carries `[Trait("tier", "census")]` on its
   class, and so does every test that calls a helper that reads one.
