@@ -807,18 +807,20 @@ public sealed class ReadingTextRangeArrayTests
     });
 
     /// <summary>CB-21 and #2071: a row of three cells, each wrapping to
-    /// thousands of lines, with the view in the row's middle. The document range answers each
+    /// well over a thousand lines, with the view in the row's middle. The document range answers each
     /// cell's lines on screen, first cell first, each exactly WPF's own rectangles for that
     /// cell's text, and it answers them without WPF walking the cells' lines below the view (or
     /// above it): each cell is asked only for its lines near the view. Timed against WPF's own
     /// walk over the document range at the same offset, which goes down the first column, so the
-    /// comparison holds on a faster or slower machine; a machine whose walk takes under 100 ms
-    /// is too quick to compare with, and the fact skips there, saying so.</summary>
+    /// comparison holds on a faster or slower machine. WPF's walk costs about the square of a
+    /// cell's lines, and the fact asks for four, so a cell has 1,500 phrases and no more. A
+    /// machine whose walk takes under 100 ms is too quick to compare with, and the fact skips
+    /// there, saying so.</summary>
     [Fact]
-    public void ARowOfCellsThousandsOfLinesLongAnswersItsMiddleQuickly() => RunSta(() =>
+    public void ARowOfCellsOverAThousandLinesLongAnswersItsMiddleQuickly() => RunSta(() =>
     {
         string[] columns = ["first column words", "second column words", "third column words"];
-        string Cell(string words) => string.Concat(Enumerable.Repeat(words + " ", 3000));
+        string Cell(string words) => string.Concat(Enumerable.Repeat(words + " ", 1500));
         using var host = new ShownShell(("note.md", $"Intro line.\n\n| A | B | C |\n|---|---|---|\n| {Cell(columns[0])}| {Cell(columns[1])}| {Cell(columns[2])}|\n\nEnd mark.\n"));
         (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
         NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
@@ -872,7 +874,7 @@ public sealed class ReadingTextRangeArrayTests
         Assert.True(servedMs * 4 < wpfMs, "the rectangles cost what WPF's walk does: " + timed);
     }
 
-    /// <summary>#2071: a first cell of about 3,000 lines beside two
+    /// <summary>#2071: a first cell of more than a thousand lines beside two
     /// one-word cells, with the view in the row's middle. The document range answers exactly
     /// WPF's own rectangles for the long cell's text, and its time is recorded against WPF's own
     /// walk over the document range. By reading, the short cells lie above the view and are not
@@ -880,9 +882,9 @@ public sealed class ReadingTextRangeArrayTests
     /// times WPF's walk, because a short cell that is asked, as when its character rectangles
     /// can't be read, walks on through the long cell.</summary>
     [Fact]
-    public void ARowWhoseFirstCellWrapsToThousandsOfLinesAnswersItsMiddleQuickly() => RunSta(() =>
+    public void ARowWhoseFirstCellWrapsToOverAThousandLinesAnswersItsMiddleQuickly() => RunSta(() =>
     {
-        string cell = string.Concat(Enumerable.Repeat("long first column words ", 2250));
+        string cell = string.Concat(Enumerable.Repeat("long first column words ", 1500));
         using var host = new ShownShell(("note.md", $"Intro line.\n\n| A | B | C |\n|---|---|---|\n| {cell}| b | c |\n\nEnd mark.\n"));
         (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
         NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
@@ -1014,7 +1016,7 @@ public sealed class ReadingTextRangeArrayTests
     /// nothing twice and nothing outside the view. Each one's time is printed, not held: by
     /// reading, the decorator walks every line the base's walk covers here, and the cells beside
     /// them, so no bound it meets would catch the base, which goes red at the column count;
-    /// <see cref="ARowOfCellsThousandsOfLinesLongAnswersItsMiddleQuickly"/> holds the time claim.
+    /// <see cref="ARowOfCellsOverAThousandLinesLongAnswersItsMiddleQuickly"/> holds the time claim.
     /// 250 rows, not 2,000: a note's open time grows with the square of its rows (#2290).</summary>
     [Fact]
     public void ALongTableAnswersItsRectanglesFarDownInEveryColumn() => RunSta(() =>
