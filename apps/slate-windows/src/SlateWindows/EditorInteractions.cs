@@ -2526,12 +2526,14 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         // Open source off while the button is still bound to this command, so
         // the keys move first, into the editor under the target's name. If
         // that order moves, ClosingSurfaceKeysTests' Discard fact goes red.
-        WorkspaceItemState pressedOn = _tab.Item;
+        // The document, not the item, says whether an open replaced the note: a
+        // rename that arrives while the prompt is up changes the item alone.
+        ICSharpCode.AvalonEdit.Document.TextDocument? pressedOn = _tab.EditorDocument;
         System.ComponentModel.PropertyChangedEventHandler renamed = (_, e) =>
         {
             if (string.Equals(e.PropertyName, nameof(WorkspaceTabViewModel.EditorDocument), StringComparison.Ordinal)
                 && IsPopoverOpen
-                && _tab.Item != pressedOn)
+                && !ReferenceEquals(_tab.EditorDocument, pressedOn))
             {
                 ClosePopover(requestFocus: false);
             }
@@ -2560,7 +2562,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         }
 
         bool refusedAtThePrompt = _tab.IsDirty
-            && _tab.Item == pressedOn
+            && ReferenceEquals(_tab.EditorDocument, pressedOn)
             && !string.Equals(_tab.Path, path, StringComparison.OrdinalIgnoreCase);
         if (!refusedAtThePrompt)
         {
