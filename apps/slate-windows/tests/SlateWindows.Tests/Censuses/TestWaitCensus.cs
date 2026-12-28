@@ -2884,14 +2884,22 @@ public sealed class TestWaitCensus
     /// unit project. The gate's project calls none of the other three; it
     /// held 51 Thread.Sleep then and 36 after its own sweep (plan 47 CB-7),
     /// most of them the pause of a poll. Plan 47's 46-43a turned six of
-    /// HotExitTests' pumps into waits on a seam, which left 28 PumpFor, so
-    /// that floor sits two below the count, as it did at 32. Fewer means the
-    /// rule lost sight of that name, not that the project waits less.</summary>
+    /// HotExitTests' pumps into waits on a seam, which left 28 PumpFor. The
+    /// dispatcher facts' eight pumps after a drain became waits for the
+    /// epoch watch's next check, and four more of HotExitTests' became waits
+    /// on the store's asked calls, which left 16, so that floor sits two
+    /// below the count, as it did at 28. Three rescan drains became waits on
+    /// a scheduler's fixed point, three Thread.Sleep fewer, so that floor
+    /// moves down three; two citation drains became waits on their leaf's
+    /// publish, and the history and sync drains traded a counted loop for a
+    /// poll, two Task.Delay fewer, so that floor moves down two. Fewer means
+    /// the rule lost sight of that name, not that the project waits
+    /// less.</summary>
     private static readonly (string Project, string Name, int Calls)[] DelayCallsAtLeast =
     [
-        (UnitProject, "Thread.Sleep", 60),
-        (UnitProject, "Task.Delay", 39),
-        (UnitProject, "PumpFor", 26),
+        (UnitProject, "Thread.Sleep", 57),
+        (UnitProject, "Task.Delay", 37),
+        (UnitProject, "PumpFor", 14),
         (UnitProject, "RunDispatcherFor", 4),
         (GateProject, "Thread.Sleep", 33),
     ];
@@ -2901,28 +2909,17 @@ public sealed class TestWaitCensus
     /// colon, what it holds. The census first read 80 sites here, on
     /// 2026-11-16, and the sweep that followed (plan 47 CB-6) left 67. Read
     /// with arrow-bodied helpers counted, the list held 68 on 2026-11-16:
-    /// 26 Thread.Sleep, 8 Task.Delay and 34 fixed pumps. An entry that names
-    /// a missing seam stays until the product has one.</summary>
+    /// 26 Thread.Sleep, 8 Task.Delay and 34 fixed pumps. Plan 47's 46-34
+    /// gave nineteen entries a state to wait on: the epoch watch's next
+    /// check, the hot-exit store's asked calls, a citation leaf's own
+    /// publish, and the history, sync, graph and Connections schedulers'
+    /// published fixed point. An entry that names a missing seam stays until
+    /// the product has one.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] UnitFixedDelays =
     [
-        ("AccessibilityNotificationDispatcherTests.cs", "AfterExpiryALineWaitsForTheProviderInsteadOfBeingLost", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "AProviderThatConnectsFirstHoldsTheQueueUntilTheAdvise", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "AProviderThatIsNeverAdvisedDrainsThreeSecondsAfterItConnects", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "LinesPostedDuringTheHoldAreQueuedAndNoneIsRaised", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "AHoldThatRunsOutWhileAClientListensDeliversAndSaysSo", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "ARestartedReaderWaitsForItsOwnAdviseNotTheOldHold", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "AfterDoneALineWaitsWhileReadinessRegressesAndOneTickDeliversIt", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
         ("AccessibilityNotificationDispatcherTests.cs", "AQueuedLineIsDroppedThirtySecondsAfterItsPostNeverRaisedLate", 1,
-            "late-arrival: the stopped poll ticks no more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "EachQueuedLineExpiresAtItsOwnDeadlineNeverTheWholeQueue", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
+            "late-arrival: 600 ms, over two poll intervals, pass with the tick count unchanged; the count standing still "
+            + "is the claim, so no state could end the wait"),
         ("AccessibilityNotificationDispatcherTests.cs", "TheLaunchWindowStartsAtTheFirstFrameNotAtConstruction", 1,
             "deliberate-hold: 250 ms of start-up pass before the first frame, and the launch clock still reads zero"),
         ("BasesExportTests.cs", "AnExportInsideTheVaultIsAnEchoAndSpeaksOnce", 1,
@@ -2934,17 +2931,14 @@ public sealed class TestWaitCensus
             "deliberate-hold: a millisecond for events to land between the register and the unregister"),
         ("Censuses/CanonicalHighlightCensus.cs", "LoadedCoordinatorQuiescesAndRefreshesForEditScrollAndResize", 2,
             "late-arrival: 160 ms after a refresh settles no further refresh comes"),
-        ("CitationAsyncInterleavingTests.cs", "QuiesceAsync", 1, "quiesce: 40 drains of the seed and both leaves"),
-        ("CitationAsyncInterleavingTests.cs", "AFailedSeedStopsBothLeavesReadingCoreNotJustTheBibliography", 1,
-            "quiesce: 40 drains of the leaf, then no row has been resolved"),
-        ("CitationAsyncInterleavingTests.cs", "AReloadPublishesTheClearBeforeTheNewReadLands", 1,
-            "quiesce: 40 drains of the leaf, so the first load's publications are all in before they are counted"),
+        ("CitationAsyncInterleavingTests.cs", "QuiesceAsync", 1,
+            "quiesce: 40 drains of the seed and both leaves; the leaves publish to the test host's context, which runs a "
+            + "post on the pool, so no barrier orders behind a publish, and its ten callers read different end states"),
         ("EditorPopoverOutsideChangeTests.cs", "AwayAndBack", 1,
             "timeout-under-test: away past ForegroundRescanRoute.MinimumAway (2 s), so the return runs what waited"),
         ("EditorPopoverOutsideChangeTests.cs", "EveryRunReasonKeepsThePopover", 1,
             "timeout-under-test: past the open scan's 5 s Foreground cooldown, so the Foreground run is not skipped; "
             + "the lifecycle's scan clock has no seam the shown window's bench reaches"),
-        ("HistoryAsyncInterleavingTests.cs", "QuiesceAsync", 1, "quiesce: 10 drains, since a drained body can queue follow-up work"),
         ("HotExitTests.cs", "AChangedSnapshotIsWrittenAfterTheDebounce", 1,
             "late-arrival: 200 ms into the fact's own 5 s debounce the second edit is not written"),
         ("HotExitTests.cs", "ALateDiscardNeverReKeepsTheTextItDiscarded", 1, "late-arrival: after the discard resolves nothing keeps the text again"),
@@ -2952,19 +2946,14 @@ public sealed class TestWaitCensus
             "late-arrival: with the fence held, and after its release, the discarded text is not stored"),
         ("HotExitTests.cs", "AStaleEntryEqualToTheFileRestoresUnsavedAndStaysKept", 1, "late-arrival: the restored entry is not retired"),
         ("HotExitTests.cs", "AnOlderClaimsOutcomeNeverForgetsTheNewerClaim", 1,
-            "deliberate-hold: a gap between the episode's end and the next edit while the first claim is held"),
-        ("HotExitTests.cs", "AnOlderClaimsOutcomeNeverForgetsTheNewerClaim", 1,
-            "timeout-under-test: past the writer's debounce, so the second claim is issued"),
-        ("HotExitTests.cs", "AnOlderClaimsOutcomeNeverForgetsTheNewerClaim", 1,
-            "late-arrival: the older claim's outcome arrives and the newer claim stays"),
+            "late-arrival: the newer claim stays after the older claim's outcome; the window guards that nothing follows "
+            + "the outcome, and what does not happen has no state to wait on"),
         ("HotExitTests.cs", "ASessionEndFlushClaimsAsTheTabsOwnClaim", 1, "late-arrival: a refused claim stores nothing"),
         ("HotExitTests.cs", "PeersSharingAnOlderTextMakeOneRecoveredNoteUnderAFreeName", 2,
             "distinct-timestamp: the three kept entries need different times"),
-        ("HotExitTests.cs", "AClaimForAReaderEndedEpisodeIsRetired", 1, "deliberate-hold: the claim stays held while the reader ends the episode"),
         ("HotExitTests.cs", "AnOldClaimsLateOutcomeNeverCountsForANewOne", 1,
-            "deliberate-hold: a gap between the episode's end and the next edit while the old write is held"),
-        ("HotExitTests.cs", "AnOldClaimsLateOutcomeNeverCountsForANewOne", 1,
-            "late-arrival: the old write's outcome arrives and the new text stays stored"),
+            "late-arrival: the new text stays stored after the old write's outcome; the window guards that nothing "
+            + "follows the outcome, and what does not happen has no state to wait on"),
         ("HotExitTests.cs", "ARefusedDiscardKeepsTheWriterFencedUntilItResolves", 1, "late-arrival: the fenced writer stores no later edit"),
         ("HotExitTests.cs", "ADiscardedUnkeptTabEditedLaterIsKept", 1, "late-arrival: after the discard resolves no entry is stored"),
         ("HotExitTests.cs", "ASessionEndThatIgnoresCancelAbandons", 1, "late-arrival: after the session ends no retirement runs"),
@@ -2973,16 +2962,16 @@ public sealed class TestWaitCensus
         ("ExitWatchTests.cs", "SlowCleanUp", 1,
             "timeout-under-test: an exit handler that outlasts ExitWatch.SlowHandler, so the watch names it"),
         ("PanelWorkSchedulerTests.cs", "Run", 1, "deliberate-hold: the compute body is held for the delay its caller asks"),
-        ("RescanTests.cs", "TheHistoryPanelReloadsAfterARescan", 1, "quiesce: 20 turns of both queues, then no history load has run"),
-        ("RescanTests.cs", "Settle", 2, "quiesce: counted turns of both queues, in one fact's own Settle and in the harness's"),
-        ("RescanTests.cs", "DependentsHarness", 1, "quiesce: 20 turns of both queues before the harness is handed over"),
-        ("RescanTests.Round5.cs", "TheGraphAndConnectionsProbesAreTwoOperationsAtTheSeam", 1,
-            "quiesce: 20 turns of both queues after the graph tab opens"),
-        ("SaveChainAdmissionTests.cs", "Settle", 1, "quiesce: 20 pumped turns, for a fact that asserts nothing happened"),
+        ("RescanTests.cs", "Settle", 2,
+            "quiesce: counted turns of both queues, in TheGraphProbesAfterARescan's own Settle, whose fact asserts a probe "
+            + "count never rises twice, and in the harness's, which 76 sites across the rescan facts call; no one scheduler "
+            + "holds what those sites settle, and they are not given a state one by one here"),
+        ("SaveChainAdmissionTests.cs", "Settle", 1,
+            "quiesce: 20 pumped turns in the harness's Settle, which 36 sites call; no one scheduler holds what those sites "
+            + "settle, and they are not given a state one by one here"),
         ("StaThreadTests.cs", "Late", 1,
             "deliberate-hold: the runner starts its wait a second late, through the after-start seam"),
         ("Support/ExitWatch.cs", "WatchTheExit", 1, "watchdog: the exit watch notes a process still alive after its wait"),
-        ("SyncDiagnosticsAsyncTests.cs", "QuiesceAsync", 1, "quiesce: 10 drains of the panel"),
         ("SyncDiagnosticsLifecycleTests.cs", "ABlockingUiHopNeverStallsTheWatcherTeardown", 1,
             "timeout-under-test: past the injected 150 ms marker debounce, so the fire is in flight"),
         ("SyncMarkerWatcherTests.cs", "ARootMarkerCreationFiresOnceAfterTheQuietPeriod", 1,
