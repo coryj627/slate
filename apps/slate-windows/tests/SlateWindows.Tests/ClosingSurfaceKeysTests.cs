@@ -288,6 +288,19 @@ public sealed class ClosingSurfaceKeysTests
             },
             AtThePromptToo.Rename);
 
+    /// <summary>#2129: the preview closes before an open only when the open replaces nothing,
+    /// by the workspace's own rule for one note. On a volume that tells case apart, a.md and
+    /// A.md are two notes: opening one from the other replaces the tab's note and can ask
+    /// about its unsaved changes, so the preview stays open for it.</summary>
+    [Theory]
+    [InlineData("a.md", true)]
+    [InlineData("A.md", false)]
+    [InlineData("b.md", false)]
+    public void OnlyTheWorkspacesSameNoteClosesThePreviewBeforeItsOpen(string target, bool same) =>
+        Assert.Equal(
+            same,
+            EditorInteractionCoordinator.OpensTheNoteItself(new WorkspaceItemState(WorkspaceItemKind.Markdown, "a.md"), target));
+
     /// <summary>#2129: Open source pressed again while its open is under way. The window is
     /// enabled while a Save pumps, so a held Enter can press it again there. The host cannot
     /// press inside Save's own pump on cue, so it presses inside the prompt's answer, which

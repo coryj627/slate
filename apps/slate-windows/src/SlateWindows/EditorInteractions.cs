@@ -2511,7 +2511,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     /// popover, as the close before the open did.</summary>
     private void OpenTheCheckedTarget(string path)
     {
-        if (string.Equals(_tab.Path, path, StringComparison.OrdinalIgnoreCase))
+        if (OpensTheNoteItself(_tab.Item, path))
         {
             ClosePopover(requestFocus: false);
             _navigate(new EditorNavigationRequest(path, null, null));
@@ -2569,6 +2569,11 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             ClosePopover(requestFocus: false);
         }
     }
+
+    /// <summary>#2129: whether opening <paramref name="path"/> from
+    /// <paramref name="shown"/> replaces nothing and meets no prompt.</summary>
+    internal static bool OpensTheNoteItself(WorkspaceItemState shown, string path) =>
+        string.Equals(shown.Path, path, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>CB-38c C2-1 (Codex round 2): whether the popover still points
     /// where the press pointed. The card's own Open source or Jump to source
