@@ -52,6 +52,7 @@
     "collection SlateWindows.Panels.NotePropertiesViewModel.Load Rows": "guard: TasksReviewLeafBody, CitationsLeafBody, SearchOverlay, TemplatePickerOverlay, MoveToOverlay, CanvasCardPickerOverlay, ContentPaneBorder",
     "collection SlateWindows.Panels.NotePropertiesViewModel.PublishProperties Rows": "PropertiesLandingTests.AnEnterCommitLandsOnTheSamePropertysEditor",
     "collection SlateWindows.Panels.PropertyRowViewModel.RebuildItems Items": "PropertiesLandingTests.RemovingAListItemLandsOnTheRemoveNowInItsPlace",
+    "collection SlateWindows.Panels.RightPanePanelsViewModel.KeepRows rows": "RightPaneNoticeLandingTests.AReseatKeepsTheKeysOnTheReadersRow",
     "collection SlateWindows.Panels.RightPanePanelsViewModel.NoteChanged Backlinks": "guard: BacklinksLeafBody",
     "collection SlateWindows.Panels.RightPanePanelsViewModel.NoteChanged DoneTasks": "guard: TasksLeafBody",
     "collection SlateWindows.Panels.RightPanePanelsViewModel.NoteChanged Embeds": "guard: EmbedsLeafBody",

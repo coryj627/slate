@@ -565,8 +565,8 @@ impl VaultSession {
     /// The seat, within `bound` when there is one (the design §4 step 2):
     /// cancellable, and a seat poisoned by a panic inside a read is
     /// recovered, its connection retired, and its poison cleared, so one
-    /// panic does not send every later read through the recovery (the
-    /// spec's red team, m3). The read waits in the seat's line (#2186):
+    /// panic does not send every later read through the recovery.
+    /// The read waits in the seat's line (#2186):
     /// it tries the seat only when it has the turn, and its place, dropped
     /// on every way out, passes the turn on.
     fn take_read_seat(

@@ -37,6 +37,16 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
     private int _requestId;
     private string? _path;
     private string? _announcedPath;
+
+    /// <summary>Plan 47 CB-46 (#1989): the request a re-seat's follow made.
+    /// Its publish says no count of its own.</summary>
+    private int _mutedRequestId;
+
+    /// <summary>Plan 47 CB-46 (#1989): the request a re-seat's follow made
+    /// under the note's own spelling. Its publish keeps the rows when they
+    /// come back as they are (<see cref="ShowsRowsFor"/>). No request has
+    /// the id -1.</summary>
+    private int _sameNoteRequestId = -1;
     private bool _isLoading;
     private string? _loadError;
 
@@ -115,6 +125,10 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
     /// raced.</summary>
     internal Action? InterleaveForTests { get; set; }
 
+    /// <summary>Test seam: runs on the worker before the read, where a
+    /// fact holds a read while the note leaves the disk.</summary>
+    internal Action? ReadHookForTests { get; set; }
+
     internal int RequestIdForTests => _requestId;
 
     /// <summary>WB-23 (#1314): how many handlers <see cref="RowsPublished"/>
@@ -148,6 +162,35 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
         Refresh();
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat found the note on screen
+    /// back on disk, in place, under a new spelling (<c>Ghost.md</c> is back
+    /// as <c>ghost.md</c>) or under its own, perhaps with other content. It
+    /// is not the identity change contract 3 clears for: the generation
+    /// moves, so work started before the follow cannot publish, and the rows
+    /// stay until the follow's publish replaces them, which raises
+    /// <see cref="RowsPublishing"/> first, so a host restores the reader's
+    /// row. Under the note's own spelling, rows that come back as they are
+    /// stay as they are, and the reader's row is the same row. The follow's
+    /// own load says no count.
+    /// Whether the count was said goes with the note: said for the old
+    /// spelling, no later publish says it again; never said, the next
+    /// publish that is not the follow's says it. A follow from a spelling
+    /// the leaf is not on does nothing.</summary>
+    public void FollowReseat(string from, string to)
+    {
+        if (!string.Equals(_path, from, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _path = to;
+        Interlocked.Increment(ref _generation);
+        _announcedPath = string.Equals(_announcedPath, from, StringComparison.Ordinal) ? to : null;
+        // The request Refresh is about to make.
+        _mutedRequestId = _requestId + 1;
+        _sameNoteRequestId = string.Equals(from, to, StringComparison.Ordinal) ? _mutedRequestId : -1;
+        Refresh();
+    }
+
     /// <summary>
     /// A note was written. Re-read only when it is the note on screen.
     ///
@@ -167,6 +210,25 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
         }
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): the note on screen left the disk.
+    /// Rows the leaf shows stay until a follow, a note change or a save
+    /// reads the note again: a read still out is retired by its request
+    /// id, so one that met the missing note cannot publish the list empty,
+    /// and the leaf stops loading. A leaf with no rows lets its read land.
+    /// Nothing is said, and whether the count was said is kept.</summary>
+    public void NoteLeftDisk(string path)
+    {
+        if (IsShutDown
+            || !string.Equals(path, _path, StringComparison.Ordinal)
+            || !IsLoading
+            || Rows.Count == 0)
+        {
+            return;
+        }
+        Interlocked.Increment(ref _requestId);
+        IsLoading = false;
+    }
+
     /// <summary>Re-read the CURRENT path (post-save funnel, explicit
     /// reload). Same generation, new requestId.</summary>
     public void Refresh()
@@ -180,6 +242,7 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
         IsLoading = true;
         StartWork(() =>
         {
+            ReadHookForTests?.Invoke();
             try
             {
                 var references = _session.ListCitationsInFile(path);
@@ -276,16 +339,26 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
         {
             return;
         }
+        // Plan 47 CB-46 (#1989): a follow under the note's own spelling that
+        // finds the rows as they are keeps them, with no rebuild, so the
+        // reader's row is the same row.
+        bool keep = loadError is null
+            && requestId == _sameNoteRequestId
+            && ShowsRowsFor(references, rendered);
         // #1098: the pre-clear signal — the rows (and their containers)
         // are still alive here, so a host can record whether the list
         // owned keyboard focus BEFORE the rebuild destroys the focused
         // container and WPF ejects focus to the window root.
-        RowsPublishing?.Invoke(this, EventArgs.Empty);
-        Rows.Clear();
+        if (!keep)
+        {
+            RowsPublishing?.Invoke(this, EventArgs.Empty);
+            Rows.Clear();
+        }
         if (loadError is null)
         {
             References = references;
-            for (int i = 0; i < references.Length; i++)
+            // Kept rows are in place; after the clear, every row is added.
+            for (int i = Rows.Count; i < references.Length; i++)
             {
                 Rows.Add(rendered is null
                     ? CitationRowViewModel.Placeholder(references[i])
@@ -312,13 +385,16 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
         // again here. When a handler's sheet says the count in its own
         // sentence the leaf's is not posted: NVDA cancels speech for the
         // sheet's High line, and the leaf's count was cut off under it.
-        // The path counts as said either way.
+        // The path counts as said either way. A re-seat's follow says no
+        // count of its own (#1989): its publish leaves the path unsaid
+        // unless the sheet said it.
         if (loadError is null
             && Rows.Count > 0
             && !IsShutDown
             && generation == Interlocked.Read(ref _generation)
             && requestId == _requestId
-            && !string.Equals(_announcedPath, path, StringComparison.Ordinal))
+            && !string.Equals(_announcedPath, path, StringComparison.Ordinal)
+            && (published.CountSaidBySheet || requestId != _mutedRequestId))
         {
             _announcedPath = path;
             if (!published.CountSaidBySheet)
@@ -328,9 +404,27 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
         }
     }
 
-    /// <summary>Raised once per publish, BEFORE the rows are rebuilt —
-    /// the previous rows are still in place (#1098: the host samples
-    /// focus ownership here, while the focused container exists).</summary>
+    /// <summary>Plan 47 CB-46 (#1989): whether the rows show
+    /// <paramref name="references"/> as this publish would: the same sites in
+    /// the same order, each showing and saying the same text. The generated
+    /// record compares a site's cited items as an array, by reference, so the
+    /// record is compared with the fresh array in it, and the arrays by their
+    /// items.</summary>
+    private bool ShowsRowsFor(CitationReference[] references, RenderedCitation[]? rendered) =>
+        Rows.Count == references.Length
+        && Rows.Select((kept, i) => (Kept: kept, Fresh: rendered is null
+                ? CitationRowViewModel.Placeholder(references[i])
+                : CitationRowViewModel.FromRendered(references[i], rendered[i])))
+            .All(row => (row.Kept.Reference with { Citations = row.Fresh.Reference.Citations }) == row.Fresh.Reference
+                && row.Kept.Reference.Citations.AsSpan().SequenceEqual(row.Fresh.Reference.Citations)
+                && string.Equals(row.Kept.DisplayText, row.Fresh.DisplayText, StringComparison.Ordinal)
+                && string.Equals(row.Kept.AutomationName, row.Fresh.AutomationName, StringComparison.Ordinal)
+                && row.Kept.CanExpand == row.Fresh.CanExpand);
+
+    /// <summary>Raised once per publish that rebuilds the rows, before the
+    /// rebuild, while the previous rows are in place (#1098: the host
+    /// samples focus ownership here, while the focused container exists).
+    /// A follow's publish that keeps the rows raises nothing (#1989).</summary>
     internal event EventHandler? RowsPublishing;
 
     /// <summary>Raised once per publish, after the rows and references

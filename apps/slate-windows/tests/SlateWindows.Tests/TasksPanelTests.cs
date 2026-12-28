@@ -1574,6 +1574,107 @@ public sealed class TasksPanelTests : IDisposable
         }
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): a note deleted outside Slate keeps its
+    /// side lists, as its tab keeps its text. A task toggled on a kept row is
+    /// refused: core reads the file before it writes, so nothing is written
+    /// and no file comes back. The reader hears the existing failure sentence
+    /// once, and the lists keep their rows.</summary>
+    [Fact]
+    public void AToggleOnAKeptRowOfANoteGoneFromDiskIsRefusedAndWritesNothing()
+    {
+        var announced = new List<A11yEvent>();
+        using var workspace = new WorkspaceViewModel(
+            _session,
+            _fixture.Root,
+            () => [],
+            announced.Add,
+            startInteractionBackgroundWork: false);
+        workspace.OpenPath("todo.md");
+        WorkspaceTabViewModel tab = Assert.IsType<WorkspaceTabViewModel>(workspace.ActiveGroup.ActiveTab);
+        PumpDispatcherUntil(
+            () => workspace.Panels.Outline.Count > 0 && workspace.Panels.OpenTasks.Count == 3,
+            "premise: the note's outline and tasks never loaded");
+        NoteTaskRowViewModel row = workspace.Panels.OpenTasks.First(r => r.Task.Text == "first open");
+        Assert.Single(workspace.Panels.DoneTasks);
+        int outline = workspace.Panels.Outline.Count;
+        string file = Path.Combine(_fixture.Root, "todo.md");
+        File.Delete(file);
+        workspace.InvalidatePath("todo.md");
+        Assert.True(tab.IsMissingFromDisk);
+        Assert.Same(row, workspace.Panels.OpenTasks[0]);
+        announced.Clear();
+
+        workspace.Panels.ToggleTask(row);
+        PumpDispatcherUntil(
+            () => announced.OfType<A11yEvent.TaskToggleFailed>().Any(),
+            () => "the refusal never announced; announced: " + AnnouncementDump(announced));
+        Assert.False(tab.IsTaskToggleInFlight);
+
+        A11yEvent.TaskToggleFailed failed = Assert.Single(announced.OfType<A11yEvent.TaskToggleFailed>());
+        Assert.StartsWith(
+            "Task could not be toggled",
+            SlateUniffiMethods.A11yRender(failed).Text,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(announced, e => e is A11yEvent.TaskToggled or A11yEvent.TaskToggledUnindexed or A11yEvent.TaskToggleConflict);
+        Assert.False(File.Exists(file), "the refused toggle wrote the note back");
+        Assert.Same(row, workspace.Panels.OpenTasks[0]);
+        Assert.Equal(3, workspace.Panels.OpenTasks.Count);
+        Assert.Single(workspace.Panels.DoneTasks);
+        Assert.Equal(outline, workspace.Panels.Outline.Count);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a note that leaves the disk keeps
+    /// its task rows until a re-seat follows it, with a save's tasks read
+    /// still out. The read is held before its query; the note is deleted
+    /// and its tab marked missing; then the read goes on and meets no
+    /// note, and nothing of it is published: the rows stay, the reader's
+    /// row is the same row, and the leaf is not left loading.</summary>
+    [Fact]
+    public void ATasksReadOutWhenTheNoteLeavesTheDiskKeepsTheRows()
+    {
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using var workspace = new WorkspaceViewModel(
+                _session,
+                _fixture.Root,
+                () => [],
+                announced.Add,
+                startInteractionBackgroundWork: true);
+            workspace.OpenPath("todo.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => workspace.Panels.OpenTasks.Count == 3 && workspace.Panels.TasksEmptyMessage is null),
+                "premise: the note's tasks never loaded");
+            NoteTaskRowViewModel reader = workspace.Panels.OpenTasks[0];
+            using var held = new HeldWork(hook => workspace.Panels.TasksInterleaveForTests = hook, Parks.Bound);
+            try
+            {
+                tab.Text += "\nMore.\n";
+                workspace.SaveActiveCommand.Execute(null);
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the save's tasks read never reached its hold");
+                Assert.Equal("Loading tasks…", workspace.Panels.TasksEmptyMessage);
+                _session.DeleteFile("todo.md");
+                workspace.InvalidatePath("todo.md");
+                Assert.True(tab.IsMissingFromDisk);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(workspace.Panels.WhenPublishedAsync());
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal(3, workspace.Panels.OpenTasks.Count);
+            Assert.Single(workspace.Panels.DoneTasks);
+            Assert.Same(reader, workspace.Panels.OpenTasks[0]);
+            Assert.Null(workspace.Panels.TasksEmptyMessage);
+        }, TimeSpan.FromSeconds(60), "The tasks read fixture timed out.");
+    }
+
     private static void PumpDispatcherUntil(Func<bool> condition, string reason) =>
         PumpDispatcherUntil(condition, () => reason);
 

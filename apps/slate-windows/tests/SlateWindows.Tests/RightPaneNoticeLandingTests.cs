@@ -348,6 +348,251 @@ public sealed class RightPaneNoticeLandingTests
         Assert.Empty(host.Announced);
     });
 
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat respells the active note in
+    /// place, in the shipped window, with the keys on the third row of the
+    /// backlinks or the outline leaf. The note's file is renamed by case
+    /// outside Slate and the session's scan takes it; the re-seat moves the
+    /// tab and the leaves, whose rows come back the same, so the keys stay on
+    /// the reader's row: no focus change, or one onto that row, never the
+    /// window. Volume-probed: the two spellings are one file only where the
+    /// volume folds case.</summary>
+    [Theory]
+    [InlineData("backlinks")]
+    [InlineData("outline")]
+    public void AReseatKeepsTheKeysOnTheReadersRow(string leaf) => RunSta(() =>
+    {
+        using var host = new ShownShell(
+            ("host.md", "# One\n\n## Two\n\n## Three\n\n## Four\n"),
+            ("a.md", "A links to [[host]].\n"),
+            ("b.md", "B links to [[host]].\n"),
+            ("c.md", "C links to [[host]].\n"),
+            ("d.md", "D links to [[host]].\n"));
+        File.WriteAllText(Path.Combine(host.Root, "Probe-Case.tmp"), "p");
+        bool aliasing = File.Exists(Path.Combine(host.Root, "probe-case.tmp"));
+        File.Delete(Path.Combine(host.Root, "Probe-Case.tmp"));
+        if (!aliasing)
+        {
+            return;
+        }
+
+        WorkspaceViewModel workspace = host.Workspace;
+        RightPanePanelsViewModel panels = workspace.Panels;
+        workspace.OpenPath("host.md");
+        WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+        workspace.ActiveLeaf = WorkspaceViewModel.Leaves.Single(option => option.Id == leaf);
+        workspace.IsRightPaneVisible = true;
+        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
+        host.Settle();
+        ListBox list = Assert.IsType<ListBox>(host.Shell.FindName(leaf == "backlinks" ? "PanelBacklinksList" : "PanelOutlineList"));
+        Assert.True(list.Items.Count >= 4, $"premise: the {leaf} leaf shows {list.Items.Count} rows");
+        string reader = RowName(list.Items[2]);
+        list.SelectedIndex = 2;
+        host.Settle();
+        ListBoxItem before = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromIndex(2));
+        Assert.True(before.Focus(), "premise: the third row refused the keys.");
+        host.Settle();
+        File.Move(Path.Combine(host.Root, "host.md"), Path.Combine(host.Root, "Host.md"));
+        using (var cancel = new CancelToken())
+        {
+            host.Session.ScanInitial(cancel);
+        }
+
+        workspace.InvalidatePath("host.md");
+        host.Settle();
+        Assert.Same(before, Keyboard.FocusedElement);
+        List<IInputElement> changes = host.RecordFocusChanges();
+
+        workspace.ReseatMissingTabs();
+        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
+        host.Settle();
+
+        Assert.Equal("Host.md", tab.Path);
+        Assert.Equal("Host.md", panels.NotePath);
+        ListBoxItem after = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromIndex(2));
+        Assert.Equal(reader, RowName(list.Items[2]));
+        Assert.Same(after, Keyboard.FocusedElement);
+        Assert.DoesNotContain(changes, change => ReferenceEquals(change, host.Shell));
+        Assert.True(
+            changes.Count == 0 || (changes.Count == 1 && ReferenceEquals(changes[0], after)),
+            $"the keys moved {changes.Count} times: {string.Join(", ", changes.Select(change => change.GetType().Name))}");
+    });
+
+    private static string RowName(object row) => row switch
+    {
+        BacklinkRowViewModel backlink => backlink.AutomationName,
+        OutlineRowViewModel heading => heading.AutomationName,
+        _ => row.ToString() ?? string.Empty,
+    };
+
+    /// <summary>Plan 47 CB-46 (#1989): the same re-seat in the shipped
+    /// window, with the keys inside the Embeds leaf's second card, on the
+    /// Jump to source button of an image. The first card is a note that
+    /// nests the same image. Each fresh resolution holds the image's bytes
+    /// and the nested embeds in new arrays. With the same content each card
+    /// stays the same row, the image's card stays open, and the keys stay
+    /// on its button: no focus change, or one onto that button. With the
+    /// image's bytes changed before the re-seat, the list is republished as
+    /// on main: both cards are new, and the image's holds the new bytes.
+    /// Volume-probed: the two spellings are one file
+    /// only where the volume folds case.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReseatKeepsTheKeysInsideALaterEmbedCardThatHoldsAnImage(bool imageChanged) => RunSta(() =>
+    {
+        using var host = new ShownShell(
+            ("host.md", "# Host\n\n![[a]]\n\n![[pic.png]]\n"),
+            ("a.md", "A holds ![[pic.png]] inside.\n"));
+        File.WriteAllText(Path.Combine(host.Root, "Probe-Case.tmp"), "p");
+        bool aliasing = File.Exists(Path.Combine(host.Root, "probe-case.tmp"));
+        File.Delete(Path.Combine(host.Root, "Probe-Case.tmp"));
+        if (!aliasing)
+        {
+            return;
+        }
+
+        File.WriteAllBytes(Path.Combine(host.Root, "pic.png"), Png(0x40));
+        using (var cancel = new CancelToken())
+        {
+            host.Session.ScanInitial(cancel);
+        }
+
+        WorkspaceViewModel workspace = host.Workspace;
+        RightPanePanelsViewModel panels = workspace.Panels;
+        workspace.OpenPath("host.md");
+        workspace.ActiveLeaf = WorkspaceViewModel.Leaves.Single(option => option.Id == "embeds");
+        workspace.IsRightPaneVisible = true;
+        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
+        host.Settle();
+        Assert.Equal(2, panels.Embeds.Count);
+        EmbedRowViewModel note = panels.Embeds[0];
+        EmbedRowViewModel card = panels.Embeds[1];
+        Assert.Single(Assert.IsType<EmbedResolution.FullNote>(note.Resolution).Nested);
+        Assert.IsType<EmbedResolution.Image>(card.Resolution);
+        var cards = Assert.IsAssignableFrom<ItemsControl>(host.Body("PanelEmbedsList"));
+        Expander expander = ShownShell.Descendants(cards.ItemContainerGenerator.ContainerFromIndex(1)).OfType<Expander>().First();
+        Button jump = ShownShell.Descendants(expander).OfType<Button>()
+            .Single(button => AutomationProperties.GetName(button) == "Jump to source: pic.png");
+        Assert.True(expander.IsExpanded, "premise: the image's card is not open.");
+        Assert.True(jump.Focus(), "premise: the image's Jump to source button refused the keys.");
+        host.Settle();
+        File.Move(Path.Combine(host.Root, "host.md"), Path.Combine(host.Root, "Host.md"));
+        byte[] changed = Png(0xC0);
+        if (imageChanged)
+        {
+            File.WriteAllBytes(Path.Combine(host.Root, "pic.png"), changed);
+        }
+
+        using (var cancel = new CancelToken())
+        {
+            host.Session.ScanInitial(cancel);
+        }
+
+        workspace.InvalidatePath("host.md");
+        host.Settle();
+        Assert.Same(jump, Keyboard.FocusedElement);
+        List<IInputElement> changes = host.RecordFocusChanges();
+
+        workspace.ReseatMissingTabs();
+        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
+        host.Settle();
+
+        Assert.Equal("Host.md", panels.NotePath);
+        Assert.Equal(2, panels.Embeds.Count);
+        if (imageChanged)
+        {
+            Assert.NotSame(card, panels.Embeds[1]);
+            Assert.NotSame(note, panels.Embeds[0]);
+            Assert.Equal(changed, Assert.IsType<EmbedResolution.Image>(panels.Embeds[1].Resolution).Bytes);
+            return;
+        }
+
+        Assert.Same(card, panels.Embeds[1]);
+        Assert.Same(note, panels.Embeds[0]);
+        Assert.Same(expander, ShownShell.Descendants(cards.ItemContainerGenerator.ContainerFromIndex(1)).OfType<Expander>().First());
+        Assert.True(expander.IsExpanded, "the image's card closed.");
+        Assert.Same(jump, Keyboard.FocusedElement);
+        Assert.True(
+            changes.Count == 0 || (changes.Count == 1 && ReferenceEquals(changes[0], jump)),
+            $"the keys moved {changes.Count} times: {string.Join(", ", changes.Select(change => change.GetType().Name))}");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat that brings back one embed
+    /// changed among embeds that come back the same republishes every embed
+    /// card, as after a note change, so the leaf never shows kept cards beside
+    /// new ones: each card's images were decoded under its own batch's budget.
+    /// Notes, then an image whose bytes change, then a note. Volume-probed:
+    /// the two spellings are one file only where the volume folds
+    /// case.</summary>
+    [Fact]
+    public void AReseatWithOneChangedEmbedRepublishesEveryEmbed() => RunSta(() =>
+    {
+        using var host = new ShownShell(
+            ("host.md", "# Host\n\n![[a]]\n\n![[pic.png]]\n\n![[b]]\n"),
+            ("a.md", "A's own text.\n"),
+            ("b.md", "B's own text.\n"));
+        File.WriteAllText(Path.Combine(host.Root, "Probe-Case.tmp"), "p");
+        bool aliasing = File.Exists(Path.Combine(host.Root, "probe-case.tmp"));
+        File.Delete(Path.Combine(host.Root, "Probe-Case.tmp"));
+        if (!aliasing)
+        {
+            return;
+        }
+
+        File.WriteAllBytes(Path.Combine(host.Root, "pic.png"), Png(0x40));
+        using (var cancel = new CancelToken())
+        {
+            host.Session.ScanInitial(cancel);
+        }
+
+        WorkspaceViewModel workspace = host.Workspace;
+        RightPanePanelsViewModel panels = workspace.Panels;
+        workspace.OpenPath("host.md");
+        workspace.ActiveLeaf = WorkspaceViewModel.Leaves.Single(option => option.Id == "embeds");
+        workspace.IsRightPaneVisible = true;
+        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
+        host.Settle();
+        Assert.Equal(3, panels.Embeds.Count);
+        Assert.IsType<EmbedResolution.Image>(panels.Embeds[1].Resolution);
+        EmbedRowViewModel[] before = [.. panels.Embeds];
+        File.Move(Path.Combine(host.Root, "host.md"), Path.Combine(host.Root, "Host.md"));
+        byte[] changed = Png(0xC0);
+        File.WriteAllBytes(Path.Combine(host.Root, "pic.png"), changed);
+        using (var cancel = new CancelToken())
+        {
+            host.Session.ScanInitial(cancel);
+        }
+
+        workspace.InvalidatePath("host.md");
+        host.Settle();
+
+        workspace.ReseatMissingTabs();
+        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
+        host.Settle();
+
+        Assert.Equal("Host.md", panels.NotePath);
+        Assert.Equal(3, panels.Embeds.Count);
+        for (int index = 0; index < before.Length; index++)
+        {
+            Assert.False(
+                ReferenceEquals(before[index], panels.Embeds[index]),
+                $"the card at {index} was kept beside the changed image's new card");
+        }
+
+        Assert.Equal(changed, Assert.IsType<EmbedResolution.Image>(panels.Embeds[1].Resolution).Bytes);
+    });
+
+    /// <summary>A two-by-two PNG of one shade.</summary>
+    private static byte[] Png(byte shade)
+    {
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(System.Windows.Media.Imaging.BitmapSource.Create(
+            2, 2, 96, 96, PixelFormats.Bgra32, null, Enumerable.Repeat(shade, 16).ToArray(), 8)));
+        using var stream = new MemoryStream();
+        encoder.Save(stream);
+        return stream.ToArray();
+    }
+
     /// <summary>Codex round 5: a final notice holding the keys stops being a
     /// stop when its sentence turns to "Loading…" — a note switch, a save's
     /// refresh. It hands them to its list, the loading leaf's stop, before

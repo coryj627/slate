@@ -445,10 +445,22 @@ internal sealed partial class WorkspaceViewModel
             if (tabs.All(tab => string.Equals(tab.SavedContentHash, indexHash, StringComparison.Ordinal)))
             {
                 // Current: re-derive the staleness mark (a tab re-baselined
-                // since an earlier mark clears it).
+                // since an earlier mark clears it). The index holds the bytes
+                // of a tab owed the side leaves' follow: the shown one is
+                // followed, and the leaves read another's note when it is
+                // shown.
+                WorkspaceTabViewModel? owed = null;
                 foreach (WorkspaceTabViewModel tab in tabs)
                 {
                     tab.ApplyExternalStaleness(indexHash);
+                    if (_leafFollowsOwed.Remove(tab) && ReferenceEquals(tab, ActiveGroup.ActiveTab))
+                    {
+                        owed = tab;
+                    }
+                }
+                if (owed is not null)
+                {
+                    FollowReseatInTheLeaves(owed, owed.Path, owed.Path);
                 }
 
                 continue;
@@ -660,7 +672,11 @@ internal sealed partial class WorkspaceViewModel
                 (string Header, int Index)? baseColumn = tab.Base?.ReadersColumn;
                 if (respelled)
                 {
-                    tab.RetargetPath(stored);
+                    RetargetForReseat(tab, stored);
+                }
+                else
+                {
+                    FollowReseatInTheLeaves(tab, stored, stored);
                 }
 
                 // Codex PR 7 round 4, finding 1: through the workspace's
@@ -720,7 +736,11 @@ internal sealed partial class WorkspaceViewModel
 
             if (respelled)
             {
-                tab.RetargetPath(stored);
+                RetargetForReseat(tab, stored);
+            }
+            else
+            {
+                FollowReseatInTheLeaves(tab, stored, stored);
             }
 
             tab.ReplaceItemWithReadText(
@@ -891,7 +911,8 @@ internal sealed partial class WorkspaceViewModel
     /// its load as always). The editor interaction caches drop; every
     /// reading model that depends on other files re-projects (a memo hit
     /// when unchanged; the re-sync has no per-path delta); the history
-    /// panel reloads when its note changed; every open base re-runs (one
+    /// panel reloads when its note changed, unless it holds a missing
+    /// note's rows (<see cref="HistoryHoldsAMissingNotesRows"/>); every open base re-runs (one
     /// reopened above is not re-run twice) and every dashboard reloads; the
     /// graph probes (a STALE or Error graph recovers on an unchanged
     /// Refresh — finding 8). Returns how many publications failed.
@@ -954,6 +975,7 @@ internal sealed partial class WorkspaceViewModel
 
         if (History.Path is string historyPath
             && NormalizeWorkspacePath(historyPath) is { Length: > 0 } shown
+            && !HistoryHoldsAMissingNotesRows(shown)
             && ((touch is null || touch.Ungated
                     ? HistoryNoteChanged(shown, documents, indexed)
                     : documents.ReloadedOpenPaths.Contains(shown) || touch.Touches(shown))
@@ -1041,6 +1063,45 @@ internal sealed partial class WorkspaceViewModel
 
         return !indexed.TryGetValue(path, out IndexedPath entry)
             || !string.Equals(entry.Hash, History.HeadContentHash, StringComparison.Ordinal);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): whether the history panel shows rows
+    /// of a note that is missing: open, and marked missing from disk in every
+    /// tab on it. The list keeps the rows it shows while the note is gone
+    /// (<c>History.NoteLeftDisk</c>), and core keeps no version list for a
+    /// path that left the index, so the dependents do not reload it: the
+    /// reload would publish the list empty. A list whose load failed shows
+    /// its error in place of any rows, so it has none to keep: its reload
+    /// runs, and an explicit Refresh clears the error. The hold ends when a
+    /// tab holds the note on disk again, by a re-seat, a reopen that finds
+    /// the file or a save, or when the panel moves to another note. A reveal
+    /// of the leaf holds the same way
+    /// (<see cref="RefreshRevealedHistory"/>).</summary>
+    private bool HistoryHoldsAMissingNotesRows(string path)
+    {
+        if (History.DayGroups.Count == 0 || History.LoadError is not null)
+        {
+            return false;
+        }
+
+        bool open = false;
+        foreach (WorkspaceTabViewModel tab in Groups.SelectMany(group => group.Tabs))
+        {
+            if (!IsPathBacked(tab.Item)
+                || !string.Equals(NormalizeWorkspacePath(tab.Path), path, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!tab.IsMissingFromDisk)
+            {
+                return false;
+            }
+
+            open = true;
+        }
+
+        return open;
     }
 
     /// <summary>The Bases dependent: every open base document re-runs its

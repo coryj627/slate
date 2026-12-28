@@ -97,7 +97,17 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
     private string? _notePath;
     private string? _announcedOutlinePath;
     private int _loadGeneration;
+
+    /// <summary>Plan 47 CB-46 (#1989): the load generation a re-seat's
+    /// follow started; the outline's and the tasks' publications in it keep
+    /// the rows that come back the same.</summary>
+    private int _keptRowsGeneration = -1;
     private int _outlineRequestId;
+
+    /// <summary>Plan 47 CB-46 (#1989): the links read and the embeds
+    /// resolve it starts publish only while the id they started under is
+    /// the newest; a note that leaves the disk retires them by it.</summary>
+    private int _linksRequestId;
     private bool _isLoadingLinks;
     private bool _isLoadingOutline;
     private bool _isResolvingEmbeds;
@@ -435,6 +445,115 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
         LoadTasks(path, generation);
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat found the note on screen
+    /// back on disk, in place, under a new spelling (<c>Ghost.md</c> is back
+    /// as <c>ghost.md</c>) or under its own, perhaps with other content. The
+    /// leaves keep their rows and load the note over them: each list keeps
+    /// every row that
+    /// comes back the same, at its place, as the same row, so keys on it
+    /// never move (<see cref="KeepRows{T}"/>); the embeds keep their cards
+    /// only when every card comes back the same. The old spelling's link and
+    /// embed errors go; the outline's and the tasks' go when their loads
+    /// land, as on every load. The follow's own outline load says no count.
+    /// Whether the count was said goes with the note: a count said for the
+    /// old spelling is not said again for the new one, and a count never
+    /// said is said by the next load that announces one, a note change onto
+    /// the note. A follow from a spelling the leaves are not on does
+    /// nothing.</summary>
+    public void FollowReseat(string from, string to)
+    {
+        if (IsShutDown || !string.Equals(_notePath, from, StringComparison.Ordinal))
+        {
+            return;
+        }
+        NotePath = to;
+        int generation = Interlocked.Increment(ref _loadGeneration);
+        _keptRowsGeneration = generation;
+        RetireEmbedResolve();
+        LinksLoadError = null;
+        EmbedsLoadError = null;
+        if (string.Equals(_announcedOutlinePath, from, StringComparison.Ordinal))
+        {
+            _announcedOutlinePath = to;
+        }
+        LoadLinks(to, generation);
+        LoadOutline(to, generation, announceCount: false);
+        LoadTasks(to, generation);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a publication over rows a list
+    /// already shows. Each row the new rows hold at the same place that is
+    /// the same row by <paramref name="same"/> stays the same object, so
+    /// keys on it never move; any other place takes the new row, and the
+    /// list grows or shrinks at its end. Over an empty list it adds every
+    /// row.</summary>
+    private static void KeepRows<T>(ObservableCollection<T> rows, IReadOnlyList<T> fresh, Func<T, T, bool> same)
+    {
+        for (int index = 0; index < fresh.Count; index++)
+        {
+            if (index == rows.Count)
+            {
+                rows.Add(fresh[index]);
+            }
+            else if (!same(rows[index], fresh[index]))
+            {
+                rows[index] = fresh[index];
+            }
+        }
+        while (rows.Count > fresh.Count)
+        {
+            rows.RemoveAt(rows.Count - 1);
+        }
+    }
+
+    private static bool SameBacklink(BacklinkRowViewModel kept, BacklinkRowViewModel fresh) =>
+        string.Equals(kept.SourcePath, fresh.SourcePath, StringComparison.Ordinal)
+        && string.Equals(kept.Snippet, fresh.Snippet, StringComparison.Ordinal);
+
+    private static bool SameOutgoingLink(OutgoingLinkRowViewModel kept, OutgoingLinkRowViewModel fresh) =>
+        Equals(kept.Link, fresh.Link);
+
+    private static bool SameHeading(OutlineRowViewModel kept, OutlineRowViewModel fresh) =>
+        kept.Level == fresh.Level
+        && string.Equals(kept.AnchorId, fresh.AnchorId, StringComparison.Ordinal)
+        && string.Equals(kept.Text, fresh.Text, StringComparison.Ordinal);
+
+    /// <summary>A task row pins the note's content hash for its toggle, so
+    /// a row read from other content is not the same row.</summary>
+    private static bool SameTask(NoteTaskRowViewModel kept, NoteTaskRowViewModel fresh) =>
+        string.Equals(kept.ContentHash, fresh.ContentHash, StringComparison.Ordinal)
+        && Equals(kept.Task, fresh.Task);
+
+    private static bool SameEmbed(EmbedRowViewModel kept, EmbedRowViewModel fresh) =>
+        Equals(kept.Link, fresh.Link)
+        && SameResolution(kept.Resolution, fresh.Resolution)
+        && kept.Truncated == fresh.Truncated
+        && string.Equals(kept.Title, fresh.Title, StringComparison.Ordinal);
+
+    /// <summary>Plan 47 CB-46 (#1989): an embed's resolution by what it
+    /// holds. The generated records compare an image's bytes and a note's or
+    /// a section's nested embeds as arrays, by reference, and every fresh
+    /// read holds new arrays. So each record is compared with its array
+    /// taken from the fresh one, which compares its kind and every other
+    /// field by value, and the arrays by their content: an image's bytes by
+    /// length and bytes, nested embeds one by one, the same way.</summary>
+    private static bool SameResolution(EmbedResolution kept, EmbedResolution fresh) => (kept, fresh) switch
+    {
+        (EmbedResolution.Image k, EmbedResolution.Image f) =>
+            (k with { Bytes = f.Bytes }) == f && k.Bytes.AsSpan().SequenceEqual(f.Bytes),
+        (EmbedResolution.FullNote k, EmbedResolution.FullNote f) =>
+            (k with { Nested = f.Nested }) == f && SameNested(k.Nested, f.Nested),
+        (EmbedResolution.Section k, EmbedResolution.Section f) =>
+            (k with { Nested = f.Nested }) == f && SameNested(k.Nested, f.Nested),
+        _ => Equals(kept, fresh),
+    };
+
+    private static bool SameNested(NestedEmbed[] kept, NestedEmbed[] fresh) =>
+        kept.Length == fresh.Length
+        && kept.Zip(fresh).All(pair =>
+            (pair.First with { Resolution = pair.Second.Resolution }) == pair.Second
+            && SameResolution(pair.First.Resolution, pair.Second.Resolution));
+
     /// <summary>The active note was saved: the OUTLINE re-reads
     /// (headings move under edits); link rows deliberately stay
     /// (mac parity — they refresh on the next selection).</summary>
@@ -448,12 +567,58 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
         LoadTasks(path, _loadGeneration);
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): the note on screen left the disk. A
+    /// list that shows rows keeps them until a follow, a note change or a
+    /// save loads the note again: the reads still out are retired by their
+    /// request ids, the outline's, the tasks', and the links read with the
+    /// embeds resolve it starts, so a read that met the missing note cannot
+    /// publish its list empty, and the list stops loading. The backlinks,
+    /// the links and the embeds publish from one read, so it is retired
+    /// when any of the three shows rows. A list that shows none lets its
+    /// read land. The links and the embeds load on a note change, which
+    /// empties them first, or on a follow; a save never reloads them.
+    /// Nothing is said, and whether the outline count was said is
+    /// kept.</summary>
+    public void NoteLeftDisk(string path)
+    {
+        if (IsShutDown || !string.Equals(path, _notePath, StringComparison.Ordinal))
+        {
+            return;
+        }
+        if (IsLoadingOutline && Outline.Count > 0)
+        {
+            ++_outlineRequestId;
+            IsLoadingOutline = false;
+        }
+        if (_isLoadingTasks && OpenTasks.Count + DoneTasks.Count > 0)
+        {
+            ++_tasksRequestId;
+            _isLoadingTasks = false;
+            RaiseHeaderChanges();
+        }
+        if ((IsLoadingLinks || IsResolvingEmbeds)
+            && Backlinks.Count + OutgoingLinks.Count + Embeds.Count > 0)
+        {
+            ++_linksRequestId;
+            RetireEmbedResolve();
+            IsLoadingLinks = false;
+            IsResolvingEmbeds = false;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989) test seam: runs on the worker before
+    /// the links read, where a fact holds the read while the note leaves
+    /// the disk.</summary>
+    internal Action? LinksReadHookForTests { get; set; }
+
     private void LoadLinks(string path, int generation)
     {
+        int requestId = ++_linksRequestId;
         IsLoadingLinks = true;
         IsResolvingEmbeds = true;
         StartWork(() =>
         {
+            LinksReadHookForTests?.Invoke();
             NoteLinkPanels? bundle = null;
             string? failure = null;
             try
@@ -480,7 +645,7 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
             }
             Post(() =>
             {
-                if (generation != _loadGeneration)
+                if (generation != _loadGeneration || requestId != _linksRequestId)
                 {
                     return;
                 }
@@ -498,23 +663,23 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
                 }
                 // Mutations before the loading-flag flip (round 3):
                 // every binding notification must read final state.
+                // Plan 47 CB-46 (#1989): after a note change the lists are
+                // empty and every row is added; over the rows a re-seat's
+                // follow kept, each row that comes back the same stays.
                 _totalBacklinks = checked((int)bundle.Backlinks.TotalFiltered);
-                foreach (Backlink backlink in bundle.Backlinks.Items)
-                {
-                    Backlinks.Add(new BacklinkRowViewModel(backlink));
-                }
+                BacklinkRowViewModel[] backlinks = [.. bundle.Backlinks.Items.Select(backlink => new BacklinkRowViewModel(backlink))];
+                KeepRows(Backlinks, backlinks, SameBacklink);
                 // Rows arrive pre-capped from core (rounds 7 + 10);
                 // the true total labels what the cap hides.
                 _totalOutgoingLinks = checked((int)bundle.OutgoingTotal);
-                foreach (OutgoingLink link in bundle.OutgoingLinks)
-                {
-                    OutgoingLinks.Add(new OutgoingLinkRowViewModel(link));
-                }
+                OutgoingLinkRowViewModel[] outgoing = [.. bundle.OutgoingLinks.Select(link => new OutgoingLinkRowViewModel(link))];
+                KeepRows(OutgoingLinks, outgoing, SameOutgoingLink);
                 IsLoadingLinks = false;
                 RaiseHeaderChanges();
                 ResolveEmbeds(
                     path,
                     generation,
+                    requestId,
                     bundle.EmbedLinks,
                     checked((int)bundle.EmbedTotal));
             });
@@ -530,10 +695,11 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
     /// truncation notice rather than silently.
     /// </summary>
     private void ResolveEmbeds(
-        string path, int generation, OutgoingLink[] embedLinks, int totalEmbeds)
+        string path, int generation, int requestId, OutgoingLink[] embedLinks, int totalEmbeds)
     {
         if (embedLinks.Length == 0)
         {
+            KeepRows(Embeds, Array.Empty<EmbedRowViewModel>(), SameEmbed);
             _totalEmbeds = totalEmbeds;
             IsResolvingEmbeds = false;
             RaiseHeaderChanges();
@@ -548,7 +714,7 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
         {
             try
             {
-                ResolveEmbedBatch(path, generation, embedLinks, totalEmbeds, request.Token);
+                ResolveEmbedBatch(path, generation, requestId, embedLinks, totalEmbeds, request.Token);
             }
             finally
             {
@@ -581,6 +747,7 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
     private void ResolveEmbedBatch(
         string path,
         int generation,
+        int requestId,
         OutgoingLink[] embedLinks,
         int totalEmbeds,
         CancelToken cancel)
@@ -734,14 +901,20 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
         }
         Post(() =>
         {
-            if (generation != _loadGeneration)
+            if (generation != _loadGeneration || requestId != _linksRequestId)
             {
                 return;
             }
             _totalEmbeds = totalEmbeds;
-            foreach (EmbedRowViewModel row in rows)
+            // Plan 47 CB-46 (#1989): all or nothing. The list stays as it is
+            // only when every card comes back the same; otherwise every card
+            // is the fresh one, as after a note change. Each card's images
+            // were decoded under its own batch's budgets, so kept cards beside
+            // fresh ones could pass the leaf's image caps, or keep a budget
+            // card that the fresh batch does not give.
+            if (Embeds.Count != rows.Count || !Embeds.Zip(rows).All(pair => SameEmbed(pair.First, pair.Second)))
             {
-                Embeds.Add(row);
+                KeepRows(Embeds, rows, static (_, _) => false);
             }
             IsResolvingEmbeds = false;
             RaiseHeaderChanges();
@@ -854,10 +1027,20 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
         // belt-and-suspenders bound on this dispatcher fan-out; the
         // notice and announcement carry the TRUE total.
         _totalOutlineHeadings = total;
-        Outline.Clear();
-        foreach (Heading heading in headings.Take(MaxOutlineRows))
+        if (generation == _keptRowsGeneration)
         {
-            Outline.Add(new OutlineRowViewModel(heading));
+            // Plan 47 CB-46 (#1989): a followed note's headings over the
+            // rows the follow kept.
+            OutlineRowViewModel[] rows = [.. headings.Take(MaxOutlineRows).Select(heading => new OutlineRowViewModel(heading))];
+            KeepRows(Outline, rows, SameHeading);
+        }
+        else
+        {
+            Outline.Clear();
+            foreach (Heading heading in headings.Take(MaxOutlineRows))
+            {
+                Outline.Add(new OutlineRowViewModel(heading));
+            }
         }
         OutlineLoadError = null;
         IsLoadingOutline = false;
@@ -985,18 +1168,31 @@ internal sealed class RightPanePanelsViewModel : PanelWorkScheduler
         }
         // Mutations before notifications (round 3): every raise must
         // read final state.
-        OpenTasks.Clear();
-        DoneTasks.Clear();
-        foreach (TaskItem task in page.Tasks)
+        if (generation == _keptRowsGeneration)
         {
-            var row = new NoteTaskRowViewModel(task, page.ContentHash);
-            if (task.Completed)
+            // Plan 47 CB-46 (#1989): a followed note's tasks over the rows
+            // the follow kept.
+            NoteTaskRowViewModel[] rows = [.. page.Tasks.Select(task => new NoteTaskRowViewModel(task, page.ContentHash))];
+            NoteTaskRowViewModel[] open = [.. rows.Where(kept => !kept.Completed)];
+            NoteTaskRowViewModel[] done = [.. rows.Where(kept => kept.Completed)];
+            KeepRows(OpenTasks, open, SameTask);
+            KeepRows(DoneTasks, done, SameTask);
+        }
+        else
+        {
+            OpenTasks.Clear();
+            DoneTasks.Clear();
+            foreach (TaskItem task in page.Tasks)
             {
-                DoneTasks.Add(row);
-            }
-            else
-            {
-                OpenTasks.Add(row);
+                var row = new NoteTaskRowViewModel(task, page.ContentHash);
+                if (task.Completed)
+                {
+                    DoneTasks.Add(row);
+                }
+                else
+                {
+                    OpenTasks.Add(row);
+                }
             }
         }
         _totalTasks = checked((int)page.Total);

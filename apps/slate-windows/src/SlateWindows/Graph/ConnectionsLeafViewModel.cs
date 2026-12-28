@@ -218,8 +218,10 @@ internal sealed class ConnectionsLeafViewModel : PanelWorkScheduler
 
     // --- State ---------------------------------------------------------------
 
-    /// <summary>The follow root (Term 3(d)): the note in view, written ONLY
-    /// by <see cref="NoteChanged"/> from the workspace's reconciliation.</summary>
+    /// <summary>The follow root (Term 3(d)): the note in view, written by
+    /// <see cref="NoteChanged"/> from the workspace's reconciliation, moved
+    /// by the root mode's pin, pop and rename hook, and respelled in place by
+    /// <see cref="FollowReseat"/>.</summary>
     public string? Root => _root;
 
     /// <summary>The root EPOCH (Term 3(d), B-11): advanced on every root
@@ -516,6 +518,89 @@ internal sealed class ConnectionsLeafViewModel : PanelWorkScheduler
         if (activeAndMounted)
         {
             _ = Load(GraphAnnouncePolicy.Summary);
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat respelled a note in place
+    /// (<c>Ghost.md</c> is back as <c>ghost.md</c>). It is the same note
+    /// under a new spelling, so every name the leaf holds for it takes the
+    /// new spelling, silently: the note in view, each back stack entry's pin
+    /// and effective root, and, while PINNED to it, the pin and the pin's
+    /// shared key (the key only while it is still the pin's, as the rename
+    /// hook moves it, Term 15). When the root is that note, PINNED or
+    /// FOLLOWING, the root takes the new spelling too, and it is not a root
+    /// change: the selection and the view-state epoch are kept, a held tree
+    /// stays the root's presentation (the same note's, so neither STALE nor
+    /// a Loading row, and a later switch to the leaf finds it current and
+    /// says nothing), and the epoch and the sequence advance (a result for
+    /// the old spelling is foreign). The reload, issued only while active
+    /// and mounted, is SILENT, unless an audible load was in flight, whose
+    /// policy it keeps (B-D12). A follow from a spelling the leaf does not
+    /// hold moves nothing.</summary>
+    public void FollowReseat(string from, string to, bool activeAndMounted)
+    {
+        ArgumentNullException.ThrowIfNull(from);
+        ArgumentNullException.ThrowIfNull(to);
+        if (_retired || string.Equals(from, to, StringComparison.Ordinal))
+        {
+            return;
+        }
+        if (string.Equals(_noteInView, from, StringComparison.Ordinal))
+        {
+            _noteInView = to;
+        }
+        bool restacked = false;
+        for (int index = 0; index < _backStack.Count; index++)
+        {
+            (string? pin, string effective) = _backStack[index];
+            if (string.Equals(pin, from, StringComparison.Ordinal) || string.Equals(effective, from, StringComparison.Ordinal))
+            {
+                _backStack[index] = (
+                    string.Equals(pin, from, StringComparison.Ordinal) ? to : pin,
+                    string.Equals(effective, from, StringComparison.Ordinal) ? to : effective);
+                restacked = true;
+            }
+        }
+        if (restacked)
+        {
+            OnPropertyChanged(nameof(BackStack));
+        }
+        if (!string.Equals(_root, from, StringComparison.Ordinal))
+        {
+            return;
+        }
+        if (_pin is not null)
+        {
+            // While PINNED the root is the pin (Terms 11 and 12).
+            _pin = to;
+            OnPropertyChanged(nameof(Pin));
+            if (_pinKey is not null && string.Equals(_viewState.SelectedKey, _pinKey, StringComparison.Ordinal))
+            {
+                WriteSharedKey(to);
+            }
+            else
+            {
+                _pinKey = null;
+            }
+        }
+        bool heldTree = IsCurrent && Publication.HoldsTree;
+        GraphAnnouncePolicy policy = _inFlight ? _pendingPolicy : GraphAnnouncePolicy.Silent;
+        _root = to;
+        _rootEpoch++;
+        _seq++;
+        _inFlight = false;
+        if (heldTree)
+        {
+            Install(Publication with { ProducedBy = Publication.ProducedBy! with { Root = to, Epoch = _rootEpoch } });
+        }
+        OnPropertyChanged(nameof(Root));
+        OnPropertyChanged(nameof(RootEpoch));
+        OnPropertyChanged(nameof(InFlight));
+        OnPropertyChanged(nameof(IsCurrent));
+        OnPropertyChanged(nameof(IsStale));
+        if (activeAndMounted)
+        {
+            _ = Load(policy);
         }
     }
 
