@@ -1065,7 +1065,7 @@ internal sealed partial class FilesSidebarViewModel
                 SortListedRows(listed, ordering);
                 node.ReplaceChildren(listed);
                 KeysRowsChanged();
-                NoteLevelPublished(ordering);
+                NoteLevelPublished(node.Path, ordering);
                 reading = null;
                 // Dispatcher publication boundary (codex round 7):
                 // recursive check projection.

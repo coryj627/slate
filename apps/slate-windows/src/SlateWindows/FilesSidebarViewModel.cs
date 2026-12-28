@@ -2517,13 +2517,14 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
         IEnumerable<FileTreeNodeViewModel> sortedDirectories = SortNodes(directories, ordering);
         IEnumerable<FileTreeNodeViewModel> nodes;
+        DateTime today = TodayForTests ?? DateTime.Today;
         if (!ordering.GroupByDate)
         {
             nodes = SortNodes(directories.Concat(files), ordering);
         }
         else
         {
-            nodes = sortedDirectories.Concat(GroupFilesByDate(files, ordering));
+            nodes = sortedDirectories.Concat(GroupFilesByDate(files, ordering, today));
         }
 
         var output = nodes.ToList();
@@ -2533,7 +2534,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                 $"More than {MaxMaterializedDirectoryItems:N0} items; refine the folder or filter."));
         }
 
-        return new DirectoryLevel(output, files, directories.Length + files.Count, truncated);
+        return new DirectoryLevel(output, files, directories.Length + files.Count, truncated, today);
     }
 
     private static string DirectoryOverflowStatus(string parentPath) => string.IsNullOrEmpty(parentPath)
@@ -2544,19 +2545,49 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         IReadOnlyList<FileTreeNodeViewModel> Nodes,
         IReadOnlyList<FileTreeNodeViewModel> FileNodes,
         int MaterializedCount,
-        bool Truncated);
+        bool Truncated,
+        // Plan 47 CB-46 (46-50b, #2110): the day the level's notes were put
+        // in their date groups, so the dual pane groups a listing's rows on
+        // the day the tree grouped them.
+        DateTime ListedOn);
 
     private IEnumerable<FileTreeNodeViewModel> GroupFilesByDate(
         IEnumerable<FileTreeNodeViewModel> files,
-        DirectoryOrdering ordering)
+        DirectoryOrdering ordering,
+        DateTime today) =>
+        DateGroupsOf(files, ordering, today)
+            .Select(group => FileTreeNodeViewModel.Group(group.Label, group.Files));
+
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): the date groups of
+    /// <paramref name="files"/> on <paramref name="today"/>, in the order the
+    /// tree shows them (Today first), each group's notes sorted with its pins
+    /// first (<see cref="SortNodes"/>). The tree's levels and the dual pane
+    /// both group through it.</summary>
+    private IEnumerable<(string Label, IEnumerable<FileTreeNodeViewModel> Files)> DateGroupsOf(
+        IEnumerable<FileTreeNodeViewModel> files,
+        DirectoryOrdering ordering,
+        DateTime today)
     {
-        DateTime today = TodayForTests ?? DateTime.Today;
         string[] order = ["Today", "Yesterday", "Previous 7 days", "Previous 30 days", "Older", "Unknown date"];
         return files
             .GroupBy(node => DateBucket(node, today, ordering.SortMode))
             .OrderBy(group => Array.IndexOf(order, group.Key))
-            .Select(group => FileTreeNodeViewModel.Group(group.Key, SortNodes(group, ordering)));
+            .Select(group => (Label: group.Key, Files: SortNodes(group, ordering)));
     }
+
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): <paramref name="files"/>, a
+    /// folder's notes, in the order the tree lists them with
+    /// <paramref name="ordering"/>: sorted with the pins first
+    /// (<see cref="SortNodes"/>), or, with Group by date on, in their date
+    /// groups on <paramref name="today"/> (<see cref="DateGroupsOf"/>), with no
+    /// group rows.</summary>
+    private IEnumerable<FileTreeNodeViewModel> FilesInTheTreesOrder(
+        IEnumerable<FileTreeNodeViewModel> files,
+        DirectoryOrdering ordering,
+        DateTime today) =>
+        ordering.GroupByDate
+            ? DateGroupsOf(files, ordering, today).SelectMany(group => group.Files)
+            : SortNodes(files, ordering);
 
     private static string DateBucket(
         FileTreeNodeViewModel node,
@@ -4043,7 +4074,9 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     private void ShowThePaneListing(string parentPath, DirectoryLevel level)
     {
         DualPaneFiles.Clear();
-        foreach (FileTreeNodeViewModel item in level.FileNodes)
+        // Plan 47 CB-46 (46-50b, #2110): in the tree's order, the pins first.
+        _paneListedOn = level.ListedOn;
+        foreach (FileTreeNodeViewModel item in InThePanesOrder(parentPath, level.FileNodes))
         {
             DualPaneFiles.Add(item);
         }
