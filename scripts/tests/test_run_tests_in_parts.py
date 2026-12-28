@@ -50,7 +50,7 @@ def chosen(test):
 
 
 picked = [test for test in suite["tests"] if chosen(test)]
-rows = lambda test: [f"(row: {row}, text: \"{test.get('text', 'a.b(c)')}\")" for row in range(test["rows"])] if "rows" in test else [""]
+rows = lambda test: [f"(text: \"{test.get('text', 'a.b(c)')}\", row: {row})" for row in range(test["rows"])] if "rows" in test else [""]
 # As VSTest does: the list cuts a long name short, and the results spell a character past U+FFFF as its two halves.
 in_the_list = lambda name: name if len(name) <= 440 else name[:437] + "\u00b7" * 3
 in_the_results = lambda name: re.sub("[\U00010000-\U0010ffff]", lambda one: "\\u%04x\\u%04x" % struct.unpack("<2H", one[0].encode("utf-16-le")), name)
@@ -93,7 +93,9 @@ for test in picked + [test for test in suite["tests"] if test.get("runs everywhe
         outcome = test.get("outcome", "Passed")
         failed |= outcome == "Failed"
         print(f"  {outcome} Demo.Tests.{test['name']}{row}")
-        results += (f'<UnitTestResult testName={quoteattr(in_the_results("Demo.Tests." + test["name"] + row))} outcome="{outcome}">'
+        # A test has one id however often it runs, and so has a theory that is one test with a result for each row.
+        identity = test["name"] + ("" if test.get("is one line") else row)
+        results += (f'<UnitTestResult testId={quoteattr(identity)} testName={quoteattr(in_the_results("Demo.Tests." + test["name"] + row))} outcome="{outcome}">'
                     f'<Output><StdOut>{test.get("says", "")}</StdOut></Output></UnitTestResult>')
 if suite.get("writes no results") != part:
     with open(os.path.join(folder, value("--logger").split("LogFileName=")[1]), "w", encoding="utf-8") as out:
@@ -182,16 +184,17 @@ class RunTestsInPartsTests(unittest.TestCase):
 
     def test_a_listed_test_or_row_without_a_result_fails_and_is_named(self) -> None:
         said = self.run_parts(1, {"name": "ModelTests.Vanishes", "rows": 1, "rows given": []}, {"name": "MenuTests.Rows", "rows": 3, "rows given": [0, 1]})
-        self.assertIn('fewer results than the list has lines: Demo.Tests.MenuTests.Rows(row: 2, text: "a.b(c)"), '
-                      'Demo.Tests.ModelTests.Vanishes(row: 0, text: "a.b(c)")', said)
+        self.assertIn('fewer results than the list has lines: Demo.Tests.MenuTests.Rows(text: "a.b(c)", row: 2), '
+                      'Demo.Tests.ModelTests.Vanishes(text: "a.b(c)", row: 0)', said)
 
     def test_a_row_that_ran_twice_does_not_stand_in_for_one_that_did_not_run(self) -> None:
-        for text, shown in (("a.b(c)", 'a.b(c)")'), ("\U0001f5c2", '\U0001f5c2")'), ("long " * 100, "long long ")):
+        # The last pair's rows have one name in the list, which cuts both short before they differ.
+        for text, missing in (("a.b(c)", 'text: "a.b(c)", row: 1)'), ("\U0001f5c2", 'text: "\U0001f5c2", row: 1)'), ("long " * 100, 'text: "long long ')):
             with self.subTest(text=text[:10]):
                 sides = {"name": "ModelTests.Sides", "rows": 2, "text": text}
                 self.run_parts(0, sides)
                 said = self.run_parts(1, {**sides, "rows given": [0, 0]})
-                self.assertIn(f'fewer results than the list has lines: Demo.Tests.ModelTests.Sides(row: 1, text: "{shown}', said)
+                self.assertIn(f"fewer results than the list has lines: Demo.Tests.ModelTests.Sides({missing}", said)
 
     def test_a_theory_that_is_one_line_of_the_list_may_give_a_result_for_each_row(self) -> None:
         self.run_parts(0, {"name": "ModelTests.Rows", "rows": 3, "is one line": True})
