@@ -13,7 +13,7 @@ have the foreground; one whose desktop is "own" runs through on_own_desktop.py.
 
 Each part writes its log, its results and its dumps into RESULTS/<part>, and
 its log is printed when it ends. The exit code is 1 when a part's command
-failed, when a listed test has no result or has one from two parts, or when a
+failed, when a listed test has no result or has one too many, or when a
 test on a desktop of its own skipped or was refused a menu: its class belongs
 in the part on the job's desktop.
 """
@@ -53,7 +53,8 @@ def main(argv: list[str]) -> int:
 
     listing = subprocess.run([*command, "--filter", wanted, "--list-tests"], stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
     lines = listing.stdout.partition("The following Tests are available:")[2].split("\n")
-    listed = collections.Counter(method(line) for line in lines if line.startswith("    "))
+    names = collections.Counter(line.strip() for line in lines if line.startswith("    "))
+    listed = collections.Counter(method(name) for name in names.elements())
     if listing.returncode or not listed:
         print(listing.stdout)
         print(f"::error::no test was listed for {wanted} (exit {listing.returncode}), so none ran")
@@ -90,7 +91,7 @@ def main(argv: list[str]) -> int:
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=environment, creationflags=subprocess.CREATE_NO_WINDOW)
         running.append((part["name"], own, process, trx))
 
-    began, ran, problems = time.monotonic(), collections.Counter(), []
+    began, ran, results_of, problems = time.monotonic(), collections.Counter(), collections.Counter(), []
 
     def problem(what: str, tests: list[str]) -> None:
         if tests:
@@ -114,10 +115,14 @@ def main(argv: list[str]) -> int:
             counts = collections.Counter(method(row.get("testName")) for row in rows)
             problem(f"part {name} ran tests another part ran too", [test for test in counts if test in ran])
             ran.update(counts)
+            results_of.update(row.get("testName") for row in rows)
     # Every part has ended by itself. What a test left behind stays, for guard-device-state.ps1 to find.
     set_kill_on_close(job, False)
 
+    # By method, as the list cuts a long name short and writes some characters another way than the results do.
+    # So that a row can't stand in for another of its theory, none may have more results than the list has lines of it.
     problem("these listed tests have fewer results than the list has lines", [test for test in listed if ran[test] < listed[test]])
+    problem("these tests have more results than the list has lines of their name", [name for name in names if results_of[name] > names[name]])
     for what in problems:
         print(f"::error::{what}")
     if not problems:
