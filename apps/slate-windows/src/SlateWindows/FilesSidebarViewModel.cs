@@ -2424,6 +2424,11 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// the product's. Unset, the session answers.</summary>
     internal Func<string, Paging, CancelToken, DirListingPage>? DualPaneFilesPageForTests { get; set; }
 
+    /// <summary>Plan 47 CB-46 (46-50b, #2110): the day a listing puts notes in
+    /// their date groups on, in place of today, so a fact can turn midnight.
+    /// Null in the app.</summary>
+    internal DateTime? TodayForTests { get; set; }
+
     private DirectoryLevel LoadDirectoryLevel(
         string parentPath,
         int level,
@@ -2545,7 +2550,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         IEnumerable<FileTreeNodeViewModel> files,
         DirectoryOrdering ordering)
     {
-        DateTime today = DateTime.Today;
+        DateTime today = TodayForTests ?? DateTime.Today;
         string[] order = ["Today", "Yesterday", "Previous 7 days", "Previous 30 days", "Older", "Unknown date"];
         return files
             .GroupBy(node => DateBucket(node, today, ordering.SortMode))
