@@ -449,6 +449,7 @@ internal sealed partial class FilesSidebarViewModel
     internal void UndoStructural()
     {
         if (IsTrashing) { AnnounceUndoResidue("Trash is in progress. Try again when it finishes."); return; }
+        if (SaidWaitDuringAnImport()) { return; }
         if (!_structuralUndo.TryPopUndo(out StructuralUndoStep step))
         {
             AnnounceUndoResidue("Nothing to undo.");
@@ -461,6 +462,7 @@ internal sealed partial class FilesSidebarViewModel
     internal void RedoStructural()
     {
         if (IsTrashing) { AnnounceUndoResidue("Trash is in progress. Try again when it finishes."); return; }
+        if (SaidWaitDuringAnImport()) { return; }
         if (!_structuralUndo.TryPopRedo(out StructuralUndoStep step))
         {
             AnnounceUndoResidue("Nothing to redo.");
@@ -468,6 +470,22 @@ internal sealed partial class FilesSidebarViewModel
         }
 
         ExecuteUndoStep(step, redo: true);
+    }
+
+    /// <summary>Plan 47 CB-46, 46-51a (#2190): while an import copies, the chords say
+    /// the busy sentence and pop nothing. The import takes its folder once and writes
+    /// each file on its own, so an undo or a redo between two of them that moved the
+    /// folder would split the import across two folders. The step stays on its stack
+    /// for the chord pressed after the import.</summary>
+    private bool SaidWaitDuringAnImport()
+    {
+        if (!IsImportRunning)
+        {
+            return false;
+        }
+
+        AnnounceUndoResidue(Commands.SlateCommandRegistrar.StructuralMutationBusyReason);
+        return true;
     }
 
     /// <summary>Creates, duplicates, and trash are history BARRIERS
