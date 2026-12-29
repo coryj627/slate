@@ -34,6 +34,8 @@ pub mod render;
 
 use pulldown_cmark::{Event, Parser, Tag};
 
+use crate::forward_scan::{NextMatch, add_steps};
+
 /// One citation site in a source document. A site may contain
 /// multiple cited items (e.g. `[@a; @b]` → one `CitationReference`
 /// with `citations.len() == 2`).
@@ -189,6 +191,7 @@ pub(crate) fn scan_citations(
     let mut out = Vec::new();
     let mut i = 0;
     let mut ci = 0; // cursor into the sorted, disjoint code ranges
+    let mut ahead = BracketLookahead::default();
     while i < bytes.len() {
         // Drop code ranges that end at or before `i`.
         while ci < code_ranges.len() && code_ranges[ci].1 <= i {
@@ -201,7 +204,9 @@ pub(crate) fn scan_citations(
         }
         let b = bytes[i];
         if b == b'[' {
-            if let Some(parsed) = try_parse_bracketed(source, bytes, i) {
+            if let Some(close) = ahead.citation_close(bytes, i)
+                && let Some(parsed) = try_parse_bracketed(source, i, close)
+            {
                 let end = parsed.byte_offset as usize + parsed.raw.len();
                 out.push(parsed);
                 i = end;
@@ -246,23 +251,113 @@ fn is_key_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.' | b'+')
 }
 
-/// Try to parse a bracketed citation starting at `bytes[i] == '['`.
-///
-/// Returns `None` if:
-/// - There's no closing `]` before EOF or a blank line.
-/// - The bracket body contains no `@` (it's just brackets).
-/// - The body parses but no `CitedItem` can be extracted.
-fn try_parse_bracketed(source: &str, bytes: &[u8], i: usize) -> Option<CitationReference> {
-    debug_assert!(bytes[i] == b'[');
-    let close = find_close_bracket(bytes, i)?;
-    let inner_start = i + 1;
-    let inner_end = close;
-    let inner = &source[inner_start..inner_end];
+/// What lies ahead of a `[`, so that most brackets are turned down without
+/// reading their body (#2310). Each search keeps its answer until the scan has
+/// passed it, so a run of brackets that share one `]` costs one search.
+#[derive(Default)]
+struct BracketLookahead {
+    /// The next `]`.
+    close: NextMatch,
+    /// The next line end that completes a blank line.
+    blank_line: NextMatch,
+    /// The next `@` that can start a key: no word character before it.
+    at: NextMatch,
+    /// The next such `@` that a key follows.
+    keyed_at: NextMatch,
+    /// The next such `@`, key and all, that is the first of a segment begun
+    /// by a `;`. A segment takes its key from its first `@` only.
+    keyed_at_after_semicolon: NextMatch,
+}
 
-    // Quick reject: no `@` in the body means not a citation.
-    if !inner.contains('@') {
-        return None;
+impl BracketLookahead {
+    /// The `]` that closes the `[` at `open`, if the bracket holds a citation.
+    ///
+    /// Citations don't nest in Pandoc, so the first `]` wins. A blank line
+    /// before it means there is none: a citation can't span a paragraph
+    /// break. `open` must go up from call to call.
+    fn citation_close(&mut self, bytes: &[u8], open: usize) -> Option<usize> {
+        debug_assert!(bytes[open] == b'[');
+        let from = open + 1;
+        let len = bytes.len();
+        let close = self.close.at_or_after(from, len, |&p| bytes[p] == b']')?;
+        let before_close = |at: Option<usize>| at.is_some_and(|at| at < close);
+
+        let blank_line = self
+            .blank_line
+            .at_or_after(from, len, |&p| ends_blank_line(bytes, p));
+        if before_close(blank_line) {
+            return None;
+        }
+
+        // The bracket's first segment: its first `@` has to carry a key.
+        let at = self
+            .at
+            .at_or_after(from, len, |&p| is_intext_start(bytes, p));
+        if !before_close(at) {
+            return None;
+        }
+        let keyed_at = self.keyed_at.at_or_after(from, len, |&p| {
+            is_intext_start(bytes, p) && has_bracketed_key(bytes, p)
+        });
+        if keyed_at == at {
+            return Some(close);
+        }
+
+        // Any later segment. One that began before `from` may be missed
+        // here, but then its `@` is the first one, and was looked at above.
+        let mut segment_is_new = false;
+        let later = self
+            .keyed_at_after_semicolon
+            .at_or_after(from, len, |&p| match bytes[p] {
+                b';' => {
+                    segment_is_new = true;
+                    false
+                }
+                b'@' if is_intext_start(bytes, p) => {
+                    std::mem::take(&mut segment_is_new) && has_bracketed_key(bytes, p)
+                }
+                _ => false,
+            });
+        before_close(later).then_some(close)
     }
+}
+
+/// True if `bytes[p]` is a `\n` and only spaces, tabs and CRs stand between it
+/// and the `\n` before it.
+fn ends_blank_line(bytes: &[u8], p: usize) -> bool {
+    bytes[p] == b'\n'
+        && bytes[..p]
+            .iter()
+            .rev()
+            .find(|b| !matches!(b, b' ' | b'\t' | b'\r'))
+            == Some(&b'\n')
+}
+
+/// True if a key follows the `@` at `bytes[p]` inside a bracket, by the rules
+/// of [`parse_segment`]: a segment ends at `;` or `]`, and dots that end the
+/// segment or a word are not part of the key.
+fn has_bracketed_key(bytes: &[u8], p: usize) -> bool {
+    let start = p + 1;
+    let mut end = start;
+    while end < bytes.len() && is_key_byte(bytes[end]) {
+        end += 1;
+    }
+    add_steps(end - start);
+    if bytes.get(end).is_some_and(|b| matches!(b, b';' | b']')) {
+        bytes[start..end].iter().any(|&b| b != b'.')
+    } else {
+        trim_trailing_sentence_dots(bytes, start, end) > start
+    }
+}
+
+/// Parse the bracketed citation from the `[` at `open` to the `]` at `close`.
+///
+/// Returns `None` if no `CitedItem` can be extracted.
+/// [`BracketLookahead::citation_close`] has ruled that out, so each body is
+/// read here once: the scan goes on after it.
+fn try_parse_bracketed(source: &str, open: usize, close: usize) -> Option<CitationReference> {
+    let inner = &source[open + 1..close];
+    add_steps(inner.len());
 
     let mut items: Vec<CitedItem> = Vec::new();
     for segment in inner.split(';') {
@@ -274,39 +369,13 @@ fn try_parse_bracketed(source: &str, bytes: &[u8], i: usize) -> Option<CitationR
         return None;
     }
 
-    let raw = source[i..=close].to_string();
+    let raw = source[open..=close].to_string();
     Some(CitationReference {
         raw,
         citations: items,
-        byte_offset: i as u32,
+        byte_offset: open as u32,
         line: 1, // refilled by caller
     })
-}
-
-/// Find the matching `]` for the `[` at `bytes[i]`. Citations don't
-/// nest in Pandoc, so the first `]` wins. A blank line (two consecutive
-/// newlines, ignoring spaces / tabs / CR) before the close means we
-/// bail — citations can't span a paragraph break.
-fn find_close_bracket(bytes: &[u8], i: usize) -> Option<usize> {
-    debug_assert!(bytes[i] == b'[');
-    let mut j = i + 1;
-    let mut newline_run = 0u8;
-    while j < bytes.len() {
-        let b = bytes[j];
-        if b == b']' {
-            return Some(j);
-        }
-        if b == b'\n' {
-            newline_run += 1;
-            if newline_run >= 2 {
-                return None;
-            }
-        } else if b != b' ' && b != b'\t' && b != b'\r' {
-            newline_run = 0;
-        }
-        j += 1;
-    }
-    None
 }
 
 /// Parse one `;`-delimited segment of a bracketed citation. Returns
@@ -533,9 +602,119 @@ fn line_for(starts: &[usize], offset: usize) -> u32 {
     (pos + 1) as u32
 }
 
+/// The scanner as it was before #2310: it searches again from every `[`.
+/// Slow, and the reference for what the scan must find.
+#[cfg(test)]
+mod oracle {
+    use super::*;
+
+    pub(super) fn scan_citations(
+        source: &str,
+        code_ranges: &[(usize, usize)],
+    ) -> Vec<CitationReference> {
+        // The cursor below assumes `code_ranges` are sorted by start and
+        // disjoint — guaranteed because `collect_code_ranges` emits them from a
+        // single in-order pulldown pass (inline-code and code-block ranges can't
+        // overlap or nest). Defend the invariant so a future change to the
+        // producer trips here in tests rather than silently mis-skipping.
+        debug_assert!(
+            code_ranges.windows(2).all(|w| w[0].1 <= w[1].0),
+            "scan_citations requires sorted, disjoint code_ranges"
+        );
+        let bytes = source.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        let mut ci = 0; // cursor into the sorted, disjoint code ranges
+        while i < bytes.len() {
+            // Drop code ranges that end at or before `i`.
+            while ci < code_ranges.len() && code_ranges[ci].1 <= i {
+                ci += 1;
+            }
+            // Inside a code range? Jump past the whole range, not byte-by-byte.
+            if ci < code_ranges.len() && i >= code_ranges[ci].0 {
+                i = code_ranges[ci].1;
+                continue;
+            }
+            let b = bytes[i];
+            if b == b'[' {
+                if let Some(parsed) = try_parse_bracketed(source, bytes, i) {
+                    let end = parsed.byte_offset as usize + parsed.raw.len();
+                    out.push(parsed);
+                    i = end;
+                    continue;
+                }
+            } else if b == b'@'
+                && is_intext_start(bytes, i)
+                && let Some(parsed) = try_parse_intext(source, bytes, i)
+            {
+                let end = parsed.byte_offset as usize + parsed.raw.len();
+                out.push(parsed);
+                i = end;
+                continue;
+            }
+            i += 1;
+        }
+        out
+    }
+
+    fn try_parse_bracketed(source: &str, bytes: &[u8], i: usize) -> Option<CitationReference> {
+        debug_assert!(bytes[i] == b'[');
+        let close = find_close_bracket(bytes, i)?;
+        let inner_start = i + 1;
+        let inner_end = close;
+        let inner = &source[inner_start..inner_end];
+
+        // Quick reject: no `@` in the body means not a citation.
+        if !inner.contains('@') {
+            return None;
+        }
+
+        let mut items: Vec<CitedItem> = Vec::new();
+        for segment in inner.split(';') {
+            if let Some(item) = parse_segment(segment) {
+                items.push(item);
+            }
+        }
+        if items.is_empty() {
+            return None;
+        }
+
+        let raw = source[i..=close].to_string();
+        Some(CitationReference {
+            raw,
+            citations: items,
+            byte_offset: i as u32,
+            line: 1, // refilled by caller
+        })
+    }
+
+    fn find_close_bracket(bytes: &[u8], i: usize) -> Option<usize> {
+        debug_assert!(bytes[i] == b'[');
+        let mut j = i + 1;
+        let mut newline_run = 0u8;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if b == b']' {
+                return Some(j);
+            }
+            if b == b'\n' {
+                newline_run += 1;
+                if newline_run >= 2 {
+                    return None;
+                }
+            } else if b != b' ' && b != b'\t' && b != b'\r' {
+                newline_run = 0;
+            }
+            j += 1;
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forward_scan::assert_linear;
 
     fn citation(refs: &[CitationReference], idx: usize) -> &CitationReference {
         &refs[idx]
@@ -877,6 +1056,87 @@ mod tests {
             let r1 = extract_citations(&src);
             let r2 = extract_citations(&src);
             prop_assert_eq!(r1, r2);
+        });
+    }
+
+    /// #2310: an opener that comes to nothing must not read the rest of the
+    /// note again.
+    #[test]
+    fn citation_scan_reads_each_byte_a_fixed_number_of_times() {
+        const N: usize = 4_000;
+        let inputs = [
+            ("unclosed", "[".repeat(N)),
+            ("closed, no key", format!("{}]", "[a ".repeat(N))),
+            (
+                "closed, an email",
+                format!("{}x@example.org]", "[a ".repeat(N)),
+            ),
+            (
+                "a key of dots",
+                format!("{}@{}]", "[".repeat(N), ".".repeat(N)),
+            ),
+            ("segments with no key", format!("{}]", "[@ ;".repeat(N))),
+            (
+                "a citation at the end",
+                format!("{}[@key]", "[a ] ".repeat(N)),
+            ),
+            (
+                "one citation around all",
+                format!("{}@key]", "[a ".repeat(N)),
+            ),
+            ("paragraphs", "[a\n\n".repeat(N)),
+        ];
+        for (name, source) in &inputs {
+            assert_linear(name, source, |s| scan_citations(s, &[]));
+        }
+    }
+
+    /// Every short text over the characters the scan looks at.
+    #[test]
+    fn citation_scan_matches_the_old_one_on_every_short_text() {
+        crate::forward_scan::for_each_text("[]@;.a \n", 6, |text| {
+            assert_eq!(
+                scan_citations(text, &[]),
+                oracle::scan_citations(text, &[]),
+                "{text:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn citation_scan_matches_the_old_one_on_random_notes() {
+        use proptest::prelude::*;
+        let part = prop::sample::select(vec![
+            "[",
+            "]",
+            "[",
+            "]",
+            "@",
+            "@key",
+            "@key",
+            "-@k",
+            ";",
+            "; ",
+            ", p. 3",
+            ".",
+            "..",
+            "x@y.z",
+            "é",
+            "@é",
+            "`",
+            "```\n",
+            "\n",
+            "\n\n",
+            "\n \t\r\n",
+            "\r\n",
+            " ",
+            "word",
+            "_",
+        ]);
+        proptest!(|(parts in prop::collection::vec(part, 0..60))| {
+            let text = parts.concat();
+            let code = collect_code_ranges(&text);
+            prop_assert_eq!(scan_citations(&text, &code), oracle::scan_citations(&text, &code));
         });
     }
 }
