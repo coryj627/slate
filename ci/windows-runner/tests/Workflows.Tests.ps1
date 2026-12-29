@@ -116,7 +116,7 @@ Describe 'windows.yml routing through the router' {
         $selector = "(needs.route.outputs.attempt == github.run_attempt && ((matrix.shard == 0 && needs.route.outputs.model-0-pool == 'home') || (matrix.shard == 1 && needs.route.outputs.model-1-pool == 'home')))"
         $shards | Should -MatchExactly (Get-JobLine "runs-on: `${{ $selector && 'slate-win-model' || $($vendor.model) }}") -Because 'the model shards'' own runs-on line'
         $shards | Should -Match (Get-CacheGate $selector) -Because 'the cache gate of windows-model-shard'
-        ([regex]::Matches($windows, 'namespacelabs/nscloud-cache-action')).Count | Should -Be 5 -Because 'the three routed lanes, rust-real-trash and rust-weak-volumes, which are always on Namespace'
+        ([regex]::Matches($windows, 'namespacelabs/nscloud-cache-action')).Count | Should -Be 6 -Because 'the three routed lanes, and rust-real-trash, rust-weak-volumes and shell-build, which are always on Namespace'
     }
     It 'times the app job out on GitHub before the home host reclaims its VM, and gives a run on Namespace 120 minutes (#2122)' {
         $block = Get-JobBlock $windows 'windows'
@@ -131,26 +131,52 @@ Describe 'windows.yml routing through the router' {
         [int]$limit.Groups['home'].Value | Should -Be 80 -Because 'a home run keeps the margin it had before (#2122)'
         [int]$limit.Groups['vendor'].Value | Should -Be 120
     }
-    It 'runs the shell gate on windows-latest in every mode but home-only, and for a fork pull request or a Dependabot run even then, and only after a green app build whatever happened to route' {
+    It 'runs the shell gate on windows-latest in every mode but home-only, and for a fork pull request or a Dependabot run even then, and only after a green build of its binaries whatever happened to route or to the app tests' {
         $flaui = Get-JobBlock $windows 'flaui'
         $flaui | Should -Match '(?m)^    runs-on: \$\{\{ .* \|\| ''windows-latest'' \}\}[ \t]*\r?$' -Because 'today''s provider is the fallback, verbatim'
         # home-only sends it home only for a run of this repository: a fork never goes home, and neither does a run
         # Dependabot started or re-ran (plan 42 §3.7).
         $flaui | Should -Match (Get-JobLine "runs-on: `${{ (vars.WINDOWS_RUNNER_MODE == 'home-only' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && !startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'slate-win-shell' || 'windows-latest' }}")
-        $flaui | Should -Match (Get-JobLine 'needs: [changes, windows]')
+        # It waits for the build of its binaries, never for the app tests: they took 65 of the 100 minutes a run took.
+        $flaui | Should -Match (Get-JobLine 'needs: [changes, shell-build]')
         # #2183: a dispatch with probe_2183 runs the probe job instead of the full gate.
-        $flaui | Should -Match (Get-JobLine "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && needs.windows.result == 'success' && !inputs.probe_2183 }}")
+        $flaui | Should -Match (Get-JobLine "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && needs.shell-build.result == 'success' && !inputs.probe_2183 }}")
+    }
+    It 'builds the shell gate''s binaries in a job of their own, always on Namespace, that runs no test and waits for none, in the full lane and for a probe dispatch' {
+        $job = Get-JobBlock $windows 'shell-build'
+        $job | Should -Not -BeNullOrEmpty
+        $job | Should -Match (Get-JobLine 'needs: [changes]') -Because 'it waits for no test, and it is never routed'
+        $job | Should -Not -Match 'needs\.route'
+        # No probe_2183 term: the probe''s two jobs read the same binaries.
+        $job | Should -Match (Get-JobLine "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' }}")
+        $job | Should -Match (Get-JobLine "runs-on: `${{ $($vendor.app) }}") -Because 'it builds the app job''s Release and NuGet graph, so it shares that cache volume'
+        $job | Should -Not -Match 'dotnet test|cargo test|cargo nextest' -Because 'a test in this job would hold the shell gate back again'
+        # The app job''s own commands, so the gate tests what the app job tests.
+        foreach ($name in 'Generate C# bindings (builds slate_uniffi x64 cdylib)', 'Build') {
+            $pair = foreach ($from in 'shell-build', 'windows') {
+                $step = @(Get-Steps (Get-JobBlock $windows $from) | Where-Object { $_ -match ('(?m)\A      - name: ' + [regex]::Escape($name) + '[ \t]*\r?$') })
+                $step.Count | Should -Be 1 -Because "$from has one step named $name"
+                [regex]::Match($step[0], '(?m)^        run: (.*?)[ \t]*\r?$').Groups[1].Value
+            }
+            $pair[0] | Should -Not -BeNullOrEmpty
+            $pair[0] | Should -BeExactly $pair[1] -Because "$name runs the same command in both jobs"
+        }
+        foreach ($probe in 'probe-2183-home', 'probe-2183-hosted') {
+            $block = Get-JobBlock $windows $probe
+            $block | Should -Match (Get-JobLine 'needs: [changes, shell-build]') -Because "$probe reads the same binaries"
+            $block | Should -Match "(?m)^    if: .*needs\.shell-build\.result == 'success'"
+        }
     }
     It 'the gate waits on route too, runs whatever route did, and names the pools, the routing job''s result and the router''s attempt, quoted, when it fails' {
         $gate = Get-JobBlock $windows 'gate'
-        $gate | Should -Match (Get-JobLine 'needs: [changes, route, rust-tests, rust-real-trash, rust-weak-volumes, windows, windows-model, flaui, docs-trigger]')
+        $gate | Should -Match (Get-JobLine 'needs: [changes, route, rust-tests, rust-real-trash, rust-weak-volumes, windows, windows-model, shell-build, flaui, docs-trigger]')
         # Without always() the gate is skipped with a skipped route (every run outside home and home-only), and a
         # skipped required check counts as passing. It is skipped, and so passes, only when changes decided that
         # the pull request touches none of the lane's paths (#1565); a failed decision runs it with the lanes.
         $gate | Should -Match (Get-JobLine "if: `${{ always() && needs.changes.outputs.run != 'false' }}")
         # GitHub reports a continue-on-error job's result as it sees fit; an empty router-attempt='' is the sign the
         # router produced nothing and the lanes took the vendor.
-        $gate.Contains('echo "::error::scope=$SCOPE rust-tests=${{ needs.rust-tests.result }} real-trash=${{ needs.rust-real-trash.result }} weak-volumes=${{ needs.rust-weak-volumes.result }} app=${{ needs.windows.result }} model=${{ needs.windows-model.result }} flaui=${{ needs.flaui.result }} docs=${{ needs.docs-trigger.result }} route=$ROUTE_RESULT router-attempt=''$ROUTER_ATTEMPT'' attempt=${{ github.run_attempt }} pools: rust=$RUST_POOL app=$APP_POOL model-0=$MODEL_0_POOL model-1=$MODEL_1_POOL"') | Should -BeTrue
+        $gate.Contains('echo "::error::scope=$SCOPE rust-tests=${{ needs.rust-tests.result }} real-trash=${{ needs.rust-real-trash.result }} weak-volumes=${{ needs.rust-weak-volumes.result }} app=${{ needs.windows.result }} model=${{ needs.windows-model.result }} shell-build=${{ needs.shell-build.result }} flaui=${{ needs.flaui.result }} docs=${{ needs.docs-trigger.result }} route=$ROUTE_RESULT router-attempt=''$ROUTER_ATTEMPT'' attempt=${{ github.run_attempt }} pools: rust=$RUST_POOL app=$APP_POOL model-0=$MODEL_0_POOL model-1=$MODEL_1_POOL"') | Should -BeTrue
         foreach ($entry in 'SCOPE: ${{ needs.changes.outputs.scope }}', 'ROUTE_RESULT: ${{ needs.route.result }}', 'ROUTER_ATTEMPT: ${{ needs.route.outputs.attempt }}', 'RUST_POOL: ${{ needs.route.outputs.rust-pool }}',
             'APP_POOL: ${{ needs.route.outputs.app-pool }}', 'MODEL_0_POOL: ${{ needs.route.outputs.model-0-pool }}', 'MODEL_1_POOL: ${{ needs.route.outputs.model-1-pool }}') {
             $gate | Should -Match ('(?m)^          ' + [regex]::Escape($entry) + '[ \t]*\r?$') -Because "the gate reads $entry through its step's environment"
@@ -425,30 +451,31 @@ Describe 'windows.yml model evidence' {
 
 Describe 'windows.yml FlaUI handoff' {
     # #1643: the shell gate's binaries are named by run id, not by attempt. A rerun of only the failed shell gate
-    # downloads what the app job built in an earlier attempt (run 39873324510's attempt 2 did), and a rerun of the app
-    # job replaces them (overwrite) before its gate runs again. The gate's own run_attempt in the name would send a
-    # rerun of the gate alone looking for an artifact the app job never uploaded.
-    It 'the app job uploads and the gate downloads the binaries by one name, run id only, the upload replacing an earlier one' {
-        $upload = @(Get-Steps (Get-JobBlock $windows 'windows') | Where-Object { $_ -match '(?m)^      - name: Upload FlaUI gate binaries[ \t]*\r?$' })
-        $upload.Count | Should -Be 1 -Because 'the app job uploads the binaries'
+    # downloads what shell-build built in an earlier attempt (run 39873324510's attempt 2 did), and a rerun of
+    # shell-build replaces them (overwrite) before its gate runs again. The gate's own run_attempt in the name would
+    # send a rerun of the gate alone looking for an artifact shell-build never uploaded.
+    It 'shell-build uploads and the gate downloads the binaries by one name, run id only, the upload replacing an earlier one' {
+        $upload = @(Get-Steps (Get-JobBlock $windows 'shell-build') | Where-Object { $_ -match '(?m)^      - name: Upload FlaUI gate binaries[ \t]*\r?$' })
+        $upload.Count | Should -Be 1 -Because 'shell-build uploads the binaries'
+        ([regex]::Matches($windows, '(?m)^      - name: Upload FlaUI gate binaries[ \t]*\r?$')).Count | Should -Be 1 -Because 'a second upload under the one name would replace the first while the gate runs'
         $upload[0] | Should -Match (Get-Lines @('          name: flaui-binaries-${{ github.run_id }}', '          overwrite: true'))
-        # The gate runs only after a green app job (its if:, pinned with its runs-on above), and a green app job has
+        # The gate runs only after a green shell-build (its if:, pinned with its runs-on above), and a green one has
         # always run this step in its own attempt, so the gate never tests an earlier attempt's binaries.
-        $upload[0] | Should -Not -Match '(?m)^        if:' -Because 'every green app job uploads its binaries'
+        $upload[0] | Should -Not -Match '(?m)^        if:' -Because 'every green shell-build uploads its binaries'
         $download = @(Get-Steps (Get-JobBlock $windows 'flaui') | Where-Object { $_ -match '(?m)^      - name: Download FlaUI gate binaries[ \t]*\r?$' })
         $download.Count | Should -Be 1 -Because 'the gate downloads them'
         $download[0] | Should -Match (Get-Lines @('          name: flaui-binaries-${{ github.run_id }}'))
         $download[0] | Should -Not -Match '(?m)^          run-id:' -Because 'the gate reads this run''s artifact'
-        ($upload[0] + $download[0]) | Should -Not -Match 'run_attempt' -Because 'a rerun of the gate alone would look for an attempt the app job never uploaded'
+        ($upload[0] + $download[0]) | Should -Not -Match 'run_attempt' -Because 'a rerun of the gate alone would look for an attempt shell-build never uploaded'
     }
     # #1647: one day was chosen for a handoff inside one attempt. #1643 then named the artifact by run id so a rerun of
     # the gate alone could reuse it, and the retention stayed. After it lapses the gate's download fails with
     # "Artifact not found", and only "Re-run all jobs" builds the binaries again.
     It 'keeps the binaries seven days, as long as the app job''s own results, so a rerun of the gate alone finds them after the first day' {
-        $steps = Get-Steps (Get-JobBlock $windows 'windows')
-        foreach ($name in 'Upload FlaUI gate binaries', 'Upload app test results and hang evidence') {
-            $step = @($steps | Where-Object { $_ -match ('(?m)\A      - name: ' + [regex]::Escape($name) + '[ \t]*\r?$') })
-            $step.Count | Should -Be 1 -Because "the app job has one step named $name"
+        foreach ($pair in @(@('shell-build', 'Upload FlaUI gate binaries'), @('windows', 'Upload app test results and hang evidence'))) {
+            $job, $name = $pair
+            $step = @(Get-Steps (Get-JobBlock $windows $job) | Where-Object { $_ -match ('(?m)\A      - name: ' + [regex]::Escape($name) + '[ \t]*\r?$') })
+            $step.Count | Should -Be 1 -Because "$job has one step named $name"
             $kept = @([regex]::Matches($step[0], '(?m)^          retention-days:[ \t]*(.*?)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value })
             $kept | Should -Be @('7') -Because "$name keeps seven days"
         }
@@ -599,7 +626,7 @@ Describe 'the .NET SDK pin' {
         }
         $script:installRun = "pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Install -Dir '`${{ runner.temp }}\dotnet'"
         $script:checkRun = "pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Check -Dir '`${{ runner.temp }}\dotnet'"
-        # The app job and the model shards: the fetch starts before the bindings, and the install waits for it after them.
+        # The app job, the model shards and the shell gate build: the fetch starts before the bindings, and the install waits for it after them.
         $script:fetchRun = 'pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Fetch'
         $script:installFetchedRun = "pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action InstallFetched -Dir '`${{ runner.temp }}\dotnet' -WaitSeconds 300"
         function Get-CheckApphostRun([string]$Exe) {
@@ -660,6 +687,7 @@ Describe 'the .NET SDK pin' {
     It 'starts the fetch of the pinned SDK in <Where> directly before the bindings, and installs and checks it directly after them, before any step that runs dotnet' -ForEach @(
         @{ Where = 'windows.yml''s app job'; Job = 'windows' }
         @{ Where = 'windows.yml''s model shards'; Job = 'windows-model-shard' }
+        @{ Where = 'windows.yml''s shell gate build'; Job = 'shell-build' }
     ) {
         # #1614 (the diff red team's m3): a cold cache volume's download (about 26 s) runs while cargo builds the
         # bindings (150 s and more on a cold volume), and the install waits for it, never downloading itself.
@@ -680,15 +708,15 @@ Describe 'the .NET SDK pin' {
             @(Get-OwnLines $steps[$i] | Where-Object { $_ -match $runsDotnet }) | Should -BeNullOrEmpty -Because "'$($names[$i])' would run dotnet in $Where before the install"
         }
     }
-    It 'only windows.yml''s app job and model shards fetch in the background; every other install downloads in its own step' {
+    It 'only windows.yml''s app job, model shards and shell gate build fetch in the background; every other install downloads in its own step' {
         $fetches = 0
         $waits = 0
         foreach ($name in $setupFiles.Keys) {
             $fetches += [regex]::Matches($setupFiles[$name], [regex]::Escape('install-dotnet-sdk.ps1 -Action Fetch') + '(?!\w)').Count
             $waits += [regex]::Matches($setupFiles[$name], [regex]::Escape('install-dotnet-sdk.ps1 -Action InstallFetched')).Count
         }
-        $fetches | Should -Be 2 -Because 'the app job and the shard job each start one fetch'
-        $waits | Should -Be 2 -Because 'each install that waits has its fetch before it in the same job'
+        $fetches | Should -Be 3 -Because 'the app job, the shard job and the shell gate build each start one fetch'
+        $waits | Should -Be 3 -Because 'each install that waits has its fetch before it in the same job'
     }
     It 'installs and checks the pinned SDK in <Where>, as its exact two steps, at their place, before any step that runs dotnet' -ForEach @(
         @{ Where = 'windows.yml''s shell gate'; File = 'windows.yml'; Job = 'flaui'; Anchor = 'Download FlaUI gate binaries'; After = $true; Indent = 6 }
@@ -731,8 +759,8 @@ Describe 'the .NET SDK pin' {
                 $dotnet | Should -Be $expected -Because "$name's $job runs dotnet only after it installs the pinned SDK"
             }
         }
-        $installs + @(Get-StepsAt $action 4 | Where-Object { (Get-StepName $_) -eq 'Set up .NET 10' }).Count | Should -Be 8 -Because 'five in windows.yml (the #2183 probe''s two jobs among them), two in the pilot, one in the composite build action'
-        $checks + @(Get-StepsAt $action 4 | Where-Object { (Get-StepName $_) -eq 'Record the .NET SDK' }).Count | Should -Be 8
+        $installs + @(Get-StepsAt $action 4 | Where-Object { (Get-StepName $_) -eq 'Set up .NET 10' }).Count | Should -Be 9 -Because 'six in windows.yml (the #2183 probe''s two jobs among them), two in the pilot, one in the composite build action'
+        $checks + @(Get-StepsAt $action 4 | Where-Object { (Get-StepName $_) -eq 'Record the .NET SDK' }).Count | Should -Be 9
     }
     It 'checks the runtime its test apphost loads in <Where>, as its exact step, at its place' -ForEach @(
         @{ Where = 'windows.yml''s model shards'; File = 'windows.yml'; Job = 'windows-model-shard'; After = 'Build'; Exe = 'apps/slate-windows/tests/SlateWindows.Tests/bin/Release/net10.0-windows/SlateWindows.Tests.exe'; Indent = 6 }
@@ -748,7 +776,7 @@ Describe 'the .NET SDK pin' {
         Get-OwnLines $steps[$check] | Should -Be (Get-Expected 'Check the runtime the tests load' (Get-CheckApphostRun $Exe) $Indent) -Because "the runtime check in $Where is its name and the script's call, nothing else"
         $names[$check - 1] | Should -BeExactly $After -Because "the runtime check in $Where stands directly after that step, before any test runs"
     }
-    It 'five jobs check the runtime their test apphost loads; the app job proves it with the pinned-runtime fact instead' {
+    It 'five jobs check the runtime their test apphost loads; the app job proves it with the pinned-runtime fact instead, and the shell gate build runs no test' {
         $count = 0
         foreach ($name in $setupFiles.Keys) { $count += [regex]::Matches($setupFiles[$name], '(?m)^[ ]+- name: Check the runtime the tests load[ \t]*\r?$').Count }
         $count | Should -Be 5 -Because 'the model shards and the gate in windows.yml, the composite build action, and the pilot''s model shards and shell gate'
@@ -758,7 +786,7 @@ Describe 'the .NET SDK pin' {
         $steps[0] | Should -Match (Get-Lines @('      - name: Download FlaUI gate binaries'))
         $steps[0] | Should -Match (Get-Lines @('          path: .'))
         Get-StepName $steps[1] | Should -BeExactly 'Set up .NET 10'
-        $upload = @(Get-Steps (Get-JobBlock $windows 'windows') | Where-Object { $_ -match '- name: Upload FlaUI gate binaries' })
+        $upload = @(Get-Steps (Get-JobBlock $windows 'shell-build') | Where-Object { $_ -match '- name: Upload FlaUI gate binaries' })
         $upload.Count | Should -Be 1
         $upload[0] | Should -Match (Get-Lines @(
                 '          path: |',
@@ -2027,7 +2055,7 @@ Describe 'lane change detection' {
 Describe 'windows.yml census tier' {
     # #1945: a pull request whose every lane path is census-only (the Mac sources and the plan and help documents the
     # censuses read) runs the app job's build and the tests tagged [Trait("tier", "census")], and the docs census; the
-    # Rust tests, the volume facts, the model shards and the shell gate report skipped. Anything else, a failed decision
+    # Rust tests, the volume facts, the model shards and the shell gate with its build report skipped. Anything else, a failed decision
     # (an empty scope) and every push to main (lane change detection, above) run the lane in full.
     BeforeAll {
         $onPush = [regex]::Match($windows, '(?ms)^  push:\r?\n.*?^    paths:\r?\n(?<list>(?:      [^\n]*\n)+)').Groups['list'].Value
@@ -2054,7 +2082,7 @@ Describe 'windows.yml census tier' {
         }
     }
     It 'skips the full-tier jobs in the census tier, and runs the app job, the docs census, the router and the gate in both' {
-        foreach ($job in 'rust-tests', 'rust-real-trash', 'rust-weak-volumes', 'windows-model-shard', 'windows-model', 'flaui') {
+        foreach ($job in 'rust-tests', 'rust-real-trash', 'rust-weak-volumes', 'windows-model-shard', 'windows-model', 'shell-build', 'flaui') {
             Get-If $job | Should -Match "&& needs\.changes\.outputs\.scope != 'census'(?: &&| \}\}$)" -Because "$job is full tier"
         }
         foreach ($job in 'windows', 'docs-trigger', 'route', 'gate') {
@@ -2077,7 +2105,7 @@ Describe 'windows.yml census tier' {
         $appSteps[$at] | Should -Not -Match '(?m)^        if:' -Because 'a full run exercises the check too'
         $appSteps[$at] | Should -Match (Get-Lines @("        run: python -I scripts/check_windows_census_trait.py --trx '`${{ runner.temp }}\slate-app-results\slate-windows-app.trx'"))
     }
-    It 'skips nothing else in the app job but the format gate, so every green app job still uploads the shell gate''s binaries' {
+    It 'skips nothing else in the app job but the format gate' {
         $format = @($appSteps | Where-Object { $_ -match '(?m)^      - name: Format gate' })
         $format.Count | Should -Be 1
         $format[0] | Should -Match (Get-Lines @("        if: `${{ needs.changes.outputs.scope != 'census' }}"))
@@ -2097,7 +2125,7 @@ Describe 'windows.yml census tier' {
                 '          for result in ${{ needs.windows.result }} ${{ needs.docs-trigger.result }}; do',
                 '            [ "$result" = success ] || ok=false',
                 '          done',
-                '          for result in ${{ needs.rust-tests.result }} ${{ needs.rust-real-trash.result }} ${{ needs.rust-weak-volumes.result }} ${{ needs.windows-model.result }} ${{ needs.flaui.result }}; do',
+                '          for result in ${{ needs.rust-tests.result }} ${{ needs.rust-real-trash.result }} ${{ needs.rust-weak-volumes.result }} ${{ needs.windows-model.result }} ${{ needs.shell-build.result }} ${{ needs.flaui.result }}; do',
                 # #2183: a probe dispatch skips the same lanes the census tier does.
                 '            if [ "$SCOPE" = census ] || [ "$PROBE_2183" = true ]; then',
                 '              [ "$result" = skipped ] || [ "$result" = success ] || ok=false',
