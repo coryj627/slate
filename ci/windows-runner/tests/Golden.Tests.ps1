@@ -405,6 +405,38 @@ Describe 'golden scripts' {
         $build | Should -Match 'New-GoldenRegistryKey -Path \$policy'
         @($build -split "`n" | Where-Object { $_ -match 'New-Item -Path' -and $_ -match '-Force' }) | Should -BeNullOrEmpty
     }
+    It 'the build turns Windows'' own maintenance and updates off offline, before the first boot, and checks them in the sealed disk' {
+        # A job VM starts from the same disk every time, so whatever Windows catches up on it does in every job, on the
+        # physical disk both VMs share, and loses it at the job's end (run 52576198424).
+        $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
+        $offline = $build.IndexOf('Use-GoldenHive -HivePath "$w\Windows\System32\config\SOFTWARE" -Name ''slate-golden-image'' -Script')
+        $default = $build.IndexOf('Use-GoldenHive -HivePath "$w\Users\Default\NTUSER.DAT" -Name ''slate-golden-image-default'' -Script')
+        $set = $build.IndexOf('Set-GoldenQuietSettings -SoftwareRoot $hive')
+        $offline | Should -BeGreaterThan -1
+        $set | Should -BeGreaterThan $offline
+        $set | Should -BeLessThan $default
+        $verify = $build.IndexOf('-Name ''slate-golden-verify'' -Copy -Script')
+        $check = $build.IndexOf('Assert-GoldenQuietSettings -SoftwareRoot $hive')
+        $check | Should -BeGreaterThan $verify
+        $check | Should -BeLessThan $build.IndexOf('-Name ''slate-golden-verify-runner'' -Copy -Script')
+    }
+    It 'phase 1 turns off the services and tasks behind that work, after its installs' {
+        $guest = Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')
+        $services = $guest.IndexOf('foreach ($service in ''defragsvc'', ''InstallService'', ''edgeupdate'', ''edgeupdatem'') {')
+        $tasks = $guest.IndexOf('foreach ($task in ''ScheduledDefrag'', ''MicrosoftEdgeUpdate*'') {')
+        $services | Should -BeGreaterThan $guest.LastIndexOf('Invoke-Installer ')
+        $tasks | Should -BeGreaterThan $services
+        $tasks | Should -BeLessThan $guest.IndexOf('Restart-Computer -Force')
+        $guest | Should -Match '(?m)^\s+Set-Service -Name \$service -StartupType Disabled -ErrorAction Stop\r?$'
+        $guest | Should -Match '(?m)^\s+Get-ScheduledTask -TaskName \$task -ErrorAction Stop \| Disable-ScheduledTask -ErrorAction Stop \| Out-Null\r?$'
+    }
+    It 'phase 1 takes Defender''s newest definitions once, and a failure there does not fail the build' {
+        # The image asks Defender not to update them in a job VM, so what it carries is what every job has.
+        $code = @((Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')) -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+        # The source is named: the image's own policy leaves the default order with none.
+        $code | Should -Match '(?s)try \{\s+Update-MpSignature -UpdateSource MicrosoftUpdateServer -ErrorAction Stop\s.*?\} catch \{\s+Write-Log "WARNING: '
+        $code.IndexOf('Update-MpSignature') | Should -BeLessThan $code.IndexOf('Restart-Computer -Force')
+    }
     It 'phase 2 removes OneDrive''s logon entries and Windows'' sign-in pages from the runner profile, before the completion marker, and no task' {
         # The sealed image boots every job VM into runner's profile as phase
         # 2 left it: what starts at that logon starts in every job.
@@ -671,7 +703,7 @@ Describe 'golden scripts' {
         $hiveBlocks = @($try[0].Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] }, $true) | Where-Object { $_.Extent.Text -match 'DigitalProductId' })
         $hiveBlocks.Count | Should -Be 1
         $gathers = Get-StatementCommands $hiveBlocks[0].ScriptBlock.EndBlock
-        foreach ($call in 'Get-GoldenWerKeys', 'Get-GoldenRunnerSid') { $gathers | Should -Contain $call -Because "$call runs whenever the hive block does" }
+        foreach ($call in 'Get-GoldenWerKeys', 'Get-GoldenRunnerSid', 'Assert-GoldenQuietSettings') { $gathers | Should -Contain $call -Because "$call runs whenever the hive block does" }
         # The build path calls the verify at the script's top level; -VerifyOnly calls it in its own block. Both seal after.
         $top = Get-StatementCommands $ast.EndBlock
         $top | Should -Contain 'Invoke-GoldenVerify'
@@ -694,7 +726,7 @@ Describe 'golden scripts' {
         $errors = $null
         $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..' 'SlateCiHost.psm1'), [ref]$null, [ref]$errors)
         @($errors).Count | Should -Be 0
-        foreach ($name in 'Get-GoldenWerKeys', 'Get-GoldenRegistryValues', 'Get-GoldenRunnerSid', 'Get-GoldenFolderAccess', 'Get-GoldenDotnetState') {
+        foreach ($name in 'Get-GoldenWerKeys', 'Get-GoldenRegistryValues', 'Get-GoldenRunnerSid', 'Get-GoldenFolderAccess', 'Get-GoldenDotnetState', 'Set-GoldenQuietSettings', 'Assert-GoldenQuietSettings') {
             $function = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true))
             $function.Count | Should -Be 1 -Because $name
             $first = @($function[0].Body.EndBlock.Statements)[0]
@@ -1123,5 +1155,74 @@ Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
     ) {
         & $Change
         { Invoke-Gather } | Should -Throw $Message
+    }
+}
+
+Describe 'the image''s quiet settings' -Skip:(-not $IsWindows) {
+    # Windows only (the registry). A SOFTWARE hive as the build loads it, under another root.
+    BeforeAll {
+        # Written out here, not read from the module: each is Microsoft's documented name and value, except
+        # MaintenanceDisabled, which Microsoft does not document.
+        $script:expected = @(
+            @{ Key = 'Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'; Name = 'MaintenanceDisabled'; Value = 1; Kind = 'DWord' }
+            @{ Key = 'Policies\Microsoft\WindowsStore'; Name = 'AutoDownload'; Value = 2; Kind = 'DWord' }
+            @{ Key = 'Policies\Microsoft\EdgeUpdate'; Name = 'AutoUpdateCheckPeriodMinutes'; Value = 0; Kind = 'DWord' }
+            @{ Key = 'Policies\Microsoft\EdgeUpdate'; Name = 'Update{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'; Value = 0; Kind = 'DWord' }
+            @{ Key = 'Policies\Microsoft\EdgeUpdate'; Name = 'Update{C50565E9-CCCF-44B4-BA15-5AC5C6569197}'; Value = 0; Kind = 'DWord' }
+            @{ Key = 'Policies\Microsoft\Windows Defender\Signature Updates'; Name = 'ScheduleDay'; Value = 8; Kind = 'DWord' }
+            @{ Key = 'Policies\Microsoft\Windows Defender\Signature Updates'; Name = 'RealtimeSignatureDelivery'; Value = 0; Kind = 'DWord' }
+            @{ Key = 'Policies\Microsoft\Windows Defender\Signature Updates'; Name = 'FallbackOrder'; Value = 'FileShares'; Kind = 'String' }
+        )
+    }
+    BeforeEach {
+        $script:soft = 'TestRegistry:\SOFTWARE-' + [guid]::NewGuid().ToString('N')
+        # As Windows ships it: the maintenance key exists and holds a value of its own.
+        New-Item -Path "$soft\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance" -Force | Out-Null
+        New-ItemProperty -Path "$soft\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance" -Name 'Activation Boundary' -PropertyType String -Value '2001-01-01T02:00:00' | Out-Null
+    }
+    It 'writes each value with its kind, and nothing else' {
+        Set-GoldenQuietSettings -SoftwareRoot $soft
+        foreach ($want in $expected) {
+            $key = Get-Item -LiteralPath "$soft\$($want.Key)"
+            $key.GetValueNames() | Should -Contain $want.Name
+            $key.GetValue($want.Name) | Should -Be $want.Value -Because $want.Name
+            [string]$key.GetValueKind($want.Name) | Should -Be $want.Kind -Because $want.Name
+        }
+        $written = @(Get-ChildItem -LiteralPath $soft -Recurse | ForEach-Object { $_.GetValueNames() })
+        $written.Count | Should -Be ($expected.Count + 1)
+    }
+    It 'keeps what an existing key holds, and can run twice' {
+        Set-GoldenQuietSettings -SoftwareRoot $soft
+        Set-GoldenQuietSettings -SoftwareRoot $soft
+        (Get-Item -LiteralPath "$soft\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance").GetValue('Activation Boundary') | Should -Be '2001-01-01T02:00:00'
+    }
+    It 'the check passes on what the build wrote, without a warning' {
+        Set-GoldenQuietSettings -SoftwareRoot $soft
+        Assert-GoldenQuietSettings -SoftwareRoot $soft 3>&1 | Should -BeNullOrEmpty
+    }
+    It 'the check refuses a disk with <Case>' -ForEach @(
+        @{ Case = 'maintenance on'; Message = '*MaintenanceDisabled*'; Key = 'Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'; Name = 'MaintenanceDisabled'; Value = 0 }
+        @{ Case = 'Store updates on'; Message = '*AutoDownload*'; Key = 'Policies\Microsoft\WindowsStore'; Name = 'AutoDownload'; Value = 4 }
+        @{ Case = 'Edge update checks on'; Message = '*AutoUpdateCheckPeriodMinutes*'; Key = 'Policies\Microsoft\EdgeUpdate'; Name = 'AutoUpdateCheckPeriodMinutes'; Value = 600 }
+    ) {
+        Set-GoldenQuietSettings -SoftwareRoot $soft
+        Set-ItemProperty -LiteralPath "$soft\$Key" -Name $Name -Value $Value
+        { Assert-GoldenQuietSettings -SoftwareRoot $soft } | Should -Throw $Message
+    }
+    It 'the check refuses a missing value and a value of the wrong kind' {
+        # Missing reads as $null, which is not 0: Edge's 0 must be there, not only not be something else.
+        Set-GoldenQuietSettings -SoftwareRoot $soft
+        Remove-ItemProperty -LiteralPath "$soft\Policies\Microsoft\EdgeUpdate" -Name AutoUpdateCheckPeriodMinutes
+        { Assert-GoldenQuietSettings -SoftwareRoot $soft } | Should -Throw '*AutoUpdateCheckPeriodMinutes*'
+        New-ItemProperty -LiteralPath "$soft\Policies\Microsoft\EdgeUpdate" -Name AutoUpdateCheckPeriodMinutes -PropertyType String -Value '0' | Out-Null
+        { Assert-GoldenQuietSettings -SoftwareRoot $soft } | Should -Throw '*AutoUpdateCheckPeriodMinutes*'
+    }
+    It 'a Defender value that Windows took out is a warning, because tamper protection may refuse it' {
+        Set-GoldenQuietSettings -SoftwareRoot $soft
+        Remove-Item -LiteralPath "$soft\Policies\Microsoft\Windows Defender" -Recurse
+        $said = @(Assert-GoldenQuietSettings -SoftwareRoot $soft 3>&1)
+        $said.Count | Should -Be 3
+        ($said -join "`n") | Should -Match 'FallbackOrder'
+        ($said -join "`n") | Should -Match 'tamper protection'
     }
 }

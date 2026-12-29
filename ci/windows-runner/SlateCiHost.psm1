@@ -1792,6 +1792,69 @@ function Assert-GoldenNoDotnet {
     if ($held['Sdks'].Count -or $held['NetCore'].Count -or $held['WindowsDesktop'].Count -or $held['Entries'].Count) { throw "$holds, but the image installs no .NET (#2118): every CI job installs the SDK global.json pins itself" }
 }
 
+# What a job VM must not do on its own. Each VM starts from the same disk, so
+# whatever Windows catches up on there, it does again in every job, on the
+# physical disk both VMs share, and loses at the job's end: Edge, the Store's
+# apps, Defender's definitions, then a defragmentation, over 15 GB written in
+# one recorded job (run 52576198424). Microsoft's guide for desktops made from
+# a read-only image says to turn such work off in the image ("Optimizing
+# Windows configuration for VDI desktops"). Path is under the SOFTWARE hive.
+# Asked: Defender's tamper protection may refuse the value, so its absence is a
+# warning, not a refusal; real-time protection is not touched.
+$script:GoldenQuietSettings = @(
+    # Automatic Maintenance. Microsoft documents no switch for it; this value
+    # is known from use. Phase 1 also disables the defragmentation itself.
+    @{ Path = 'Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'; Name = 'MaintenanceDisabled'; Kind = 'DWord'; Value = 1; Asked = $false }
+    # The Store: 2 is "do not update apps".
+    @{ Path = 'Policies\Microsoft\WindowsStore'; Name = 'AutoDownload'; Kind = 'DWord'; Value = 2; Asked = $false }
+    # Edge's updater: no periodic check, and no update of the WebView2 runtime
+    # or of Copilot. Edge's own update policy works on domain members only, so
+    # it is not here; phase 1 turns the updater's services and tasks off.
+    @{ Path = 'Policies\Microsoft\EdgeUpdate'; Name = 'AutoUpdateCheckPeriodMinutes'; Kind = 'DWord'; Value = 0; Asked = $false }
+    @{ Path = 'Policies\Microsoft\EdgeUpdate'; Name = 'Update{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'; Kind = 'DWord'; Value = 0; Asked = $false }
+    @{ Path = 'Policies\Microsoft\EdgeUpdate'; Name = 'Update{C50565E9-CCCF-44B4-BA15-5AC5C6569197}'; Kind = 'DWord'; Value = 0; Asked = $false }
+    # Defender's definitions: 8 is "never", no delivery between checks, and
+    # file shares as the only source, with none named.
+    @{ Path = 'Policies\Microsoft\Windows Defender\Signature Updates'; Name = 'ScheduleDay'; Kind = 'DWord'; Value = 8; Asked = $true }
+    @{ Path = 'Policies\Microsoft\Windows Defender\Signature Updates'; Name = 'RealtimeSignatureDelivery'; Kind = 'DWord'; Value = 0; Asked = $true }
+    @{ Path = 'Policies\Microsoft\Windows Defender\Signature Updates'; Name = 'FallbackOrder'; Kind = 'String'; Value = 'FileShares'; Asked = $true }
+)
+
+function Set-GoldenQuietSettings {
+    # Writes $GoldenQuietSettings into a SOFTWARE hive (the image's, offline).
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SoftwareRoot)
+    $ErrorActionPreference = 'Stop'
+    foreach ($setting in $script:GoldenQuietSettings) {
+        # Level by level: New-Item -Force on an existing key deletes its values.
+        # Each new key is closed, so the loaded hive can be unloaded.
+        $path = $SoftwareRoot
+        foreach ($part in $setting.Path -split '\\') {
+            $path = "$path\$part"
+            if (-not (Test-Path -LiteralPath $path)) { (New-Item -Path $path).Dispose() }
+        }
+        New-ItemProperty -LiteralPath $path -Name $setting.Name -PropertyType $setting.Kind -Value $setting.Value -Force | Out-Null
+    }
+}
+
+function Assert-GoldenQuietSettings {
+    # Throws unless the SOFTWARE hive holds $GoldenQuietSettings, value and
+    # kind; one that is only asked for (Asked) is a warning.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SoftwareRoot)
+    $ErrorActionPreference = 'Stop'
+    foreach ($setting in $script:GoldenQuietSettings) {
+        $value = $null
+        $kind = $null
+        $found = Get-GoldenRegistryValues -Path "$SoftwareRoot\$($setting.Path)" -Names $setting.Name
+        if ($found) { $value = $found[$setting.Name]; $kind = $found["$($setting.Name)Kind"] }
+        if ($kind -eq $setting.Kind -and $value -eq $setting.Value) { continue }
+        $message = "$($setting.Path)\$($setting.Name) is '$value' ($kind), not '$($setting.Value)' ($($setting.Kind))"
+        if ($setting.Asked) { Write-Warning "${message}: Defender's tamper protection may have refused it, and a job VM may then update its definitions" }
+        else { throw "${message}: every job VM would do this work again, on the disk both VMs share" }
+    }
+}
+
 function Add-SidToUserRight {
     # secedit INF surgery: make sure "*<sid>" is listed under <right> in
     # [Privilege Rights]. Pure so it can be tested; Set-LocalUserRights
@@ -1872,4 +1935,4 @@ Export-ModuleMember -Function Get-LaneFromLabels, New-RunnerName, Split-KvpChunk
     Get-PublishedState, Publish-HomeState, Get-RunRepository, Get-RunRefusal, Test-TrustedRun, Get-OrchestratorLogDate, Get-OrchestratorLogName, Get-ExpiredLogNames, Invoke-LogPrune, Register-GoldenAcceptance, Test-GoldenPrevRemovable,
     Get-CiHostPaths, Read-JournalSnapshot, Remove-SealedFile,
     New-RandomPassword, Expand-UnattendTemplate, Add-SidToUserRight, Set-LocalUserRights,
-    Get-GoldenWerKeys, Get-GoldenRunnerSid, Get-GoldenFolderAccess, Get-GoldenDotnetState, Assert-GoldenWerDumps, Assert-GoldenNoDotnet
+    Get-GoldenWerKeys, Get-GoldenRunnerSid, Get-GoldenFolderAccess, Get-GoldenDotnetState, Assert-GoldenWerDumps, Assert-GoldenNoDotnet, Set-GoldenQuietSettings, Assert-GoldenQuietSettings
