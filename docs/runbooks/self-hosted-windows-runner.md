@@ -34,14 +34,18 @@ host publishes, when its state changes and at least once a minute, in the
 repository variable `WINDOWS_HOME_STATE` (a heartbeat, whether it serves,
 its slots, what runs, what it has queued), and decides a pool per lane.
 The shell gate runs on GitHub-hosted `windows-latest` in every mode but
-`home-only`. A lane that goes home carries one of the labels
+`home-only`. The job that builds its binaries, `shell-build`, runs on
+Namespace in every mode, beside the app lane, so the gate does not wait for
+the app tests. A lane that goes home carries one of the labels
 `slate-win-rust`, `slate-win-app`, `slate-win-model` or `slate-win-shell`.
 The routing job cannot fail a run: if it errors, times out or does not
 run, each lane takes the vendor.
 
 - `home`: home first. A lane takes a free slot; when none is free it queues
-  at home only if it would still finish inside the run's critical path (the
-  app lane plus the shell gate), and otherwise runs on Namespace at once.
+  at home only if it would still finish inside the router's deadline (its
+  estimates for the app lane plus the shell gate), and otherwise runs on
+  Namespace at once. The deadline was the run's critical path while the gate
+  followed the app lane; since `shell-build` it is only that sum.
   Lanes are considered in vendor-cost order: app build + test, model shard
   0, model shard 1, rust tests; the app lane never queues. The router's
   estimates live in `route.py`'s `DURATIONS` table (app 26 min at home,
@@ -60,7 +64,8 @@ run, each lane takes the vendor.
 - `namespace`: the 2026-07-31 arrangement, verbatim; the routing job does
   not run. The rust, app and model lanes run on the Namespace profile
   `namespace-profile-winx64-fast` (`-fast-pr` off `main`), with the cache
-  tags `slate-windows-rust`, `slate-windows-app` and `slate-windows-model`.
+  tags `slate-windows-rust`, `slate-windows-app` (`shell-build` too) and
+  `slate-windows-model`.
   The shell gate and the nightly stress job run on `windows-latest`.
 - Any other value, a typo or an unset variable included, means `namespace`.
   The comparison ignores case but not spaces: set the value without them.

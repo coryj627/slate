@@ -101,10 +101,11 @@ request, so no provider policy needs establishing for it. The only GitHub
 cache those lanes still touch is the pinned `uniffi-bindgen-cs` binary in
 `windows.yml`'s app and model lanes, as on Namespace.
 
-1. The `slate-windows-rust`, `slate-windows-app` and `slate-windows-model`
-   volumes sit idle while the home pool serves, and keep metering their
-   requested capacity. Releasing one stops that, but makes the next
-   fallback run cold.
+1. The `slate-windows-rust` and `slate-windows-model` volumes sit idle while
+   the home pool serves, and keep metering their requested capacity.
+   `slate-windows-app` stays in use: `shell-build`, which builds the shell
+   gate's binaries, runs on Namespace in every mode. Releasing an idle one
+   stops its metering, but makes the next fallback run cold.
 2. When the variable is anything but `home` (`namespace`, or unset), those
    tags are in use and everything in this document applies unchanged.
 
