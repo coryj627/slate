@@ -218,16 +218,17 @@ internal static class CanvasLeaseTransfer
             }
 
             probeForTests?.Reached(CanvasLoadPoint.Reseed);
+            // #2099: an accepted load's rows are a fresh read of the
+            // file, so they present a commit that no refresh presented,
+            // and writes are admitted again. A load that fails or is
+            // superseded presents nothing, so the commit stays unpresented,
+            // though its first step may already have un-named the rows.
+            // U4: "the load state the acceptance itself writes".
             CanvasPublication successor = snapshot
                 .WithLoaded(lease, population, unit)
-                // #2099: an accepted load's rows are a fresh read of the
-                // file, so they present a commit that no refresh presented,
-                // and writes are admitted again. A load that fails or is
-                // superseded installs nothing and clears nothing.
                 .WithPresented()
                 .WithLoads(snapshot.Loads.ConsumedBy(request))
                 .WithFilters(snapshot.Filters.Reseeded(reseed))
-                // U4: "the load state the acceptance itself writes".
                 .WithLoadState(CanvasLoadState.Ready, null);
             probeForTests?.Reached(CanvasLoadPoint.BeforeSwap);
             return successor;

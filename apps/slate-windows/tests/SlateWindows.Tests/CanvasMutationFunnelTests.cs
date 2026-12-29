@@ -136,9 +136,13 @@ public sealed class CanvasMutationFunnelTests
     }
 
     /// <summary>#2099: the reload a refusal requests for a commit whose
-    /// recovery missed fails, so the commit stays unpresented. A failed load
-    /// is not Ready, so later writes are refused before the recovery's arm:
-    /// they write nothing, and nothing opens the canvas again.</summary>
+    /// recovery missed fails, so the commit stays unpresented. The reload
+    /// un-named the rows before its read, so a press made after it has no
+    /// basis: the canvas's guards refuse it before the funnel, the verbs with
+    /// the not-ready refusal. A press begun before the reload failed, such as
+    /// a connect whose prompt stayed open, still holds the rows it was made
+    /// against, and the funnel refuses it at the not-ready arm, ahead of the
+    /// recovery's: it writes nothing, and nothing opens the canvas again.</summary>
     [Fact]
     public void AFailedReloadLeavesLaterWritesRefusedAndOpensNothingMore()
     {
@@ -148,15 +152,32 @@ public sealed class CanvasMutationFunnelTests
         Assert.True(
             ReferenceEquals(created.Id, h.Slot.Current.CommittedUnpresented),
             "premise: the commit's refresh and its recovery missed the card.");
+        CanvasMutationOperation first = h.Operation("color");
+        CanvasMutationOperation second = h.Operation("color");
         h.Reads.ReadFault = new VaultException.Io("read failed");
         Assert.Equal(CanvasMutationAdmission.RecoveryPending, h.Apply("color"));
         Assert.True(h.Reads.Opens == 1, "premise: the refusal reloaded the canvas once.");
         Assert.True(
             ReferenceEquals(created.Id, h.Slot.Current.CommittedUnpresented),
             "premise: the reload failed and presented nothing.");
+        Assert.True(
+            h.Slot.Current.Loaded is null && h.Slot.Current.LoadState == CanvasLoadState.Failed,
+            "premise: the failed reload left no rows for a new press to stand on.");
+        Assert.Equal(CanvasMutationRefusal.Unavailable, CanvasMutationFunnel.NotReadyReason(h.Slot.Current));
+        h.Announced.Clear();
 
-        _ = h.Apply("color");
-        _ = h.Apply("color");
+        Assert.Equal(
+            CanvasMutationAdmission.NotReady,
+            h.Funnel.Apply(first, _ => new CanvasAction("color", []), "color"));
+        CanvasA11yEvent.CanvasMutationRefused refused =
+            Assert.IsType<CanvasA11yEvent.CanvasMutationRefused>(Assert.Single(h.Announced));
+        Assert.Equal(CanvasMutationRefusal.Unavailable, refused.Reason);
+        h.Announced.Clear();
+        Assert.Equal(
+            CanvasMutationAdmission.NotReady,
+            h.Funnel.Apply(second, _ => new CanvasAction("color", []), "color"));
+        refused = Assert.IsType<CanvasA11yEvent.CanvasMutationRefused>(Assert.Single(h.Announced));
+        Assert.Equal(CanvasMutationRefusal.Unavailable, refused.Reason);
 
         Assert.Equal(1, h.Reads.Opens);
         Assert.Equal(1, h.Writes.Applies);
