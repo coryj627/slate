@@ -188,6 +188,36 @@ try {
         Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses ($versions.dns -split ',')
     }
 
+    # The rest of what the build's offline settings turn off
+    # (Set-GoldenQuietSettings), as Microsoft's guide for desktops made from a
+    # read-only image has it: the disk optimiser, the Store's installer and
+    # Edge's updater, as services and tasks. After the installs, and each
+    # failure is a warning: a Windows build may lack one or protect it, and the
+    # image still works. The build prints this log's end, so a warning is seen.
+    foreach ($service in 'defragsvc', 'InstallService', 'edgeupdate', 'edgeupdatem') {
+        try {
+            Set-Service -Name $service -StartupType Disabled -ErrorAction Stop
+        } catch {
+            Write-Log "WARNING: service $service is still on: $_"
+        }
+    }
+    foreach ($task in 'ScheduledDefrag', 'MicrosoftEdgeUpdate*') {
+        try {
+            Get-ScheduledTask -TaskName $task -ErrorAction Stop | Disable-ScheduledTask -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Log "WARNING: scheduled task $task is still on: $_"
+        }
+    }
+    # Job VMs are asked not to update Defender's definitions, so the image
+    # takes the newest now. The source is named, since the image's policy
+    # leaves the default order with none.
+    try {
+        Update-MpSignature -UpdateSource MicrosoftUpdateServer -ErrorAction Stop
+        Write-Log "Defender's definitions: $((Get-MpComputerStatus).AntivirusSignatureVersion)"
+    } catch {
+        Write-Log "WARNING: Defender's definitions stay as old as the ISO's: $_"
+    }
+
     # Hand the next boot to runner: auto-logon and the per-user provisioning.
     # Not an HKLM RunOnce: Windows runs those only when an administrator logs
     # on, and runner is a standard user. The logon task stays in the image;

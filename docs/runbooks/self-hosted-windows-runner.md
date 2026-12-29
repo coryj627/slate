@@ -1307,6 +1307,49 @@ install is first on `PATH` and named by `DOTNET_ROOT` and `DOTNET_ROOT_X64`.
 A pin move changes `global.json` and `scripts/windows/dotnet-sdk.json` in
 one pull request and needs no rebuild.
 
+The image turns off the work Windows does on its own. Every job VM starts
+from the same disk, so what Windows catches up on there it does again in
+every job, on the physical disk both VMs share, and loses at the job's end.
+One recorded job (run 52576198424) wrote over 15 GB that way: Edge and
+Copilot updates 2 minutes in, Defender's definitions at 10, the Store's apps
+at 16, then Automatic Maintenance with a defragmentation at 22. Microsoft
+offers no stripped image for this; its guide for desktops made from a
+read-only image is to turn such work off in the image
+([Optimizing Windows configuration for VDI desktops](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remote-desktop-services-vdi-optimize-configuration)).
+Look there first when a recording shows something new.
+
+- Offline, before the first boot, the build writes the settings in
+  `$GoldenQuietSettings` (`SlateCiHost.psm1`): Automatic Maintenance, the
+  Store's app updates, the checks of Edge's updater and its WebView2 and
+  Copilot updates, and Defender's definition updates.
+- Phase 1 disables the services `defragsvc`, `InstallService`, `edgeupdate`
+  and `edgeupdatem` and the tasks `ScheduledDefrag` and
+  `MicrosoftEdgeUpdate*`. One it cannot disable is a `WARNING:` line in
+  `provision.log`, whose end the build prints.
+- The build reads the settings back from the sealed disk and refuses it when
+  one does not hold. This includes `-VerifyOnly`, so a disk built before this
+  change needs a rebuild, not a re-verification. Defender's three are a
+  warning instead: its tamper protection may refuse them.
+
+**Defender's definitions are as old as the image.** Real-time protection
+stays on, but a job VM does not learn of malware found after the build. Phase
+1 takes the newest definitions, so a rebuild is what renews them, and the
+rest of Windows with them: rebuild from a current ISO every month or two even
+when no pin moves. To let job VMs update them again, take the three
+`Signature Updates` settings out of `$GoldenQuietSettings` and rebuild.
+
+The build proves that the settings are there, not that Windows obeys them.
+After a rebuild, look in a running job VM late in a model shard:
+
+```powershell
+Get-Service defragsvc, InstallService, edgeupdate, edgeupdatem -ErrorAction SilentlyContinue | Select-Object Name, StartType, Status
+Get-ScheduledTask -TaskName ScheduledDefrag, 'MicrosoftEdgeUpdate*' -ErrorAction SilentlyContinue | Select-Object TaskName, State
+Get-MpComputerStatus | Select-Object AntivirusSignatureLastUpdated, RealTimeProtectionEnabled, IsTamperProtected
+```
+
+Expect each service and task disabled, real-time protection on, and
+definitions no newer than the image.
+
 The image arms Windows Error Reporting dumps (#1903). A test process that
 fails fast outside the .NET runtime (exit `0xC0000602`, #1826) never
 reaches the runtime's createdump, but WER still writes a full dump of it
@@ -2028,9 +2071,10 @@ host:
 A failure in the verification after provisioning names what the sealed
 disk lacks: a phase's error file, the completion marker, the product key,
 OneDrive, the WER dumps (a `LocalDumps` key, `DontShowUI`, or
-`C:\slate-dumps`: its rules, its contents, or runner's Modify on it) or,
-on a fresh build, any entry in `C:\dotnet` (`C:\dotnet holds …, but the
-image installs no .NET`). The build
+`C:\slate-dumps`: its rules, its contents, or runner's Modify on it), a
+setting that keeps Windows' own updates and maintenance off (`every job VM
+would do this work again`) or, on a fresh build, any entry in `C:\dotnet`
+(`C:\dotnet holds …, but the image installs no .NET`). The build
 then leaves the disk unsealed and its VM off. If the image is wrong,
 rebuild (below). If the check is wrong, a fix to it can be verified on the
 same disk, after the fix is merged and pulled: `-VerifyOnly` mounts the
@@ -2194,12 +2238,13 @@ never showed there. PR #1350 binds it on first use. With that fix (run
 idle and 26 min 21 s beside the app job's tests: the test step 11 min and
 19 min against 31, cleanup 27 ms a case against 159 (hosted: 4.7). The
 rest of the gap is the VM itself: `sessionSetup` and `arrangement` run
-3–8× their hosted time, worst beside a busy neighbour, and that part is
-not yet attributed. One candidate is
-cheap to test in the next golden build: the runner user's `%TEMP%`, where
-the harness copies a vault per case and the session writes its index,
-lies outside the guest's Defender exclusions (`provision-guest.ps1`
-excludes the runner, .NET, cargo and rustup trees, and the job volume).
+3–8× their hosted time, worst beside a busy neighbour. Three suspects have
+since been measured, and none explains most of it. Defender's scans of the
+runner user's `%TEMP%`, outside its exclusions, cost about 5% (run
+52557963703). Moving `%TEMP%` to the cache disk gained nothing in a real run
+(run 52562356490). Windows' own updates cost a model shard about a minute
+(run 52576198424), and the image now turns them off (see "Refreshing the
+golden image").
 
 ### Pilot comparison (windows-ci-pilot.yml)
 

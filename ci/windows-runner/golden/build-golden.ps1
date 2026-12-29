@@ -114,6 +114,8 @@ function Invoke-GoldenVerify {
             if ($tasks.Count -ne 0) { throw ('OneDrive registered a scheduled task in the image ({0}): it would start OneDrive after logon' -f ($tasks.PSChildName -join ', ')) }
             $gathered.Wer = Get-GoldenWerKeys -SoftwareRoot $hive -Executables $werExecutables
             $gathered.RunnerSid = Get-GoldenRunnerSid -SoftwareRoot $hive
+            # Two boots after the offline edit: the image still asks Windows to leave a job VM quiet.
+            Assert-GoldenQuietSettings -SoftwareRoot $hive
         }
         # Nothing starts OneDrive from runner's profile at logon, and Windows'
         # sign-in pages are off there (phase 2); a copy of the profile hive.
@@ -243,6 +245,8 @@ try {
             $policy = "$hive\Policies\Microsoft\Windows\OneDrive"
             New-GoldenRegistryKey -Path $policy
             Set-ItemProperty -Path $policy -Name DisableFileSyncNGSC -Value 1 -Type DWord
+            # Windows' own maintenance and updates, which every job VM would repeat.
+            Set-GoldenQuietSettings -SoftwareRoot $hive
         }
         Use-GoldenHive -HivePath "$w\Users\Default\NTUSER.DAT" -Name 'slate-golden-image-default' -Script {
             param([string]$hive)
