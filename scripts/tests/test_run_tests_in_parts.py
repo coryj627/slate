@@ -175,7 +175,7 @@ class RunTestsInPartsTests(unittest.TestCase):
         self.assertFalse(notes["windows"]["desktop"].startswith("slate-tests-"))
         for name in "reads", "models":
             self.assertRegex(notes[name]["desktop"], rf"^slate-tests-\d+-{name}$")
-            self.assertIn(f"text services started on the desktop {notes[name]['desktop']}", said)
+            self.assertRegex(said, f"text services (started|left out) on the desktop {notes[name]['desktop']}")
 
     def test_failures_in_two_parts_are_both_printed(self) -> None:
         said = self.run_parts(1, {"name": "MenuTests.Shuts", "outcome": "Failed"}, {"name": "ModelTests.Saves", "outcome": "Failed"})
@@ -266,18 +266,49 @@ class RunTestsInPartsTests(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(["taskkill", "/PID", str(left), "/F"], capture_output=True))
         self.assertTrue(is_running(left))
 
-    def test_a_desktop_that_gets_no_text_services_runs_nothing_and_names_the_result(self) -> None:
-        # The script's own start, with one library's one function replaced.
+    def on_a_desktop(self, session: int, result: int) -> tuple[subprocess.CompletedProcess, bool]:
+        """The script's own start in a session with this number, where starting text services gives this result: the
+        run, and whether its command ran."""
         ran = self.temp / "ran.txt"
-        refused = ("import ctypes, runpy, sys, types\nreal = ctypes.WinDLL\n"
-                   "no = types.SimpleNamespace(InitLocalMsCtfMonitor=lambda flags: -2147467259)\n"
-                   "ctypes.WinDLL = lambda name, **options: no if name == 'msctfmonitor' else real(name, **options)\n"
-                   "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')")
-        run = subprocess.run([sys.executable, "-I", "-c", refused, str(HOST), f"slate-tests-{os.getpid()}-refused",
+        start = f"""
+import ctypes, runpy, sys, types
+real = ctypes.WinDLL
+
+def session_of(process, session):
+    session._obj.value = {session}
+    return 1
+
+def load(name, **options):
+    if name == "msctfmonitor":
+        return types.SimpleNamespace(InitLocalMsCtfMonitor=lambda flags: {result}, UninitLocalMsCtfMonitor=lambda: 0)
+    library = real(name, **options)
+    if name == "kernel32":
+        library.ProcessIdToSessionId = session_of
+    return library
+
+ctypes.WinDLL = load
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        run = subprocess.run([sys.executable, "-I", "-c", start, str(HOST), f"slate-tests-{os.getpid()}-session-{session}",
                               sys.executable, "-c", "import sys; open(sys.argv[1], 'w')", str(ran)], capture_output=True, text=True, timeout=60)
-        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        return run, ran.exists()
+
+    def test_a_desktop_in_a_signed_in_users_session_gets_text_services(self) -> None:
+        run, ran = self.on_a_desktop(session=1, result=0)
+        self.assertEqual((run.returncode, ran), (0, True), run.stdout + run.stderr)
+        self.assertIn("text services started on the desktop", run.stdout)
+
+    def test_a_desktop_in_the_services_session_gets_no_text_services(self) -> None:
+        # Starting them would fail here, so the command running shows that nothing tried to.
+        run, ran = self.on_a_desktop(session=0, result=-2147467259)
+        self.assertEqual((run.returncode, ran), (0, True), run.stdout + run.stderr)
+        self.assertIn("text services left out on the desktop", run.stdout)
+
+    def test_a_desktop_whose_text_services_do_not_start_runs_nothing_and_names_the_result(self) -> None:
+        run, ran = self.on_a_desktop(session=1, result=-2147467259)
+        self.assertEqual((run.returncode, ran), (1, False), run.stdout + run.stderr)
         self.assertIn("::error::InitLocalMsCtfMonitor gave 0x80004005", run.stderr)
-        self.assertFalse(ran.exists())
 
 
 class PartsFileTests(unittest.TestCase):
