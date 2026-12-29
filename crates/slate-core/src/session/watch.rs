@@ -55,7 +55,8 @@ use std::sync::Weak;
 use super::{VaultEventListener, VaultSession};
 use crate::VaultError;
 use crate::vault::{
-    FileEvent, FileEventSink, Relocation, RootIdentity, VaultProvider, WatchEnd, WatchHandle,
+    EchoTest, FileEvent, FileEventSink, Relocation, RootIdentity, VaultProvider, WatchEnd,
+    WatchHandle,
 };
 
 /// A burst closes this long after its last event: the quiet window (§4.1).
@@ -240,6 +241,16 @@ struct Burst {
     /// end of the watch (`WatchCoalescer::relocate`). Set only while the
     /// watch follows a renamed root ([`WatchCoalescer::follows_a_renamed_root`]).
     root_changed: bool,
+    /// Every path that is no echo belongs to a write of Slate's own that has
+    /// not finished, so the burst waits for it (#2082).
+    held: Option<Hold>,
+}
+
+/// A held burst's next echo test, and when it stops waiting.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    retest: Instant,
+    until: Instant,
 }
 
 impl Burst {
@@ -250,6 +261,7 @@ impl Burst {
             paths: BTreeSet::new(),
             overflowed: false,
             root_changed: false,
+            held: None,
         }
     }
 
@@ -271,6 +283,7 @@ impl Burst {
     fn overflow(&mut self) {
         self.overflowed = true;
         self.paths = BTreeSet::new();
+        self.held = None;
     }
 
     /// Fold a later-closed burst in: bursts that close while a callback waits
@@ -331,8 +344,7 @@ impl State {
 
 /// A closed burst on its way to the listeners.
 struct Delivery {
-    paths: Vec<String>,
-    overflowed: bool,
+    burst: Burst,
     /// The catch-up of a backend error: the watch ends after it.
     ending: bool,
 }
@@ -581,12 +593,12 @@ impl WatchCoalescer {
                 // seen the burst), and the spacing then counts from it.
                 return Step::Wait(open_closes);
             }
-            let due = self.due(state);
+            let held = state.pending.as_ref().and_then(|pending| pending.held);
+            let due = self.due(state).max(held.map(|hold| hold.retest));
             if due.is_none_or(|due| now >= due) {
                 let burst = state.pending.take().expect("pending was just seen");
                 return Step::Deliver(Delivery {
-                    paths: burst.paths.into_iter().collect(),
-                    overflowed: burst.overflowed,
+                    burst,
                     ending: state.failing,
                 });
             }
@@ -695,25 +707,60 @@ impl WatchCoalescer {
         Ok(())
     }
 
+    /// Put back a burst whose only unexplained paths are being written by
+    /// Slate (#2082): the events of a write can arrive, and their burst can
+    /// close, before the write has finished and been recorded. It is tested
+    /// again after another quiet window. False once it has waited the ceiling,
+    /// so a write that is stuck delays a callback but never stops them.
+    fn hold(&self, mut burst: Burst) -> bool {
+        let now = self.clock.now();
+        let until = burst
+            .held
+            .map_or(now + self.timing.ceiling, |hold| hold.until);
+        if now >= until {
+            return false;
+        }
+        burst.held = Some(Hold {
+            retest: (now + self.timing.quiet).min(until),
+            until,
+        });
+        let mut state = self.lock_state();
+        // Only this thread closes a burst, so none is pending. A watch that
+        // ended or stopped meanwhile delivers nothing.
+        if state.phase == Phase::Live {
+            state.pending = Some(burst);
+        }
+        true
+    }
+
     /// The coalescer's thread, with no lock held: the echo test, the root
     /// check, then one call per listener (§4.2, §4.3, §4.4).
     fn deliver(self: &Arc<Self>, delivery: Delivery) {
-        let Delivery {
-            mut paths,
-            overflowed,
-            ending,
-        } = delivery;
+        let Delivery { burst, ending } = delivery;
+        let overflowed = burst.overflowed;
+        let mut paths = Vec::new();
         // Slate's own writes are echoes (§4.2). An overflowed burst's path
         // set is incomplete, so it skips the test and calls back.
         if !overflowed {
-            #[cfg(test)]
-            let touched = paths.clone();
-            paths.retain(|path| !self.provider.is_own_echo(path));
+            let mut outside = false;
+            for path in &burst.paths {
+                match self.provider.echo_test(path) {
+                    EchoTest::Own => continue,
+                    EchoTest::Unfinished => {}
+                    EchoTest::Outside => outside = true,
+                }
+                paths.push(path.clone());
+            }
             if paths.is_empty() {
                 #[cfg(test)]
                 self.lock_state()
                     .decisions
-                    .push(WatchDecision::DroppedAsEchoes { paths: touched });
+                    .push(WatchDecision::DroppedAsEchoes {
+                        paths: burst.paths.into_iter().collect(),
+                    });
+                return;
+            }
+            if !outside && self.hold(burst) {
                 return;
             }
         }

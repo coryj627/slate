@@ -16,6 +16,13 @@
 //! already has it": another session's write is in the shared index but not on
 //! this host's surfaces, so it must still call back (AR-30).
 //!
+//! A mutation's events can reach the watcher, and their burst can close,
+//! before the mutation has finished (#2082). So the ledger also names the
+//! paths whose mutation is under way, from before its first change to the disk
+//! until the step that records it. The echo test answers
+//! [`EchoTest::Unfinished`](super::EchoTest::Unfinished) for them, and the
+//! coalescer asks again later.
+//!
 //! Bounded (locked 05 §4 principle 4): at most [`ECHO_LEDGER_CAPACITY`]
 //! entries, each kept for [`ECHO_LEDGER_TTL`]. A miss — an evicted entry, a
 //! spelling the ledger did not record, a write that did not go through the
@@ -63,9 +70,37 @@ pub(crate) struct EchoLedger {
     /// Insertion order: `seq` → path. Every live entry has exactly one row.
     order: BTreeMap<u64, String>,
     next_seq: u64,
+    /// How many mutations under way touch each path. Not under the capacity
+    /// or the TTL: a row lives as long as its mutation.
+    unfinished: HashMap<String, usize>,
 }
 
 impl EchoLedger {
+    /// A mutation of `keys` starts. Each call is paired with one
+    /// [`Self::finish`] of the same keys.
+    pub(crate) fn begin(&mut self, keys: &[String]) {
+        for key in keys {
+            *self.unfinished.entry(key.clone()).or_default() += 1;
+        }
+    }
+
+    /// A mutation of `keys` ended, recorded or failed.
+    pub(crate) fn finish(&mut self, keys: &[String]) {
+        for key in keys {
+            if let Some(count) = self.unfinished.get_mut(key) {
+                *count -= 1;
+                if *count == 0 {
+                    self.unfinished.remove(key);
+                }
+            }
+        }
+    }
+
+    /// Whether a mutation that touches `path` is under way.
+    pub(crate) fn is_unfinished(&self, path: &str) -> bool {
+        self.unfinished.contains_key(path)
+    }
+
     /// Record `path`'s state after this provider's mutation of it. `None`
     /// forgets the path: its post-state could not be observed, so nothing may
     /// claim the next event at it as an echo.
@@ -220,6 +255,22 @@ mod tests {
         assert_eq!(ledger.expected(now, "a.md"), None);
         assert_eq!(ledger.len(), 0);
         assert_eq!(ledger.order.len(), 0, "no orphaned order rows");
+    }
+
+    /// #2082: two writes in one folder may overlap, and the folder is
+    /// unfinished until both have ended.
+    #[test]
+    fn a_path_is_unfinished_until_every_mutation_of_it_ends() {
+        let mut ledger = EchoLedger::default();
+        let first = ["f".to_string(), "f/a.md".to_string()];
+        let second = ["f".to_string(), "f/b.md".to_string()];
+        ledger.begin(&first);
+        ledger.begin(&second);
+        ledger.finish(&first);
+        assert!(!ledger.is_unfinished("f/a.md"));
+        assert!(ledger.is_unfinished("f") && ledger.is_unfinished("f/b.md"));
+        ledger.finish(&second);
+        assert!(ledger.unfinished.is_empty(), "no row outlives its mutation");
     }
 
     #[test]

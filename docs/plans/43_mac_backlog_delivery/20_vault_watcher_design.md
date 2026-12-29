@@ -333,7 +333,15 @@ empty calls back nothing.
   record, a host-side write) costs one silent rescan, never a wrong
   result.
 - The test runs at burst close, not on arrival, so a ledger entry
-  written microseconds after the kernel's event is always present.
+  written microseconds after the kernel's event is present. *Amended
+  2026-12-28 (#2082):* a burst can close while the write that caused it
+  is still running, when that write or its thread stalls for longer than
+  the quiet window. So the ledger also names a mutation's paths, and the
+  folders above them, as unfinished from before its first change to the
+  disk until it is recorded. A burst whose only unexplained paths are
+  unfinished is held and tested again after each quiet window, for one
+  ceiling (10 s) at most; then it calls back. An outside change in the
+  same burst does not wait.
 - The test is "this session wrote it", not "the index already has it".
   Another session's change (`slate-cli`, another window) is already in
   the shared index but not on this host's surfaces, and only the
@@ -623,6 +631,12 @@ integration fact through the FFI (Q7).
 - `a_burst_during_a_scan_is_delivered_after_the_spacing`.
 - `a_burst_seen_by_a_later_scan_is_dropped`.
 - `an_overflow_calls_back_once_and_skips_the_echo_filter`.
+- #2082: `a_burst_that_closes_during_slates_own_create_waits_for_it`,
+  `a_burst_that_closes_during_slates_second_save_waits_for_it`,
+  `an_outside_change_during_slates_own_write_calls_back_at_once`,
+  `an_outside_edit_to_the_note_being_written_calls_back_after_the_write`,
+  `a_failed_write_lets_its_burst_call_back` and
+  `a_stuck_write_holds_a_burst_no_longer_than_the_ceiling`.
 - `a_backend_error_calls_back_once_then_ends_the_watch`.
 - `the_touched_path_bound_overflows_into_one_callback`.
 - `start_watching_is_idempotent_and_false_for_an_unavailable_provider`.
