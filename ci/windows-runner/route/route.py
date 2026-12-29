@@ -204,7 +204,8 @@ def simulate(state, now, durations):
 def allocate(lanes, free_slots, free_at, durations):
     """OR-D3: the app lane takes a free slot (counted, never estimated) or
     the vendor; every other lane, in cost order, queues at home only when the
-    simulated schedule finishes it inside the deadline (app plus shell).
+    simulated schedule finishes it inside the deadline (app plus shell: the
+    run's critical path until the shell gate stopped following the app lane).
 
     Returns the decisions, the deadline and the schedule with the home lanes
     placed (each slot busy to its lane's finish plus a handover).
