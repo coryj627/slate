@@ -32,8 +32,10 @@ the trait. A read in the app, a tool or the FlaUI gate's project fails outright:
 the census tier runs none of them.
 
 The census tier runs the trait's tests through a filter, and a filter that
-matches nothing passes. `--trx FILE` checks the census run's results instead:
-every type this check requires the trait on ran at least one test.
+matches nothing passes. `--trx PATH...` checks the census run's results instead:
+every type this check requires the trait on ran at least one test, in whichever
+results file. A folder stands for every .trx file under it: the suite runs in
+parts (scripts/windows/run_tests_in_parts.py), each with a file of its own.
 
 Exit 0 when every reader carries the trait (or, with --trx, every one ran);
 exit 1 with the problems otherwise.
@@ -41,7 +43,7 @@ exit 1 with the problems otherwise.
 Usage, from the root of the checkout:
   check_windows_census_trait.py                  the guard
   check_windows_census_trait.py --list           the types that need the trait
-  check_windows_census_trait.py --trx FILE.trx   the census run ran each of them
+  check_windows_census_trait.py --trx PATH...    the census run ran each of them
 """
 
 from __future__ import annotations
@@ -436,12 +438,13 @@ def main(argv: list[str], repo: Path = REPO) -> int:
         for name in sorted(result.required):
             print(f"{name}: {'; '.join(sorted(result.required[name]))}")
         return 0
-    if len(argv) == 3 and argv[1] == "--trx":
+    if len(argv) >= 3 and argv[1] == "--trx":
         if result.problems:
             for problem in result.problems:
                 print(f"::error::{problem}")
             return 1
-        ran = trx_classes(Path(argv[2]))
+        files = [file for path in map(Path, argv[2:]) for file in (sorted(path.rglob("*.trx")) if path.is_dir() else [path])]
+        ran = {name for file in files for name in trx_classes(file)}
         missing = sorted(set(result.required) - ran)
         if not ran or missing:
             print(f"::error::the census run executed {len(ran)} test classes; these need the trait and ran nothing: "

@@ -155,6 +155,8 @@ public sealed class TestHostCrashDumpCensus
                 "python -I -m unittest discover -v -s scripts/tests -p test_foreground_sampler.py",
                 "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
                 "python -I -m unittest discover -v -s scripts/tests -p test_wer_dumps.py",
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+                "python -I -m unittest discover -v -s scripts/tests -p test_run_tests_in_parts.py",
             ],
             OwnLines(workflow, "windows", "Test the device-state scripts"));
     }
