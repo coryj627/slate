@@ -193,8 +193,9 @@ State machine per job, run by a single-threaded loop with a 10 s tick:
    per seen job of the VM's lane. The 5,000 requests an hour are the
    owner's own, shared with `gh`; the host logs a warning when fewer than
    500 remain.
-2. **Admit.** While a slot is free, take the oldest queued job not already
-   assigned. One VM per job at a time; a job that already has a VM is never
+2. **Admit.** While a slot is free, take the next queued job not already
+   assigned: the oldest run first, and within a run its longest lane first
+   (app, model, shell, rust). One VM per job at a time; a job that already has a VM is never
    admitted again (a discarded job is re-admitted after its back-off).
    GitHub hands a runner whichever queued job of its lane matches first,
    not the job the VM was provisioned for, so each tick the listing's

@@ -1096,10 +1096,14 @@ This checks how `Get-VM` reports a VM that no longer exists, as
   cleared from the image with `slmgr /cpky` so no job can read it. This is
   cosmetic, by design.
 - **Capacity.** Two slots, 4 vCPU and 12 GB each. Queued jobs are admitted
-  oldest first. The router sends a lane here only when a slot is free or
+  oldest run first, and within a run longest lane first: app, model, shell,
+  rust (`$LaneOrder` in `SlateCiHost.psm1`). GitHub creates a run's jobs in
+  the same second, so by age alone chance decided which one waited; runs
+  whose app lane waited took about 77 minutes, the others about 67 (45 runs
+  in late December 2026). The router sends a lane here only when a slot is free or
   the queue costs the run no time; the host publishes its slot count, so
-  nothing else needs to know it. Under `home-only` the spec expected app
-  then shell in one slot, and rust then both model shards in the other.
+  nothing else needs to know it. Under `home-only` app and the first model
+  shard start, and the second shard, shell and rust follow as slots free up.
 - **Time caps.** `MaxMinutes` in `ci/windows-runner/config.json` is 70 for
   rust, 100 for app and model, and 45 for shell. The grace is 10 minutes:
   `GraceMinutes` of `Test-VmExpired` in `SlateCiHost.psm1`. At its lane's

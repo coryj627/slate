@@ -153,7 +153,7 @@ skew. In `home-only` the state is ignored: every lane queues home.
 
 **Occupancy** is what the host published: `running` (one entry per slot
 in use: lane and the time the VM was provisioned) and `queued` (the
-admissible jobs the host will serve, oldest first: lane and the time the
+admissible jobs the host will serve, in admission order: lane and the time the
 job was created). The host already excludes what it will never serve
 (other repositories, jobs at the retry cap or in back-off), so the router
 mirrors no admission rule. Free slots = `slots − len(running) −
@@ -177,7 +177,7 @@ points at the table.
 **Simulation.** Each running entry occupies its slot until
 `max(since + duration_home(lane), now + OVERRUN_FLOOR) + HANDOVER`; more
 running entries than slots keep the latest-ending ones. Each queued entry,
-oldest first, takes the earliest-free slot for `duration_home(lane) +
+in the order published, takes the earliest-free slot for `duration_home(lane) +
 HANDOVER`. A running entry whose time the router cannot read is taken as having
 just started (its own home duration from now); an entry whose lane the
 router does not know occupies its slot for the longest home duration in
@@ -260,7 +260,7 @@ Repository variable `WINDOWS_HOME_STATE`, JSON, one line, for example:
   (`discarding`). `running`: every journal VM in phase `provisioned` or
   `handed` that holds a slot (a `PendingCommit` VM holds none), with its
   provisioning time. `queued`: the queued jobs the host would admit if it
-  had slots, oldest first (admissible lane label, this repository or a
+  had slots, in admission order (admissible lane label, this repository or a
   repository not yet read, not at the retry cap, not in back-off), with
   their `created_at`. A job whose run the host has not yet read counts
   here, the conservative direction, but is never admitted until it has.

@@ -145,10 +145,11 @@ class Simulate(unittest.TestCase):
         # One minute into an unknown lane: 26 - 1 minutes left, then the handover.
         self.assertEqual(self.simulate(state(running=[("mystery", NOW - 1 * M)])), [0, 25 * M + H])
 
-    def test_queued_entries_take_slots_oldest_first(self):
-        text = state(running=[("app", NOW - 16 * M), ("app", NOW - 11 * M)], queued=[("rust", NOW - 50), ("model", NOW - 40)])
-        # Slots free at 10+H and 15+H; rust (oldest) takes the first, model the second.
-        self.assertEqual(self.simulate(text), [10 * M + H + 11 * M + H, 15 * M + H + 25 * M + H])
+    def test_queued_entries_take_slots_in_the_order_published(self):
+        # The host lists its queue in the order it admits it: a run's longest lane first, not its oldest job.
+        text = state(running=[("app", NOW - 16 * M), ("app", NOW - 11 * M)], queued=[("model", NOW - 40), ("rust", NOW - 50)])
+        # Slots free at 10+H and 15+H; model (listed first) takes the first, rust the second.
+        self.assertEqual(self.simulate(text), [15 * M + H + 11 * M + H, 10 * M + H + 25 * M + H])
 
     def test_more_running_than_slots_keeps_the_latest_ending(self):
         text = state(running=[("app", NOW - 1 * M), ("app", NOW - 2 * M), ("app", NOW - 3 * M)])
