@@ -988,6 +988,13 @@ jobs:
       - name: Arm Windows Error Reporting dumps for the test processes (#1826)
         run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Arm -Results '${{ runner.temp }}\slate-app-results'
 
+      # On a home VM the tests' temp folder moves to the cache disk, where the
+      # small vaults they make and delete cost less. It moves after the arm
+      # step, so the build servers end under the temp folder they began with.
+      # Nothing moves on Namespace.
+      - name: Put the temp folder on the cache disk (home VMs)
+        run: pwsh -NoProfile -File scripts/windows/test-temp.ps1 -Action Use
+
       # #1826: a test process that fails fast writes a full dump into the
       # uploaded results folder (the runtime's own createdump, in every .NET
       # process the step starts): main's run 42932655320 lost one after its
@@ -1073,6 +1080,12 @@ jobs:
           } else {
             Write-Host '::warning::the foreground sampler wrote no log'
           }
+
+      # A trusted main run's cache disk is kept, so nothing of the tests' may
+      # stay on it.
+      - name: Empty the temp folder on the cache disk (home VMs)
+        if: ${{ always() }}
+        run: pwsh -NoProfile -File scripts/windows/test-temp.ps1 -Action Clear
 
       # #1903: WER writes where no upload takes: on Namespace into the
       # staging folder the arm made beside the results, on a home VM into
@@ -1322,6 +1335,10 @@ jobs:
       - name: Arm Windows Error Reporting dumps for the test processes (#1826)
         run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Arm -Results '${{ runner.temp }}\slate-model-results'
 
+      # As in the app job: the model makes a vault for each of its cases.
+      - name: Put the temp folder on the cache disk (home VMs)
+        run: pwsh -NoProfile -File scripts/windows/test-temp.ps1 -Action Use
+
       # createdump does not create a missing folder. With the dump name
       # pointing into one it prints "Invalid dump path '...' - The system
       # cannot find the path specified. (3)" and writes nothing. A model
@@ -1396,6 +1413,12 @@ jobs:
             }
           }
           exit 0
+
+      # A trusted main run's cache disk is kept, so nothing of the tests' may
+      # stay on it.
+      - name: Empty the temp folder on the cache disk (home VMs)
+        if: ${{ always() }}
+        run: pwsh -NoProfile -File scripts/windows/test-temp.ps1 -Action Clear
 
       # #1903: as in the app job, before both uploads: the report keeps the
       # dumps out, and a failed attempt's evidence carries them.

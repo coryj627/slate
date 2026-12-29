@@ -20,6 +20,8 @@ on:
       # The app job and the model shards call it; Golden.Tests.ps1 parses it
       # and holds its test processes equal to the image's (#1903).
       - 'scripts/windows/wer-dumps.ps1'
+      # The app job and the model shards call it; TestTemp.Tests.ps1 runs it.
+      - 'scripts/windows/test-temp.ps1'
       - '.github/workflows/nightly.yml'
       - '.github/workflows/windows-ci-pilot.yml'
       # The .NET SDK guards read the composite build action and the SDK pin,

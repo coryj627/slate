@@ -2194,12 +2194,29 @@ never showed there. PR #1350 binds it on first use. With that fix (run
 idle and 26 min 21 s beside the app job's tests: the test step 11 min and
 19 min against 31, cleanup 27 ms a case against 159 (hosted: 4.7). The
 rest of the gap is the VM itself: `sessionSetup` and `arrangement` run
-3–8× their hosted time, worst beside a busy neighbour, and that part is
-not yet attributed. One candidate is
-cheap to test in the next golden build: the runner user's `%TEMP%`, where
-the harness copies a vault per case and the session writes its index,
-lies outside the guest's Defender exclusions (`provision-guest.ps1`
-excludes the runner, .NET, cargo and rustup trees, and the job volume).
+3–8× their hosted time, worst beside a busy neighbour.
+
+A probe on 2026-12-29 (run 52557963703) timed 200 of the model's cases with
+the temp folder in three places, alternating, in one job VM with the other
+slot idle:
+
+| Temp folder | Per case |
+|---|---|
+| the runner user's `%TEMP%`, scanned by the guest's Defender | 98–116 ms |
+| on the same disk, under an excluded folder | 92–110 ms |
+| on the cache disk, also excluded | 79 ms |
+
+So the guest's Defender is not the cause: excluded, it used under 3 s of
+processor time a run instead of 11 s, and the cases ran about 5% faster. The
+same cases took 75 ms on CDESK itself with no VM, and a forced write took
+1.6 ms there against 1.9 ms in the VM. In main's run 52463434942, beside
+another job VM, the whole shard took 187 ms a case.
+
+The app job and the model shards therefore put the temp folder on the cache
+disk before their tests (`scripts/windows/test-temp.ps1`), and delete it
+after them, because a trusted main run's cache disk is merged into the lane's
+parent. A `::warning::` that names `test-temp` means a file could not be
+deleted; the lane's next job deletes it.
 
 ### Pilot comparison (windows-ci-pilot.yml)
 

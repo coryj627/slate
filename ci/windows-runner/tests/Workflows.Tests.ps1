@@ -449,6 +449,36 @@ Describe 'windows.yml model evidence' {
     }
 }
 
+Describe 'windows.yml temp folder on a home VM' {
+    # The tests make and delete thousands of small vaults in %TEMP%. On a home VM the cache disk is the faster place
+    # for them, and a trusted main run's cache disk is kept, so the folder is emptied before the job ends.
+    # TestTemp.Tests.ps1 runs the script.
+    It 'the <Job> job moves it directly after arming the dumps and before its tests, and empties it after them, directly before collecting the dumps' -ForEach @(
+        @{ Job = 'windows'; Test = 'Test' }
+        @{ Job = 'windows-model-shard'; Test = 'Test (the Connections model)' }
+    ) {
+        $live = @(Get-Steps (Get-JobBlock $windows $Job) | ForEach-Object { @($_ -split '\r?\n' | Where-Object { $_ -match '\S' -and $_ -notmatch '^[ \t]*#' }) -join "`n" })
+        $stepNames = @($live | ForEach-Object { [regex]::Match($_, '\A      - name: (.*)').Groups[1].Value })
+        $use = [array]::IndexOf($stepNames, 'Put the temp folder on the cache disk (home VMs)')
+        $clear = [array]::IndexOf($stepNames, 'Empty the temp folder on the cache disk (home VMs)')
+        # Held whole: an if: or a continue-on-error: could skip or soften either.
+        $use | Should -BeGreaterThan 0
+        $live[$use] | Should -BeExactly "      - name: Put the temp folder on the cache disk (home VMs)`n        run: pwsh -NoProfile -File scripts/windows/test-temp.ps1 -Action Use"
+        $clear | Should -BeGreaterThan 0
+        $live[$clear] | Should -BeExactly "      - name: Empty the temp folder on the cache disk (home VMs)`n        if: `${{ always() }}`n        run: pwsh -NoProfile -File scripts/windows/test-temp.ps1 -Action Clear"
+        # After the arm step, so the build servers end under the temp folder they started with.
+        $stepNames[$use - 1] | Should -BeExactly 'Arm Windows Error Reporting dumps for the test processes (#1826)'
+        $tested = [array]::IndexOf($stepNames, $Test)
+        $tested | Should -BeGreaterThan $use
+        $clear | Should -BeGreaterThan $tested
+        # Before the uploads: a failure after the last of them is in no evidence.
+        $stepNames[$clear + 1] | Should -BeExactly 'Collect the Windows Error Reporting dumps the image armed (#1903)'
+    }
+    It 'runs these guards when the script changes' {
+        $lane | Should -Match "(?m)^      - 'scripts/windows/test-temp\.ps1'[ \t]*\r?$"
+    }
+}
+
 Describe 'windows.yml FlaUI handoff' {
     # #1643: the shell gate's binaries are named by run id, not by attempt. A rerun of only the failed shell gate
     # downloads what shell-build built in an earlier attempt (run 39873324510's attempt 2 did), and a rerun of
