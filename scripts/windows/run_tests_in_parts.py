@@ -1,8 +1,8 @@
 # Copyright (C) 2026 Cory Joseph
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Runs one `dotnet test` command as several test processes at once, from one
-build, and proves that together they ran every test it would have run.
+"""Runs one `dotnet test` command as several test processes, from one build,
+and proves that together they ran every test it would have run.
 
   python -I run_tests_in_parts.py PARTS FILTER RESULTS dotnet test PROJECT [OPTION...]
 
@@ -10,6 +10,9 @@ PARTS (unit-test-parts.json) says which class runs in which part, one process
 for each. The part without names runs every class the others don't name. A part
 whose "desktop" is "job" runs on this script's desktop, the only one that can
 have the foreground; one whose desktop is "own" runs through on_own_desktop.py.
+
+As many parts run at once as the machine has "processors" for, one at least.
+They start in the file's order, each when there is room for it.
 
 Each part writes its log, its results and its dumps into RESULTS/<part>, and
 its log is printed when it ends. The exit code is 1 when a part's command
@@ -76,8 +79,8 @@ def main(argv: list[str]) -> int:
         return joint.join(f"FullyQualifiedName{operator}{plan['namespace']}.{name}." for name in names)
 
     named = [name for part in plan["parts"] for name in part.get("names", [])]
-    running = []
-    for part in plan["parts"]:
+
+    def start(part: dict) -> tuple:
         folder = results / part["name"]
         folder.mkdir(parents=True, exist_ok=True)
         trx = folder / f"slate-windows-app-{part['name']}.trx"
@@ -93,19 +96,24 @@ def main(argv: list[str]) -> int:
                 [*(host if own else []), *command, "--filter", f"({wanted})&({mine})", "--logger", f"trx;LogFileName={trx.name}",
                  "--results-directory", str(folder)],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=environment, creationflags=subprocess.CREATE_NO_WINDOW)
-        running.append((part["name"], own, process, trx))
+        return part["name"], own, process, trx, time.monotonic()
 
-    began, ran, results_of, problems = time.monotonic(), collections.Counter(), collections.Counter(), []
+    waiting, running = list(plan["parts"]), []
+    at_once = min(len(waiting), max(1, os.cpu_count() // plan["processors"]))
+    print(f"{at_once} of {len(waiting)} parts at once, on {os.cpu_count()} processors", flush=True)
+    ran, results_of, problems = collections.Counter(), collections.Counter(), []
 
     def problem(what: str, tests: list[str]) -> None:
         if tests:
             problems.append(f"{what}: {', '.join(sorted(tests)[:20])}{f' and {len(tests) - 20} more' if len(tests) > 20 else ''}")
 
-    while running:
+    while waiting or running:
+        while waiting and len(running) < at_once:
+            running.append(start(waiting.pop(0)))
         time.sleep(0.5)
         for entry in [entry for entry in running if entry[2].poll() is not None]:
             running.remove(entry)
-            name, own, process, trx = entry
+            name, own, process, trx, began = entry
             print(trx.with_name("test.log").read_text(encoding="utf-8", errors="replace"))
             try:
                 rows = list(ElementTree.parse(trx).iterfind(".//{*}UnitTestResult")) if trx.exists() else []
