@@ -538,15 +538,15 @@ public sealed class StructuralChangeGateTests
                 sidebar.MutationName = "a2.md";
                 return () => sidebar.TryRenameSelected();
             case "move":
-            {
-                sidebar.SelectedNode = Node(sidebar, "a.md");
-                sidebar.MoveToCommand.Execute(null);
-                await sidebar.MoveToCompletion.WaitAsync(Parks.Bound);
-                MoveToPickerViewModel picker = Assert.IsType<MoveToPickerViewModel>(sidebar.MoveToSheet);
-                Assert.True(SpinWait.SpinUntil(() => picker.IsReady, Parks.Bound), "premise: the Move To sheet did not load its folders");
-                MoveToRowViewModel destination = Assert.Single(picker.Rows, row => row.Destination == "sub");
-                return () => picker.ActivateCommand.Execute(destination);
-            }
+                {
+                    sidebar.SelectedNode = Node(sidebar, "a.md");
+                    sidebar.MoveToCommand.Execute(null);
+                    await sidebar.MoveToCompletion.WaitAsync(Parks.Bound);
+                    MoveToPickerViewModel picker = Assert.IsType<MoveToPickerViewModel>(sidebar.MoveToSheet);
+                    Assert.True(SpinWait.SpinUntil(() => picker.IsReady, Parks.Bound), "premise: the Move To sheet did not load its folders");
+                    MoveToRowViewModel destination = Assert.Single(picker.Rows, row => row.Destination == "sub");
+                    return () => picker.ActivateCommand.Execute(destination);
+                }
 
             case "batch move":
                 Node(sidebar, "a.md").IsBatchSelected = true;
