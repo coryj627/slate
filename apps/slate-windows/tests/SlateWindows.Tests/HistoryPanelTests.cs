@@ -1940,6 +1940,48 @@ public sealed class HistoryPanelTests : IDisposable
         }
     }
 
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): a second refused Enter in a Restore As row
+    /// puts the keys on its refusal again when the refusal reads as the first did: the wait
+    /// line during a change, or the same taken path. The row keeps its path. Red at the base,
+    /// where an equal refusal staged nothing new, so the second press left the keys in the
+    /// box and the reader heard nothing.</summary>
+    [Theory]
+    [InlineData("Wait for the current file operation to finish.")]
+    [InlineData("A file already exists at note0 (restored).md. Choose a different name.")]
+    public void ASecondRefusedEnterInAHistoryRowFocusesItsRefusalAgain(string refusal) => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        var commits = new List<string>();
+        host.History.RestoreAsFromSurface = (_, _, destination, done) =>
+        {
+            commits.Add(destination);
+            done(false, refusal);
+        };
+        host.TakeTheKeysTo(host.FirstRestoreAsButton());
+        host.FirstRestoreAsButton().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        string path = host.TheDestinationBox("HistoryRestoreAsRow").Text;
+        var landed = new List<string>();
+
+        for (int press = 1; press <= 2; press++)
+        {
+            TextBox box = host.ElementWithId<TextBox>("HistoryRestoreAsRow");
+            Assert.True(
+                box.Focus() && ReferenceEquals(box, Keyboard.FocusedElement),
+                $"premise: the box refused the keys before press {press} (they are on {Describe(Keyboard.FocusedElement)})");
+            HeldKeys.Down(host.Window, Key.Enter, held: false);
+            HeldKeys.Up(host.Window, Key.Enter);
+            PumpedDispatcher.Drain();
+            IInputElement focused = Keyboard.FocusedElement;
+            landed.Add(focused is TextBlock block && AutomationProperties.GetAutomationId(block) == "HistoryRestoreAsRowRefusal"
+                ? $"press {press}: on the refusal"
+                : $"press {press}: on {Describe(focused)}");
+        }
+
+        Assert.Equal([path, path], commits);
+        Assert.Equal(["press 1: on the refusal", "press 2: on the refusal"], landed);
+        Assert.Equal(path, host.ElementWithId<TextBox>("HistoryRestoreAsRow").Text);
+    });
+
     /// <summary>note0.md with two saved versions, its history loaded and
     /// shown.</summary>
     private ShownHistory HistoryWithTwoVersions()

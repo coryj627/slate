@@ -142,6 +142,77 @@ public sealed partial class RightPaneLeafRegionTests
         Assert.True(editor.Sections.Count == sections + 1, $"a held Enter added {editor.Sections.Count - sections} sections");
     });
 
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): Save as Saved Query saves a query a press, and
+    /// during a change says the wait line a press, so a held Enter presses it once. Red at the
+    /// base, where each repeat pressed it again.</summary>
+    [Fact]
+    public void AHeldEnterOnSaveAsSavedQueryPressesItOnce() => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("a.md", "# A\n"));
+        host.Workspace.BasesNewQueryCommand.Execute(null);
+        host.Settle();
+        Assert.True(host.Workspace.BaseQueryBuilderSheet is not null, "premise: New query opened no builder");
+        host.Shell.BuilderSaveNameBox.Text = "Held";
+        Button save = QueriesElement<Button>(host, "BuilderSaveAsSavedQuery");
+        TakeTheKeysTo(host, save, "Save as Saved Query");
+        int clicks = 0;
+        save.Click += (_, _) => clicks++;
+
+        HeldKeys.Hold(host.Shell, Key.Enter, repeats: 6);
+        host.Settle();
+
+        Assert.True(clicks == 1, $"a held Enter pressed Save as Saved Query {clicks} times");
+    });
+
+    /// <summary>Update Saved Query, the same: a held Enter presses it once. Red at the base,
+    /// where each repeat pressed it again.</summary>
+    [Fact]
+    public void AHeldEnterOnUpdateSavedQueryPressesItOnce() => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("a.md", "# A\n"));
+        string id = SaveQueryIn(host.Session, "All notes");
+        host.Workspace.EditSavedQueryInBuilder(id);
+        host.Settle();
+        Assert.True(
+            host.Workspace.BaseQueryBuilderSheet is { } builder && builder.Context.SavedQueryId == id,
+            "premise: the builder does not edit the saved query");
+        Button update = QueriesElement<Button>(host, "BuilderUpdateSavedQuery");
+        TakeTheKeysTo(host, update, "Update Saved Query");
+        int clicks = 0;
+        update.Click += (_, _) => clicks++;
+
+        HeldKeys.Hold(host.Shell, Key.Enter, repeats: 6);
+        host.Settle();
+
+        Assert.True(clicks == 1, $"a held Enter pressed Update Saved Query {clicks} times");
+    });
+
+    /// <summary>Save to View, the same: a held Enter presses it once. Red at the base, where
+    /// each repeat pressed it again.</summary>
+    [Fact]
+    public void AHeldEnterOnSaveToViewPressesItOnce() => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("a.md", "# A\n"));
+        host.Workspace.OpenPath("Notes.base");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Workspace.ActiveBaseDocument is { State: BaseLoadState.Ready }),
+            "premise: Notes.base never loaded");
+        host.Workspace.BasesEditViewFiltersCommand.Execute(null);
+        host.Settle();
+        Assert.True(
+            host.Workspace.BaseQueryBuilderSheet is { } builder && builder.Context.ViewPath == "Notes.base",
+            "premise: the builder does not edit Notes.base's view");
+        Button save = QueriesElement<Button>(host, "BuilderSaveToView");
+        TakeTheKeysTo(host, save, "Save to View");
+        int clicks = 0;
+        save.Click += (_, _) => clicks++;
+
+        HeldKeys.Hold(host.Shell, Key.Enter, repeats: 6);
+        host.Settle();
+
+        Assert.True(clicks == 1, $"a held Enter pressed Save to View {clicks} times");
+    });
+
     /// <summary>The window active and the keys on <paramref name="button"/>, so the posted keys
     /// reach it.</summary>
     private static void TakeTheKeysTo(ShownShell host, Button button, string what)

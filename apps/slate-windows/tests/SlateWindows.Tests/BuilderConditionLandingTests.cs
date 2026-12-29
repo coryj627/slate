@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -63,6 +64,123 @@ public sealed class BuilderConditionLandingTests
         Assert.True(host.Sheet.IsKeyboardFocusWithin, $"the keys left the sheet, to {Keyboard.FocusedElement}");
     });
 
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): a refused Save As Base puts the keys on its
+    /// refusal at every press, the wait line during a change as the empty and the wrong path
+    /// do. The refusal is a focusable block, not a line said, so the keys are how it is heard;
+    /// a second press with the same refusal changes no text, and the keys still move. Red at
+    /// the base: the busy row on its premise, for the workspace has no gate there, and the
+    /// other two where the keys stayed on the button.</summary>
+    [Theory]
+    [InlineData("busy", "Saved.base", "Wait for the current file operation to finish.")]
+    [InlineData("empty", "   ", "Enter a .base path before saving.")]
+    [InlineData("extension", "Saved.txt", "Base paths must end in .base.")]
+    public void ARefusedSaveAsBaseLandsTheKeysOnItsRefusalAtEveryPress(string why, string path, string refusal) => RunSta(() =>
+    {
+        using var host = new Host();
+        PropertyInfo? busy = typeof(WorkspaceViewModel).GetProperty(
+            "StructuralChangeBusyReason", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        Assert.True(why != "busy" || busy is not null, "premise: the workspace has no StructuralChangeBusyReason to set");
+        if (why == "busy")
+        {
+            busy?.SetValue(host.Workspace, (Func<string?>)(() => refusal));
+        }
+        host.Named<TextBox>("BuilderSavePathBox").Text = path;
+        Button save = host.WithAutomationId<Button>("BuilderSaveAsBase");
+        var landed = new List<string>();
+
+        for (int press = 1; press <= 2; press++)
+        {
+            Assert.True(save.Focus(), $"premise: Save as .base refused the keys before press {press}.");
+            save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            host.Settle();
+            host.Settle();
+            IInputElement focused = Keyboard.FocusedElement;
+            landed.Add(focused is TextBlock block && AutomationProperties.GetAutomationId(block) == "BuilderSaveError"
+                ? $"press {press}: on the refusal"
+                : $"press {press}: on {Describe(focused)}");
+        }
+
+        Assert.Equal(["press 1: on the refusal", "press 2: on the refusal"], landed);
+        Assert.Equal(refusal, host.Builder.SaveError);
+        Assert.False(File.Exists(Path.Combine(host.Root, "Saved.base")), "a refused Save As Base wrote Saved.base");
+        Assert.False(File.Exists(Path.Combine(host.Root, "Saved.txt")), "a refused Save As Base wrote Saved.txt");
+    });
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): Save to View refused during a change puts the
+    /// keys on its refusal at every press, as Save As Base does. Red at the base on its premise,
+    /// for the workspace has no gate there; with the gate and without the landing, the keys stay
+    /// on the button.</summary>
+    [Fact]
+    public void ASaveToViewRefusedDuringAChangeLandsTheKeysOnItsRefusalAtEveryPress() => RunSta(() =>
+    {
+        const string refusal = "Wait for the current file operation to finish.";
+        using var host = new Host(theView: true);
+        PropertyInfo? busy = typeof(WorkspaceViewModel).GetProperty(
+            "StructuralChangeBusyReason", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        Assert.True(busy is not null, "premise: the workspace has no StructuralChangeBusyReason to set");
+        busy.SetValue(host.Workspace, (Func<string?>)(() => refusal));
+        Button save = host.WithAutomationId<Button>("BuilderSaveToView");
+        var landed = new List<string>();
+
+        for (int press = 1; press <= 2; press++)
+        {
+            Assert.True(save.Focus(), $"premise: Save to View refused the keys before press {press}.");
+            save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            host.Settle();
+            host.Settle();
+            IInputElement focused = Keyboard.FocusedElement;
+            landed.Add(focused is TextBlock block && AutomationProperties.GetAutomationId(block) == "BuilderSaveError"
+                ? $"press {press}: on the refusal"
+                : $"press {press}: on {Describe(focused)}");
+        }
+
+        Assert.Equal(["press 1: on the refusal", "press 2: on the refusal"], landed);
+        Assert.Equal(refusal, host.Builder.SaveError);
+    });
+
+    /// <summary>A held Enter on Save to View during a change presses it once and lands the keys
+    /// on its refusal once: the repeats reach the refusal, which does nothing with them. It does
+    /// not prove the button's fence, for after the first press no repeat reaches the button
+    /// (RightPaneLeafRegionTests.AHeldEnterOnSaveToViewPressesItOnce proves it), and its repeats
+    /// carry the keyboard's bit, so it says nothing of NVDA's pairs. Red at the base on its
+    /// premise, for the workspace has no gate there; with the gate and without the landing, the
+    /// keys never land on the refusal.</summary>
+    [Fact]
+    public void AHeldEnterOnSaveToViewDuringAChangeLandsOnceAndDoesNotRepeat() => RunSta(() =>
+    {
+        const string refusal = "Wait for the current file operation to finish.";
+        using var host = new Host(theView: true);
+        PropertyInfo? busy = typeof(WorkspaceViewModel).GetProperty(
+            "StructuralChangeBusyReason", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        Assert.True(busy is not null, "premise: the workspace has no StructuralChangeBusyReason to set");
+        busy.SetValue(host.Workspace, (Func<string?>)(() => refusal));
+        Button save = host.WithAutomationId<Button>("BuilderSaveToView");
+        TextBlock error = host.WithAutomationId<TextBlock>("BuilderSaveError");
+        int clicks = 0;
+        int landings = 0;
+        save.Click += (_, _) => clicks++;
+        error.GotKeyboardFocus += (_, _) => landings++;
+        _ = host.Window.Activate();
+        host.Settle();
+        Assert.True(save.Focus() && save.IsKeyboardFocused, $"keyboard premise: Save to View could not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+
+        HeldKeys.Hold(host.Window, Key.Enter, repeats: 6);
+        host.Settle();
+
+        Assert.True(clicks == 1, $"a held Enter pressed Save to View {clicks} times");
+        Assert.True(landings == 1, $"the keys landed on the refusal {landings} times");
+        Assert.True(error.IsKeyboardFocused, $"the keys are on {Describe(Keyboard.FocusedElement)}, not the refusal");
+        Assert.Equal(refusal, host.Builder.SaveError);
+    });
+
+    private static string Describe(IInputElement? element) => element switch
+    {
+        null => "nothing",
+        FrameworkElement framework =>
+            $"{framework.GetType().Name} '{AutomationProperties.GetAutomationId(framework)}' {AutomationProperties.GetName(framework)}".TrimEnd(),
+        _ => element.GetType().Name,
+    };
+
     private sealed class Host : IDisposable
     {
         private readonly FixtureVault _fixture = FixtureVault.Create(1, "builder-conditions");
@@ -73,7 +191,7 @@ public sealed class BuilderConditionLandingTests
         private readonly MainWindow _shell;
         private readonly Window _window;
 
-        public Host()
+        public Host(bool theView = false)
         {
             Assert.Null(Application.Current);
             File.WriteAllText(
@@ -90,7 +208,22 @@ public sealed class BuilderConditionLandingTests
             _shell = new MainWindow();
             _lifecycle = Assert.IsType<VaultLifecycleViewModel>(_shell.DataContext);
             SetWorkspace(_workspace);
-            _workspace.BasesNewQueryCommand.Execute(null);
+            if (theView)
+            {
+                // Plan 47 CB-46, 46-51b (#2190): the builder over Notes.base's view,
+                // where Save to View shows.
+                _workspace.OpenPath("Notes.base");
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => _workspace.ActiveBaseDocument is { State: BaseLoadState.Ready }),
+                    "premise: Notes.base never loaded");
+                _workspace.BasesEditViewFiltersCommand.Execute(null);
+                Assert.True(PumpedDispatcher.PumpUntil(() => _workspace.BaseQueryBuilderSheet is not null), "premise: no builder opened");
+            }
+            else
+            {
+                _workspace.BasesNewQueryCommand.Execute(null);
+            }
+
             Builder = _workspace.BaseQueryBuilderSheet ?? throw new InvalidOperationException("premise: no builder opened");
 
             Sheet = Assert.IsAssignableFrom<FrameworkElement>(_shell.FindName("BaseQueryBuilderOverlay"));
@@ -113,6 +246,22 @@ public sealed class BuilderConditionLandingTests
         public BaseQueryBuilderViewModel Builder { get; }
 
         public FrameworkElement Sheet { get; }
+
+        public WorkspaceViewModel Workspace => _workspace;
+
+        public string Root => _fixture.Root;
+
+        /// <summary>The window the sheet is lifted into, where posted keys go.</summary>
+        public Window Window => _window;
+
+        /// <summary>The shell's element named <paramref name="name"/>.</summary>
+        public T Named<T>(string name) => Assert.IsType<T>(_shell.FindName(name));
+
+        /// <summary>The sheet's element whose automation id is
+        /// <paramref name="automationId"/>.</summary>
+        public T WithAutomationId<T>(string automationId)
+            where T : FrameworkElement =>
+            Descendants(Sheet).OfType<T>().Single(element => AutomationProperties.GetAutomationId(element) == automationId);
 
         public ItemsControl Conditions =>
             Descendants(Sheet).OfType<ItemsControl>().Single(element => AutomationProperties.GetAutomationId(element) == "BuilderConditions");
