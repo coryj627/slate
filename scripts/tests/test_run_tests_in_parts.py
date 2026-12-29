@@ -106,7 +106,7 @@ write_note()
 sys.exit(1 if failed else 0)
 '''
 
-THREE_PARTS = {"namespace": "Demo.Tests", "parts": [
+THREE_PARTS = {"namespace": "Demo.Tests", "processors": 1, "parts": [
     {"name": "windows", "desktop": "job"},
     {"name": "reads", "desktop": "own", "names": ["Reads", "ClipboardTests"]},
     {"name": "models", "desktop": "own", "names": ["ModelTests"]},
@@ -136,9 +136,9 @@ class RunTestsInPartsTests(unittest.TestCase):
         self.results = self.temp / "results"
         (self.temp / "fake.py").write_text(FAKE, encoding="utf-8")
 
-    def command(self, extra: list, wanted: str = "kind!=benchmark", **suite) -> list[str]:
+    def command(self, extra: list, wanted: str = "kind!=benchmark", processors: int = 1, **suite) -> list[str]:
         (self.temp / "suite.json").write_text(json.dumps({"tests": [*SUITE, *extra], **suite}), encoding="utf-8")
-        (self.temp / "parts.json").write_text(json.dumps(THREE_PARTS), encoding="utf-8")
+        (self.temp / "parts.json").write_text(json.dumps({**THREE_PARTS, "processors": processors}), encoding="utf-8")
         return [sys.executable, "-I", str(SCRIPT), str(self.temp / "parts.json"), wanted, str(self.results),
                 sys.executable, str(self.temp / "fake.py"), str(self.temp / "suite.json"), "--configuration", "Release"]
 
@@ -176,6 +176,19 @@ class RunTestsInPartsTests(unittest.TestCase):
         for name in "reads", "models":
             self.assertRegex(notes[name]["desktop"], rf"^slate-tests-\d+-{name}$")
             self.assertRegex(said, f"text services (started|left out) on the desktop {notes[name]['desktop']}")
+
+    def test_no_more_parts_run_at_once_than_the_machine_has_processors_for(self) -> None:
+        for at_once in 2, 1:
+            with self.subTest(at_once=at_once):
+                said = self.run_parts(0, processors=os.cpu_count() // at_once, seconds=3)
+                notes = self.notes().values()
+                running = [sum(other["began"] <= note["began"] < other["ended"] for other in notes) for note in notes]
+                self.assertEqual(at_once, max(running), notes)
+                self.assertIn(f"{at_once} of 3 parts at once", said)
+                self.assertIn("each of the 7 listed tests ran, in one part only", said)
+
+    def test_a_machine_with_too_few_processors_for_one_part_runs_them_one_by_one(self) -> None:
+        self.assertIn("1 of 3 parts at once", self.run_parts(0, processors=os.cpu_count() + 1))
 
     def test_failures_in_two_parts_are_both_printed(self) -> None:
         said = self.run_parts(1, {"name": "MenuTests.Shuts", "outcome": "Failed"}, {"name": "ModelTests.Saves", "outcome": "Failed"})
@@ -339,7 +352,7 @@ class PartsFileTests(unittest.TestCase):
 
     def test_the_part_without_names_is_the_only_one_on_the_jobs_desktop(self) -> None:
         self.assertEqual(["windows"], [part["name"] for part in self.plan["parts"] if not part.get("names")])
-        self.assertEqual({"windows": "job"} | {part["name"]: "own" for part in self.plan["parts"][1:]},
+        self.assertEqual({part["name"]: "job" if part["name"] == "windows" else "own" for part in self.plan["parts"]},
                          {part["name"]: part["desktop"] for part in self.plan["parts"]})
 
     def test_a_class_that_must_stay_on_the_jobs_desktop_is_there(self) -> None:
