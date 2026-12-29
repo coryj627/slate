@@ -23,7 +23,10 @@ use crate::session::watch::{
 // Read only by the two `#[cfg(unix)]` root-rename facts (#1513's switch).
 #[cfg(unix)]
 use crate::session::watch::WATCH_REARM_ENABLED;
-use crate::vault::{FileEvent, FileEventSink, RootAnchor, RootIdentity, WatchEnd, WatchHandle};
+use crate::vault::{
+    EchoTest, FileEvent, FileEventSink, RootAnchor, RootIdentity, WatchEnd, WatchHandle,
+};
+use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{RwLock, RwLockReadGuard, Weak};
 use std::time::{Duration, Instant};
@@ -864,9 +867,9 @@ impl crate::VaultProvider for ScriptedProvider {
             ))),
         }
     }
-    fn is_own_echo(&self, relative: &str) -> bool {
+    fn echo_test(&self, relative: &str) -> EchoTest {
         self.echo_tests.fetch_add(1, Ordering::SeqCst);
-        self.inner.is_own_echo(relative)
+        self.inner.echo_test(relative)
     }
 }
 
@@ -1187,6 +1190,129 @@ fn an_overflow_calls_back_once_and_skips_the_echo_filter() {
         s.session.watch_is_live_for_tests(),
         "an overflow does not end the watch"
     );
+}
+
+/// Runs `during` once, after the next provider mutation on this thread has
+/// changed the disk and before the provider has recorded it (#2082).
+fn before_the_next_record(s: &Rc<Scripted>, during: impl FnOnce(&Scripted) + 'static) {
+    let s = Rc::clone(s);
+    crate::vault::AFTER_CHANGE_BEFORE_RECORD
+        .with(|cell| *cell.borrow_mut() = Some(Box::new(move || during(&s))));
+}
+
+fn dropped_as_echoes(paths: &[&str]) -> Vec<WatchDecision> {
+    vec![WatchDecision::DroppedAsEchoes {
+        paths: paths.iter().map(|path| path.to_string()).collect(),
+    }]
+}
+
+/// #2082: the events of a create reach the watcher, and their burst closes,
+/// before the create has finished. The burst waits for the create, and is
+/// then Slate's own echo, the folder the create made included.
+#[test]
+fn a_burst_that_closes_during_slates_own_create_waits_for_it() {
+    let s = Rc::new(scripted(&[]));
+    before_the_next_record(&s, |s| {
+        s.provider.touched("New");
+        s.provider.touched("New/c.md");
+        assert_eq!(s.after(WATCH_QUIET), 0, "the create is not finished");
+        assert_eq!(s.after(WATCH_QUIET), 0, "nor now");
+    });
+    s.provider
+        .write_file_if_absent("New/c.md", b"# C\n")
+        .unwrap();
+    assert_eq!(s.after(WATCH_QUIET), 0, "Slate's own create");
+    assert_eq!(
+        s.session.watch_decisions_for_tests(),
+        dropped_as_echoes(&["New", "New/c.md"])
+    );
+}
+
+/// #2082: the same for a second save of a note. The ledger still holds what
+/// the first save left, so the note differs from it until the second is
+/// recorded.
+#[test]
+fn a_burst_that_closes_during_slates_second_save_waits_for_it() {
+    let s = Rc::new(scripted(&[("a.md", "# A\n")]));
+    s.provider.write_file("a.md", b"# A, saved\n").unwrap();
+    before_the_next_record(&s, |s| {
+        s.provider.touched("a.md");
+        assert_eq!(s.after(WATCH_QUIET), 0, "the save is not finished");
+    });
+    s.provider
+        .write_file("a.md", b"# A, saved a second time\n")
+        .unwrap();
+    assert_eq!(s.after(WATCH_QUIET), 0, "Slate's own save");
+    assert_eq!(
+        s.session.watch_decisions_for_tests(),
+        dropped_as_echoes(&["a.md"])
+    );
+}
+
+/// #2082: an unfinished write holds back its own paths only. An outside
+/// change in the same burst calls back when the burst closes.
+#[test]
+fn an_outside_change_during_slates_own_write_calls_back_at_once() {
+    let s = Rc::new(scripted(&[]));
+    before_the_next_record(&s, |s| {
+        s.provider.touched("New");
+        write(s._tmp.path(), "outside.md", "# Made outside Slate\n");
+        s.provider.touched("outside.md");
+        assert_eq!(s.after(WATCH_QUIET - MS), 0, "inside the quiet window");
+        assert_eq!(s.after(MS), 1, "the outside change does not wait");
+    });
+    s.provider
+        .write_file_if_absent("New/c.md", b"# C\n")
+        .unwrap();
+    assert_eq!(s.after(Duration::from_secs(60)), 1, "once");
+}
+
+/// #2082: an outside edit to the note Slate is writing, which lands after
+/// Slate's own, is still an outside change once the write is recorded.
+#[test]
+fn an_outside_edit_to_the_note_being_written_calls_back_after_the_write() {
+    let s = Rc::new(scripted(&[]));
+    before_the_next_record(&s, |s| {
+        s.provider.touched("a.md");
+        assert_eq!(s.after(WATCH_QUIET), 0, "the create is not finished");
+    });
+    s.provider.write_file_if_absent("a.md", b"# A\n").unwrap();
+    write(s._tmp.path(), "a.md", "# A, edited outside Slate\n");
+    assert_eq!(s.after(WATCH_QUIET), 1);
+}
+
+/// #2082: a write that fails leaves no echo and no longer holds its paths.
+#[test]
+fn a_failed_write_lets_its_burst_call_back() {
+    let s = Rc::new(scripted(&[]));
+    write(s._tmp.path(), "a.md", "# Made outside Slate\n");
+    before_the_next_record(&s, |s| {
+        s.provider.touched("a.md");
+        assert_eq!(s.after(WATCH_QUIET), 0, "the create is not finished");
+    });
+    s.provider
+        .write_file_if_absent("a.md", b"# A\n")
+        .expect_err("the note exists");
+    assert_eq!(s.after(WATCH_QUIET), 1);
+}
+
+/// #2082: a write that never finishes holds a burst for the ceiling at most,
+/// and the watch goes on.
+#[test]
+fn a_stuck_write_holds_a_burst_no_longer_than_the_ceiling() {
+    let s = Rc::new(scripted(&[]));
+    before_the_next_record(&s, |s| {
+        s.provider.touched("New");
+        assert_eq!(s.after(WATCH_QUIET), 0, "the burst closed, and waits");
+        s.provider.touched("New/c.md");
+        assert_eq!(s.after(WATCH_CEILING - MS), 0, "still waiting");
+        assert_eq!(s.after(MS), 1, "the ceiling ended the wait");
+        assert!(s.session.watch_is_live_for_tests());
+    });
+    s.provider
+        .write_file_if_absent("New/c.md", b"# C\n")
+        .unwrap();
+    assert_eq!(s.after(Duration::from_secs(60)), 1, "once");
 }
 
 /// Plan 47 CB-13 (#1727): a case-only rename the volume ignored is refused,
