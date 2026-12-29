@@ -155,6 +155,11 @@ public sealed class RightPaneHideLandingTests
         host.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(option => option.Id == "outline");
         host.Settle();
         FrameworkElement outline = host.Body("OutlineLeafBody");
+        // Outline reads its headings on the pool: until they are listed, its list is a stop with no row.
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Workspace.Panels.Outline.Count == 1 && !host.Workspace.Panels.IsLoadingOutline, TimeSpan.FromSeconds(30)),
+            "premise: Outline never listed the heading");
+        host.Settle();
         Assert.True(host.Land(ShellRegionKind.RightPaneContent), "premise: Outline took no keys");
         Assert.True(
             Keyboard.FocusedElement is ListBoxItem && outline.IsKeyboardFocusWithin,
