@@ -106,10 +106,10 @@ Describe 'Select-QueuedLaneJobs' {
             [pscustomobject]@{ id = $id; run_id = $run; labels = $labels; status = $status; created_at = $created }
         }
     }
-    It 'keeps only queued jobs with exactly one lane label, oldest first' {
+    It 'keeps only queued jobs with exactly one lane label' {
         $jobs = @(
             (& $job 3 10 @('slate-win-app') 'queued' '2026-10-10T10:00:05Z'),
-            (& $job 1 10 @('slate-win-rust') 'queued' '2026-10-10T10:00:01Z'),
+            (& $job 1 9 @('slate-win-rust') 'queued' '2026-10-10T10:00:01Z'),
             (& $job 2 11 @('slate-win-app', 'slate-win-model') 'queued' '2026-10-10T10:00:00Z'),
             (& $job 4 11 @('slate-win-model') 'in_progress' '2026-10-10T09:00:00Z'),
             (& $job 5 12 @('ubuntu-latest') 'queued' '2026-10-10T09:00:00Z')
@@ -121,6 +121,38 @@ Describe 'Select-QueuedLaneJobs' {
         $result[1].JobId | Should -Be 3
         $result[1].RunId | Should -Be 10
         $result[1].CreatedAt | Should -BeOfType [datetimeoffset]
+    }
+    It 'puts the longest lane of a run first, whatever order its jobs were created in' {
+        # With two slots, the lane left waiting must not be the longest one:
+        # it would start only when a shorter one ends.
+        $jobs = @(
+            (& $job 1 10 @('slate-win-rust') 'queued' '2026-10-10T10:00:00Z'),
+            (& $job 2 10 @('slate-win-model') 'queued' '2026-10-10T10:00:00Z'),
+            (& $job 3 10 @('slate-win-model') 'queued' '2026-10-10T10:00:01Z'),
+            (& $job 4 10 @('slate-win-shell') 'queued' '2026-10-10T10:00:01Z'),
+            (& $job 5 10 @('slate-win-app') 'queued' '2026-10-10T10:00:01Z')
+        )
+        @(Select-QueuedLaneJobs -Jobs $jobs | ForEach-Object { "$($_.Lane)$($_.JobId)" }) |
+            Should -Be @('app5', 'model2', 'model3', 'shell4', 'rust1')
+    }
+    It 'serves an older run before a newer one, even when the newer one has a longer lane' {
+        $jobs = @(
+            (& $job 9 20 @('slate-win-app') 'queued' '2026-10-10T10:05:00Z'),
+            (& $job 4 10 @('slate-win-rust') 'queued' '2026-10-10T10:00:00Z'),
+            (& $job 8 20 @('slate-win-rust') 'queued' '2026-10-10T10:05:00Z'),
+            (& $job 5 10 @('slate-win-model') 'queued' '2026-10-10T10:00:02Z')
+        )
+        @(Select-QueuedLaneJobs -Jobs $jobs | ForEach-Object { "$($_.RunId)/$($_.Lane)" }) |
+            Should -Be @('10/model', '10/rust', '20/app', '20/rust')
+    }
+    It 'ranks every lane the host serves, once' {
+        # Both lists are private: read them inside the module this file
+        # imported (InModuleScope is ambiguous when another test file has
+        # loaded a second copy).
+        $module = (Get-Command Select-QueuedLaneJobs).Module
+        $ranked = @(& $module { $script:LaneOrder })
+        $served = @(& $module { $script:DefaultLanes })
+        @($ranked | Sort-Object) | Should -Be @($served | Sort-Object)
     }
     It 'returns an empty array for no jobs' {
         @(Select-QueuedLaneJobs -Jobs @()).Count | Should -Be 0
@@ -675,11 +707,11 @@ Describe 'Get-PublishedState' {
         $s.slots | Should -Be 0
         $s.serving | Should -BeFalse
     }
-    It 'lists the queue oldest first with creation times' {
+    It 'lists the queue in the order it was given, the admission order, with creation times' {
         $queued = @([pscustomobject]@{ JobId = 2; Lane = 'model'; CreatedAt = [datetimeoffset]::Parse('2026-10-11T14:40:00Z') },
                     [pscustomobject]@{ JobId = 1; Lane = 'rust'; CreatedAt = [datetimeoffset]::Parse('2026-10-11T14:39:00Z') })
         $s = Get-PublishedState -Config $cfg -Journal (New-Journal) -Queued $queued -Now $now
-        @($s.queued | ForEach-Object { "$($_.lane)@$($_.since)" }) | Should -Be @('rust@2026-10-11T14:39:00Z', 'model@2026-10-11T14:40:00Z')
+        @($s.queued | ForEach-Object { "$($_.lane)@$($_.since)" }) | Should -Be @('model@2026-10-11T14:40:00Z', 'rust@2026-10-11T14:39:00Z')
     }
     It 'orders running by instant, never by string, whatever type the journal holds the time in' {
         # A [datetime] (here of Kind Local) prints as 10/11/2026 …, which

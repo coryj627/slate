@@ -182,7 +182,8 @@ def simulate(state, now, durations):
 
     A running entry occupies its slot to max(since + duration, now + overrun
     floor) plus a handover; more running entries than slots keep the
-    latest-ending ones. The host's queued entries take slots oldest first.
+    latest-ending ones. The host's queued entries take slots in the order it
+    published them, which is the order it admits them.
     """
     slots = state["slots"]
     busy = []
@@ -195,7 +196,7 @@ def simulate(state, now, durations):
         busy = busy[-slots:]
     while len(busy) < slots:
         busy.insert(0, 0)
-    for entry in sorted(state["queued"], key=lambda e: (e["since"] if e["since"] is not None else 0)):
+    for entry in state["queued"]:
         busy.sort()
         busy[0] = max(busy[0], 0) + entry_duration(entry, durations) + HANDOVER_SECONDS
     return sorted(busy)

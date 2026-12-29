@@ -137,7 +137,13 @@ Context 'admission' {
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0
         $journal.Vms.Count | Should -Be 2
         @($journal.Vms.Values | ForEach-Object { $_.Slot } | Sort-Object) | Should -Be @(1, 2)
-        @($journal.Vms.Values | ForEach-Object { $_.JobId } | Sort-Object) | Should -Be @(1, 2)
+    }
+    It 'gives a run''s two slots to its app and model lanes and publishes the rust lane as the one waiting' {
+        # GitHub creates a run's jobs in the same second, rust first here.
+        $world.Queued = @((New-QueuedJob 1 10 'rust'), (New-QueuedJob 2 10 'model'), (New-QueuedJob 3 10 'app'))
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0
+        @($journal.Vms.Values | ForEach-Object { $_.Lane } | Sort-Object) | Should -Be @('app', 'model')
+        @(($journal.PublishedState | ConvertFrom-Json).queued | ForEach-Object { $_.lane }) | Should -Be @('rust')
     }
     It 'does not admit a job at the retry cap' {
         $world.Queued = @((New-QueuedJob 1 10 'app'))
@@ -620,7 +626,7 @@ Context 'handoff reconciliation' {
         # GitHub hands a runner whichever queued job matches its label first.
         # Two model shards queued together: the first VM is provisioned for
         # job 1 and GitHub gives it job 2; job 1 must not wait for that VM.
-        $world.Queued = @((New-QueuedJob 3 10 'shell' '2026-10-10T10:59:00Z'), (New-QueuedJob 1 10 'model' '2026-10-10T11:00:00Z'), (New-QueuedJob 2 10 'model' '2026-10-10T11:00:01Z'))
+        $world.Queued = @((New-QueuedJob 3 9 'shell' '2026-10-10T10:59:00Z'), (New-QueuedJob 1 10 'model' '2026-10-10T11:00:00Z'), (New-QueuedJob 2 10 'model' '2026-10-10T11:00:01Z'))
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0                    # shell -> slot 1, model job 1 -> slot 2
         $journal.Vms.Count | Should -Be 2
         $modelVm = @($journal.Vms.Values | Where-Object { $_.Lane -eq 'model' })[0]
@@ -641,8 +647,8 @@ Context 'handoff reconciliation' {
         # The shell VM finishes: its slot goes to job 1 at once.
         $shellVm = @($journal.Vms.Values | Where-Object { $_.Lane -eq 'shell' })[0]
         $world.VmStates[$shellVm.Name] = 'Off'
-        Set-DoneJob 3 10 $shellVm.Name
-        Set-Run 10
+        Set-DoneJob 3 9 $shellVm.Name
+        Set-Run 9
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(30)
         $journal.Vms.Count | Should -Be 2
         $third = @($journal.Vms.Values | Where-Object { $_.Name -ne $modelVm.Name })[0]
@@ -1085,7 +1091,7 @@ Context 'publishing the state' {
         Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0
         $state = $journal.PublishedState | ConvertFrom-Json
         @($state.running).Count | Should -Be 2
-        @($state.queued | ForEach-Object { $_.lane }) | Should -Be @('model')
+        @($state.queued | ForEach-Object { $_.lane }) | Should -Be @('rust')
     }
     It 'logs a failed publish once a minute and keeps ticking' {
         $adapters.PublishState = { param($json) throw '403' }

@@ -13,6 +13,13 @@ Set-StrictMode -Version Latest
 
 $script:DefaultLanes = @('rust', 'app', 'model', 'shell')
 
+# The lanes from the longest job to the shortest on this host (app about 40
+# minutes, model 24 and rust 13 in December 2026; shell 16 in October). A
+# run's jobs get slots in this order: with more jobs than slots, the one
+# left waiting is a short one, not the app lane, which then started 15 to 20
+# minutes late.
+$script:LaneOrder = @('app', 'model', 'shell', 'rust')
+
 # The time a runner needs after its handoff to start and take its job, with
 # room to spare (#2134): 71 s from handoff to claimed in the runbook's sample
 # log, plus a tick, rounded up to two minutes. The pickup deadline must
@@ -100,6 +107,9 @@ function ConvertTo-DateTimeOffset {
 function Select-QueuedLaneJobs {
     # Flattens the API's queued job objects into the admission shape; drops
     # anything not queued and anything not carrying exactly one lane label.
+    # The result is the admission order: the run whose oldest queued job was
+    # created first, and within a run its longest lane first ($LaneOrder).
+    # Runs stay in order of age, so a newer run never holds an older one back.
     [CmdletBinding()]
     param([object[]]$Jobs = @(), [string[]]$Lanes = $script:DefaultLanes)
     $result = @()
@@ -117,7 +127,11 @@ function Select-QueuedLaneJobs {
             CreatedAt = ConvertTo-DateTimeOffset -Value $job.created_at
         }
     }
-    return @($result | Sort-Object CreatedAt, JobId)
+    $runStart = @{}
+    foreach ($job in $result) {
+        if (-not $runStart.ContainsKey($job.RunId) -or $job.CreatedAt -lt $runStart[$job.RunId]) { $runStart[$job.RunId] = $job.CreatedAt }
+    }
+    return @($result | Sort-Object @{ Expression = { $runStart[$_.RunId] } }, RunId, @{ Expression = { [array]::IndexOf($script:LaneOrder, $_.Lane) } }, CreatedAt, JobId)
 }
 
 function Select-HostRunnerJobs {
@@ -148,8 +162,8 @@ function Select-HostRunnerJobs {
 }
 
 function Select-JobsToAdmit {
-    # FIFO admission into free slots; one VM per job; back-off and cap
-    # from the retry table.
+    # Admission into free slots in the order given (Select-QueuedLaneJobs);
+    # one VM per job; back-off and cap from the retry table.
     [CmdletBinding()]
     param(
         [object[]]$Candidates = @(),
@@ -867,8 +881,9 @@ function Get-PublishedState {
     # The state the router reads (overflow spec §4): the heartbeat, the
     # slots the host can serve with (a VM in teardown holds one it cannot),
     # every VM that holds a slot with its provisioning time, and the jobs it
-    # would admit with unlimited slots, oldest first (admission counts the
-    # ones whose run is still unknown among them). A PendingCommit VM is
+    # would admit with unlimited slots, in the order given, which is the
+    # admission order the router replays (admission counts the ones whose
+    # run is still unknown among them). A PendingCommit VM is
     # Off and holds no slot (Get-FreeSlots agrees).
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)]$Journal, [object[]]$Queued = @(), [Parameter(Mandatory)][datetimeoffset]$Now)
@@ -888,7 +903,7 @@ function Get-PublishedState {
     $slots = @($Config.Slots).Count - $held
     # Not $queued: PowerShell names ignore case, so it would be $Queued, the parameter.
     $waiting = @()
-    foreach ($job in @($Queued | Sort-Object CreatedAt, JobId)) {
+    foreach ($job in @($Queued)) {
         $waiting += [ordered]@{ lane = [string]$job.Lane; since = ConvertTo-StateTime $job.CreatedAt }
     }
     # Not serving while the breaker is tripped (OR-D4): the router then
