@@ -44,6 +44,30 @@ internal sealed partial class WorkspaceViewModel
     /// vault root.</summary>
     internal Func<string>? TemplateCreationParentProvider { get; set; }
 
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the busy sentence while the
+    /// sidebar runs a rename, a move or an undo, else null. The lifecycle
+    /// supplies it; null (headless tests) never refuses.</summary>
+    internal Func<string?>? StructuralChangeBusyReason { get; set; }
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the sidebar's one route that,
+    /// while a change runs, says the busy sentence and answers true. The
+    /// lifecycle supplies it; null (headless tests) never refuses.</summary>
+    internal Func<bool>? ReportStructuralChangeBusy { get; set; }
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190; "Say wait"): a workspace press
+    /// that writes a file, or opens the surface of one, asks this first; true
+    /// means the busy sentence was said and the press does nothing.</summary>
+    private bool SaidWaitForAStructuralChange() => ReportStructuralChangeBusy?.Invoke() == true;
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the workspace's commands whose
+    /// execute says wait during a change, so the palette's bridge refuses their
+    /// rows with the busy sentence before the command is reached.</summary>
+    internal bool IsGuardedDuringAChange(System.Windows.Input.ICommand command) =>
+        ReferenceEquals(command, NewFromTemplateCommand)
+        || ReferenceEquals(command, BasesExportCsvCommand)
+        || ReferenceEquals(command, BasesExportMarkdownCommand)
+        || ReferenceEquals(command, BasesNewQueryCommand);
+
     /// <summary>Window-supplied vault root basename for `{{vault}}`.
     /// Null (headless tests) renders the marker against the empty
     /// string.</summary>
@@ -75,6 +99,13 @@ internal sealed partial class WorkspaceViewModel
     /// </summary>
     internal void OpenTemplatePicker()
     {
+        // Plan 47 CB-46, 46-51b (#2190): before the admission, so a refusal
+        // during a change dismisses nothing.
+        if (SaidWaitForAStructuralChange())
+        {
+            return;
+        }
+
         if (TemplateOpenAdmission?.Invoke() == false)
         {
             return;
@@ -166,6 +197,13 @@ internal sealed partial class WorkspaceViewModel
         if (TemplateNameRules.Validate(trimmed) is { } problem)
         {
             flow.PresentCreateFailure(trimmed, problem);
+            return;
+        }
+
+        // Plan 47 CB-46, 46-51b (#2190): the flow stays up with the name as
+        // typed and no error, and the same Create runs once the change ends.
+        if (SaidWaitForAStructuralChange())
+        {
             return;
         }
 

@@ -2326,6 +2326,16 @@ public partial class MainWindow : Window
             // top of this route took the chord.
             if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.N)
             {
+                // Plan 47 CB-46, 46-51b (#2190): during a change the picker's open
+                // says the wait line once a hold; the rest of the hold is handled
+                // and says nothing.
+                if (_viewModel.FileSidebar?.IsStructuralChangeRunning == true
+                    && !_waitSaidThisHold.SayOnPress(TheKeyOfThePress(e)))
+                {
+                    e.Handled = true;
+                    return;
+                }
+
                 _viewModel.Workspace?.OpenTemplatePicker();
                 e.Handled = true;
                 return;
@@ -2535,6 +2545,16 @@ public partial class MainWindow : Window
             // surface. Placed before the search-ownership swallow so
             // the chord supersedes an open search overlay the way the
             // palette chord does.
+            // Plan 47 CB-46, 46-51b (#2190): during a change the open says the
+            // wait line once a hold; the rest of the hold is handled and says
+            // nothing.
+            if (_viewModel.FileSidebar?.IsStructuralChangeRunning == true
+                && !_waitSaidThisHold.SayOnPress(TheKeyOfThePress(e)))
+            {
+                e.Handled = true;
+                return;
+            }
+
             _viewModel.Workspace?.OpenTemplatePicker();
 
             // Handled either way: a refusal must not fall through and let

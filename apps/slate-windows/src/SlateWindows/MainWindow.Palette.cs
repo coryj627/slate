@@ -23,6 +23,12 @@ public partial class MainWindow
     private IInputElement? _focusBeforePalette;
     private CommandPaletteResultsPresenter? _paletteResults;
 
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the row the last Enter left selected in an open
+    /// palette: its own row when that row refused (off, or the wait line during a change) or
+    /// failed, or the current choice when it opened choices; null once an Enter closes the
+    /// palette. An Enter at a hold's pace on that row is that Enter held.</summary>
+    private string? _paletteRowLeftOpen;
+
     /// <summary>The results list's presenter — the R-11 facts detach it to
     /// host the shipped list against a fake command source.</summary>
     internal CommandPaletteResultsPresenter? PaletteResults => _paletteResults;
@@ -313,7 +319,25 @@ public partial class MainWindow
                     e.Handled = true;
                     return;
                 case Key.Enter:
-                    palette.InvokeSelected();
+                    // Plan 47 CB-46, 46-51b (#2190): a held Enter invokes the row
+                    // once. Each repeat invoked it again, so a row that refuses (the
+                    // wait line during a change, or why the row is off) said it again
+                    // at every repeat. NVDA sends each repeat in the search box as
+                    // a key-down and a key-up of its own, which HeldKey reads as a
+                    // new press, as a text needs. So once an Enter has left a row
+                    // selected in the open palette (its own, refused or failed, or
+                    // the current choice of the choices it opened), one at a hold's
+                    // pace on that row does nothing either (HeldKey.CameAtAHoldsPace,
+                    // as PropertyRowGrid has).
+                    if (!HeldKey.IsRepeating(e)
+                        && !(_paletteRowLeftOpen is not null
+                            && palette.SelectedId == _paletteRowLeftOpen
+                            && HeldKey.CameAtAHoldsPace(e)))
+                    {
+                        palette.InvokeSelected();
+                        _paletteRowLeftOpen = palette.IsOpen ? palette.SelectedId : null;
+                    }
+
                     e.Handled = true;
                     return;
                 case Key.Down:

@@ -159,7 +159,10 @@ internal sealed record HistoryDestinationStaging(
     string FormattedDate,
     string Notice,
     string Draft,
-    string? Refusal);
+    string? Refusal,
+    // Plan 47 CB-46, 46-51b (#2190): the refusals staged on this row, so a
+    // second press refused with the same sentence is a new staging.
+    int RefusalPress = 0);
 
 /// <summary>
 /// W4-7 (#739): the history leaf's document — the mac
@@ -1145,11 +1148,14 @@ internal sealed class HistoryViewModel : PanelWorkScheduler
         }
     }
 
+    /// <summary>Stages a refusal on the open row. Each call is a press: the
+    /// count rises, so the same sentence again still changes the staging and
+    /// its view lands the keys on it again (plan 47 CB-46, 46-51b).</summary>
     internal void SetDestinationRefusal(string message)
     {
         if (_destinationStaging is { } staging)
         {
-            DestinationStaging = staging with { Refusal = message };
+            DestinationStaging = staging with { Refusal = message, RefusalPress = staging.RefusalPress + 1 };
         }
     }
 

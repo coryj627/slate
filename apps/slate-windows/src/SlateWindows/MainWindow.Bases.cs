@@ -783,8 +783,21 @@ public partial class MainWindow
         }
     }
 
-    private void BuilderSaveToView_Click(object sender, RoutedEventArgs e) =>
+    private void BuilderSaveToView_Click(object sender, RoutedEventArgs e)
+    {
         BasesWorkspace?.BuilderSaveToView();
+
+        // Plan 47 CB-46, 46-51b (#2190): Save to View refused during a change
+        // shows the wait line where Save As Base shows it, a focusable block
+        // that is not said, so every refused press puts the keys on it. Its
+        // other refusals are said, and the keys stay on the button.
+        if (BasesWorkspace is { } workspace
+            && workspace.StructuralChangeBusyReason?.Invoke() is { } busy
+            && workspace.BaseQueryBuilderSheet?.SaveError == busy)
+        {
+            LandOnTheBuilderSaveError();
+        }
+    }
 
     private void BuilderUpdateSavedQuery_Click(object sender, RoutedEventArgs e) =>
         BasesWorkspace?.BuilderUpdateSavedQuery();
@@ -800,10 +813,38 @@ public partial class MainWindow
 
     private void BuilderSaveAsBase_Click(object sender, RoutedEventArgs e)
     {
-        if (BasesWorkspace?.BaseQueryBuilderSheet is { } builder
-            && builder.SaveAsBase(BuilderSavePathBox.Text))
+        if (BasesWorkspace?.BaseQueryBuilderSheet is not { } builder)
+        {
+            return;
+        }
+        if (builder.SaveAsBase(BuilderSavePathBox.Text))
         {
             BasesWorkspace?.RefreshBaseQueries();
+            return;
+        }
+
+        // Plan 47 CB-46, 46-51b (#2190): a refusal here is a focusable block,
+        // not a spoken line, so every refused press puts the keys on it: the
+        // busy sentence during a change, an empty path, a path without .base.
+        // The same refusal twice keeps its text, so the landing does not wait
+        // for the text to change.
+        LandOnTheBuilderSaveError();
+    }
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the keys on the builder's
+    /// refusal in the press's own turn, once it shows. Nothing moves when no
+    /// refusal shows.</summary>
+    private void LandOnTheBuilderSaveError()
+    {
+        if (FindWithAutomationId<TextBlock>(BaseQueryBuilderOverlay, "BuilderSaveError") is not { } error)
+        {
+            return;
+        }
+
+        error.UpdateLayout();
+        if (error.IsVisible)
+        {
+            _ = SelectorFocus.LandOnStop(error);
         }
     }
 
