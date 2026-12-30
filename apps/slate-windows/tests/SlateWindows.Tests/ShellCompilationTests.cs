@@ -127,6 +127,49 @@ public class ShellCompilationTests
             .Order(StringComparer.Ordinal),
     ];
 
+    /// <summary>Every census reads one model for a tree, so what one has bound
+    /// the next does not bind again. A compilation a row planted has its own:
+    /// the shell's model would bind without the plant.</summary>
+    [Fact]
+    public void ATreeHasOneModelInEachCompilation()
+    {
+        CSharpSource source = ShellCompilation.Sources[0].Source;
+        SemanticModel model = ShellCompilation.ModelFor(source);
+
+        Assert.Same(model, ShellCompilation.ModelFor(source));
+        Assert.Same(model, ShellCompilation.ModelOf(ShellCompilation.Compilation, source.Root.SyntaxTree));
+
+        CSharpCompilation planted = ShellCompilation.Compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText("class Planted { }", (CSharpParseOptions)source.Root.SyntaxTree.Options));
+        SemanticModel beside = ShellCompilation.ModelOf(planted, source.Root.SyntaxTree);
+        Assert.NotSame(model, beside);
+        Assert.Same(planted, beside.Compilation);
+        Assert.Same(beside, ShellCompilation.ModelOf(planted, source.Root.SyntaxTree));
+    }
+
+    /// <summary>A name read before binding leaves out only what cannot be the
+    /// member: every spelling of a call to it, or of it as a method group, is
+    /// kept, and so is a shape with no name to read.</summary>
+    [Theory]
+    [InlineData("Load()", true)]
+    [InlineData("this.Load()", true)]
+    [InlineData("document?.Load()", true)]
+    [InlineData("document.Load<int>()", true)]
+    [InlineData("Load", true)]
+    [InlineData("document.Load", true)]
+    [InlineData("(chosen ?? Load)()", true)]
+    [InlineData("loads[0]()", true)]
+    [InlineData("Reload()", false)]
+    [InlineData("Load.Run()", false)]
+    [InlineData("document.Reload", false)]
+    public void AMembersNameIsReadBeforeItIsBound(string written, bool kept)
+    {
+        ExpressionSyntax expression = SyntaxFactory.ParseExpression(written);
+        Assert.Empty(expression.GetDiagnostics());
+        ExpressionSyntax read = expression is ConditionalAccessExpressionSyntax conditional ? conditional.WhenNotNull : expression;
+        Assert.Equal(kept, ShellCompilation.CanName(read, "Load"));
+    }
+
     [Fact]
     public void TheShellsOwnAssemblyIsLeftOutAndMustBeRecordedExactlyOnce()
     {

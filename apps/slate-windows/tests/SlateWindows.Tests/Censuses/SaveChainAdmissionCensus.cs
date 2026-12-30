@@ -685,7 +685,7 @@ public sealed class SaveChainAdmissionCensus
         var typesRead = new HashSet<string>(StringComparer.Ordinal);
         foreach ((string file, SyntaxTree tree) in trees)
         {
-            new TreeReader(compilation.GetSemanticModel(tree), file, sessionMethods, methodNames, reading, typesRead).Read(tree.GetRoot());
+            new TreeReader(ShellCompilation.ModelOf(compilation, tree), file, sessionMethods, methodNames, reading, typesRead).Read(tree.GetRoot());
         }
         return reading;
     }
@@ -2103,7 +2103,7 @@ public sealed class SaveChainAdmissionCensus
             Assert.True(trees.Contains(required), $"premise: {required} is among the shell's sources.");
         }
         string[] errors = [.. files.OrderBy(file => file, StringComparer.Ordinal).SelectMany(file => trees[file].SelectMany(tree =>
-            ShellCompilation.Compilation.GetSemanticModel(tree).GetDiagnostics()
+            ShellCompilation.ModelOf(ShellCompilation.Compilation, tree).GetDiagnostics()
                 .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
                 .Select(diagnostic => $"{file}: {diagnostic}")))];
         Assert.True(errors.Length == 0, string.Join("\n", errors.Take(20)));

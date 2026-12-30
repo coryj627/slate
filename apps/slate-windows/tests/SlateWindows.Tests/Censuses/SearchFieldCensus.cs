@@ -459,7 +459,7 @@ public sealed class SearchFieldCensus
         {
             if (OwnWindowGrids.Any(entry => string.Equals(entry.File, file, StringComparison.OrdinalIgnoreCase)))
             {
-                SemanticModel model = compilation.GetSemanticModel(tree);
+                SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
                 foreach (MethodDeclarationSyntax method in tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
                 {
                     if (model.GetDeclaredSymbol(method) is { } declared)
@@ -473,7 +473,7 @@ public sealed class SearchFieldCensus
         var listedNames = new HashSet<string>(listed.Select(method => method.Name), StringComparer.Ordinal);
         foreach ((string file, SyntaxTree tree) in sources)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
             {
                 switch (node)
@@ -815,7 +815,7 @@ public sealed class SearchFieldCensus
             ?? throw new Xunit.Sdk.XunitException("FrameworkElementFactory did not bind.");
         foreach ((string relative, SyntaxTree tree) in trees)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             string file = relative.Replace('\\', '/');
             foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
             {

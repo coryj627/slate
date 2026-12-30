@@ -364,7 +364,7 @@ public sealed class ReadingEmbeddedElementCensus
         var sites = new List<Site>();
         foreach (SyntaxTree tree in trees)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             // Every operation of every tree, from its roots: an implicit
             // call (a collection initializer's Add) has no node of its own,
             // so asking each node for its operation would miss it.

@@ -1,8 +1,11 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace SlateWindows.Tests;
 
@@ -29,7 +32,32 @@ internal static class ShellCompilation
     internal static CSharpCompilation Compilation => Built.Value.Compilation;
 
     internal static SemanticModel ModelFor(CSharpSource source) =>
-        Compilation.GetSemanticModel(source.Root.SyntaxTree);
+        ModelOf(Compilation, source.Root.SyntaxTree);
+
+    /// <summary><paramref name="tree"/>'s one model in
+    /// <paramref name="compilation"/>. <c>GetSemanticModel</c> returns a new
+    /// model on each call, and a model keeps what it has bound to itself, so a
+    /// census that asks for its own binds the whole shell again. The models of
+    /// a compilation a row planted go when that compilation does.</summary>
+    internal static SemanticModel ModelOf(Compilation compilation, SyntaxTree tree) =>
+        Models.GetValue(compilation, static _ => new()).GetOrAdd(tree, static (key, from) => from.GetSemanticModel(key), compilation);
+
+    /// <summary>Whether <paramref name="expression"/> can bind to a member
+    /// named <paramref name="name"/>, read from its spelling alone: a call, a
+    /// method group or an access spells its member's own name last. True also
+    /// for a shape with no name to read, which only binding can answer. A
+    /// census that looks for one member asks this first, and binds what is
+    /// left.</summary>
+    internal static bool CanName(ExpressionSyntax expression, string name) => expression switch
+    {
+        SimpleNameSyntax simple => simple.Identifier.ValueText == name,
+        MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText == name,
+        MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText == name,
+        InvocationExpressionSyntax call => CanName(call.Expression, name),
+        _ => true,
+    };
+
+    private static readonly ConditionalWeakTable<Compilation, ConcurrentDictionary<SyntaxTree, SemanticModel>> Models = new();
 
     /// <summary>The recorded references minus the shell's own assembly, whose
     /// types the sources declare. Exactly one <c>SlateWindows.dll</c> must be
