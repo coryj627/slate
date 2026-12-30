@@ -62,7 +62,7 @@ Kept from the draft, gladly: the five DOCX a11y acceptance criteria, assert-on-u
 | Diagrams | `diagram.rs` (mermaid → SVG + structured description) | HTML inline SVG + accessible description; DOCX description + source fallback |
 | Citations | `citations.rs` + hayagriva renderer (`RenderedCitation.visual_text`) | Inline citation text; optional References section |
 | Tasks | `tasks.rs::task_status_char` grammar | Task glyph/bracket rendering incl. custom status chars |
-| Tags / comments | `editor_spans.rs` scanners (`scan_comments`, tag scanner) | Tag styling; **comment stripping** |
+| Tags / comments | `comments.rs`, and the tag scanner of `editor_spans.rs` | Tag styling; **comment stripping** |
 | Frontmatter | `frontmatter.rs` (typed properties) | Opt-in properties table (plan decision 4) |
 | Attachments | `VaultSession::read_attachment` | Image bytes + mime, vault-root confined |
 | Inline fusion precedent | `editor_spans.rs` (#388 fused scan; masks comments/code; `#[cfg(test)]` differential oracles) | The exact composition + testing pattern `inline.rs` follows |

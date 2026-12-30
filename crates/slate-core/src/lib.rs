@@ -46,6 +46,7 @@ pub mod citations;
 pub mod citations_db;
 pub mod code;
 pub mod commands;
+mod comments;
 pub mod db;
 pub mod diagram;
 pub mod diff;

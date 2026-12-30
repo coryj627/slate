@@ -41,7 +41,7 @@
 //! ourselves and use pulldown-cmark only for code-span ranges and for
 //! native Markdown links / images.
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::forward_scan::{NextMatch, RangeCursor, add_steps};
 
@@ -230,9 +230,16 @@ pub(crate) struct BodyLinks {
     pub(crate) wikilinks: Vec<ParsedLink>,
     /// Code blocks and inline code.
     code: Vec<(usize, usize)>,
+    pub(crate) code_blocks: Vec<(usize, usize)>,
     /// What [`crate::math::formula_ranges`] gives, without the formulas that
     /// begin inside a link and end after it.
     pub(crate) formulas: Vec<(usize, usize)>,
+    /// What the parser takes for a Markdown link or image in a formula. It is
+    /// none (#2308).
+    pub(crate) no_links: Vec<(usize, usize)>,
+    /// Link addresses and titles, HTML, and links to a place in the same note
+    /// (`[[#Part]]`), in no order.
+    addresses: Vec<(usize, usize)>,
 }
 
 impl BodyLinks {
@@ -241,18 +248,51 @@ impl BodyLinks {
     }
 
     fn read<S: MarkdownEventSink>(body: &str, sink: &mut S) -> Self {
-        let (mut markdown, code) = walk_markdown(body, sink, false);
+        let MarkdownWalk {
+            links: mut markdown,
+            code,
+            code_blocks,
+            mut addresses,
+        } = walk_markdown(body, sink, false);
         let candidates = crate::math::formula_ranges(body);
         let spans = spans_of(&markdown);
-        let (wikilinks, formulas) = scan_wikilinks_and_formulas(body, &code, &candidates, &spans);
+        let WikilinkScan {
+            links: wikilinks,
+            links_to_a_part,
+            formulas,
+        } = scan_wikilinks_and_formulas(body, &code, &candidates, &spans);
+        addresses.found.extend(links_to_a_part);
         let mut in_formula = RangeCursor::new(&formulas);
-        markdown.retain(|link| !in_formula.contains(link.span_start));
+        let mut no_links = Vec::new();
+        markdown.retain(|link| {
+            let is_link = !in_formula.contains(link.span_start);
+            if !is_link {
+                no_links.push((link.span_start, link.span_end));
+            }
+            is_link
+        });
         Self {
             markdown,
             wikilinks,
             code,
+            code_blocks,
             formulas,
+            no_links,
+            addresses: addresses.found,
         }
+    }
+
+    pub(crate) fn comments(&self, body: &str) -> crate::comments::Comments {
+        // A `%%` in a code block is told by the block, so it does no harm that
+        // `code` holds the blocks too.
+        let inline = self.literal_ranges();
+        crate::comments::Comments::of(body, &self.code_blocks, &inline)
+    }
+
+    /// Where no tag can begin, code aside: formulas, the addresses and titles
+    /// of links, HTML, and `[[#Part]]`. Sorted and disjoint.
+    pub(crate) fn ranges_without_tags(&self) -> Vec<(usize, usize)> {
+        join_ranges([&self.formulas, &self.addresses])
     }
 
     /// Code and formulas: sorted and disjoint.
@@ -277,27 +317,94 @@ fn join_ranges<const N: usize>(lists: [&[(usize, usize)]; N]) -> Vec<(usize, usi
     crate::tasks::coalesce_ranges(ranges)
 }
 
+/// What one pass over the Markdown events gives.
+#[derive(Default)]
+struct MarkdownWalk {
+    links: Vec<ParsedLink>,
+    /// Code blocks and inline code.
+    code: Vec<(usize, usize)>,
+    code_blocks: Vec<(usize, usize)>,
+    addresses: Addresses,
+}
+
+/// Collects what belongs to a link but not to its text, and HTML: a `#` there
+/// begins no tag.
+#[derive(Default)]
+struct Addresses {
+    /// The links and images around the current event.
+    open: Vec<OpenLink>,
+    found: Vec<(usize, usize)>,
+}
+
+struct OpenLink {
+    range: (usize, usize),
+    /// What has been read of its text.
+    text: Option<(usize, usize)>,
+}
+
+impl Addresses {
+    fn observe(&mut self, event: &Event<'_>, range: &std::ops::Range<usize>) {
+        if let Event::End(end) = event {
+            if matches!(end, TagEnd::Link | TagEnd::Image)
+                && let Some(OpenLink { range, text }) = self.open.pop()
+            {
+                match text {
+                    Some(text) => self.found.extend([(range.0, text.0), (text.1, range.1)]),
+                    None => self.found.push(range),
+                }
+            }
+            return;
+        }
+        if let Some(link) = self.open.last_mut() {
+            let start = link.text.map_or(range.start, |text| text.0);
+            link.text = Some((start, range.end));
+        }
+        match event {
+            // The text of `<https://e.org/#part>` is its address.
+            Event::Start(Tag::Link {
+                link_type: LinkType::Autolink | LinkType::Email,
+                ..
+            })
+            | Event::Start(Tag::HtmlBlock)
+            | Event::InlineHtml(_) => self.found.push((range.start, range.end)),
+            _ => {}
+        }
+        if let Event::Start(Tag::Link { .. } | Tag::Image { .. }) = event {
+            self.open.push(OpenLink {
+                range: (range.start, range.end),
+                text: None,
+            });
+        }
+    }
+}
+
 /// Walks the pulldown-cmark event stream once to:
 /// - Emit `ParsedLink`s for Markdown link / image events.
 /// - Collect byte ranges of code blocks + inline code so the wikilink
-///   scanner can skip them.
+///   scanner can skip them, and those that hold no tag.
 fn walk_markdown<S: MarkdownEventSink>(
     source: &str,
     sink: &mut S,
     stop_when_sink_satisfied: bool,
-) -> (Vec<ParsedLink>, Vec<(usize, usize)>) {
-    let mut links = Vec::new();
-    let mut code_ranges = Vec::new();
+) -> MarkdownWalk {
+    let mut walk = MarkdownWalk::default();
 
     let mut parser = Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH).into_offset_iter();
+    // `[label]: address "title"` gives no event.
+    let definitions = parser.reference_definitions().iter();
+    let definitions = definitions.map(|(_, definition)| &definition.span);
+    walk.addresses
+        .found
+        .extend(definitions.map(|span| (span.start, span.end)));
     while let Some((event, range)) = parser.next() {
         sink.observe_event(&event);
+        walk.addresses.observe(&event, &range);
         if stop_when_sink_satisfied && sink.is_satisfied() {
             break;
         }
         match event {
             Event::Start(Tag::Link { dest_url, .. }) => {
-                let display = collect_inline_text(&mut parser, sink, &mut code_ranges);
+                let display = collect_inline_text(&mut parser, sink, &mut walk);
                 let url_string = dest_url.into_string();
                 let is_external = looks_external(&url_string);
                 let display_text = if display.is_empty() || display == url_string {
@@ -312,7 +419,7 @@ fn walk_markdown<S: MarkdownEventSink>(
                 } else {
                     split_markdown_target(&url_string)
                 };
-                links.push(ParsedLink {
+                walk.links.push(ParsedLink {
                     kind: LinkKind::Markdown,
                     target_raw,
                     display_text,
@@ -324,7 +431,7 @@ fn walk_markdown<S: MarkdownEventSink>(
                 });
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
-                let display = collect_inline_text(&mut parser, sink, &mut code_ranges);
+                let display = collect_inline_text(&mut parser, sink, &mut walk);
                 let url_string = dest_url.into_string();
                 let is_external = looks_external(&url_string);
                 let display_text = if display.is_empty() {
@@ -337,7 +444,7 @@ fn walk_markdown<S: MarkdownEventSink>(
                 } else {
                     split_markdown_target(&url_string)
                 };
-                links.push(ParsedLink {
+                walk.links.push(ParsedLink {
                     kind: LinkKind::Markdown,
                     target_raw,
                     display_text,
@@ -352,19 +459,20 @@ fn walk_markdown<S: MarkdownEventSink>(
                 // Inline code: `foo bar`. Range covers the backticks +
                 // body, so a wikilink in `[[foo]]` (inline code) won't
                 // be picked up.
-                code_ranges.push((range.start, range.end));
+                walk.code.push((range.start, range.end));
             }
             Event::Start(Tag::CodeBlock(_)) => {
                 // CodeBlock event covers the fenced or indented block.
                 // pulldown-cmark emits Text events for the body
                 // separately, but the outer range covers everything;
                 // collect that single range.
-                code_ranges.push((range.start, range.end));
+                walk.code.push((range.start, range.end));
+                walk.code_blocks.push((range.start, range.end));
             }
             _ => {}
         }
     }
-    (links, code_ranges)
+    walk
 }
 
 /// Drain inline events up to the matching closing `End`, joining the
@@ -375,13 +483,9 @@ fn walk_markdown<S: MarkdownEventSink>(
 /// can also emit their own End events; we stop at the End that
 /// matches the outer Start the caller already consumed.
 ///
-/// Code in the text goes to `code_ranges`: it is as literal there as it is
-/// elsewhere.
-fn collect_inline_text<'a, I, S>(
-    parser: &mut I,
-    sink: &mut S,
-    code_ranges: &mut Vec<(usize, usize)>,
-) -> String
+/// Code in the text goes to `walk`: it is as literal there as it is
+/// elsewhere. So do the addresses of images in it.
+fn collect_inline_text<'a, I, S>(parser: &mut I, sink: &mut S, walk: &mut MarkdownWalk) -> String
 where
     I: Iterator<Item = (Event<'a>, std::ops::Range<usize>)>,
     S: MarkdownEventSink,
@@ -390,8 +494,9 @@ where
     let mut depth = 1usize;
     for (event, range) in parser.by_ref() {
         sink.observe_event(&event);
+        walk.addresses.observe(&event, &range);
         if matches!(event, Event::Code(_)) {
-            code_ranges.push((range.start, range.end));
+            walk.code.push((range.start, range.end));
         }
         match &event {
             Event::Start(_) => depth += 1,
@@ -491,14 +596,18 @@ fn looks_external(url: &str) -> bool {
 /// both sorted and disjoint. A candidate that begins inside a link and ends
 /// after it is no formula, so both links of `[[a$b]] and [[c$d]]` stay. One
 /// that lies inside a link as a whole stays a formula in that link.
+///
+/// A link with a place but no note (`[[#Part]]`) is no link to the index. Its
+/// range is given apart, unless a link begins in it.
 fn scan_wikilinks_and_formulas(
     source: &str,
     code_ranges: &[(usize, usize)],
     formulas: &[(usize, usize)],
     markdown: &[(usize, usize)],
-) -> (Vec<ParsedLink>, Vec<(usize, usize)>) {
+) -> WikilinkScan {
     let bytes = source.as_bytes();
     let mut links = Vec::new();
+    let mut links_to_a_part: Vec<(usize, usize)> = Vec::new();
     let mut code = RangeCursor::new(code_ranges);
     let mut formulas = FormulaSweep::new(formulas, markdown);
     let mut ahead = WikilinkLookahead::default();
@@ -509,18 +618,36 @@ fn scan_wikilinks_and_formulas(
             && !is_escaped_at(bytes, i)
             && !code.contains(i)
             && !formulas.contains(i)
-            && let Some(body_end) = ahead.body_end(source, i + 2)
-            && let Some(parsed) = try_parse_wikilink(source, bytes, i, body_end)
+            && let Some((body_end, has_target)) = ahead.body_end(source, i + 2)
         {
-            let span_end = parsed.span_end;
-            formulas.last_wikilink = (i, span_end);
-            links.push(parsed);
-            i = span_end;
-            continue;
+            let is_in_last = links_to_a_part.last().is_some_and(|last| i < last.1);
+            if has_target && let Some(parsed) = try_parse_wikilink(source, bytes, i, body_end) {
+                if is_in_last {
+                    links_to_a_part.pop();
+                }
+                let span_end = parsed.span_end;
+                formulas.last_wikilink = (i, span_end);
+                links.push(parsed);
+                i = span_end;
+                continue;
+            }
+            if !has_target && !is_in_last {
+                links_to_a_part.push((i, body_end + 2));
+            }
         }
         i += 1;
     }
-    (links, formulas.finish())
+    WikilinkScan {
+        links,
+        links_to_a_part,
+        formulas: formulas.finish(),
+    }
+}
+
+struct WikilinkScan {
+    links: Vec<ParsedLink>,
+    links_to_a_part: Vec<(usize, usize)>,
+    formulas: Vec<(usize, usize)>,
 }
 
 /// Decides which candidates are formulas, in the order of the text. A link
@@ -590,7 +717,7 @@ impl<'a> FormulaSweep<'a> {
 
 /// `true` when offset `pos` is preceded by an odd number of `\`
 /// backslashes (so the bracket is CommonMark-escaped).
-fn is_escaped_at(bytes: &[u8], pos: usize) -> bool {
+pub(crate) fn is_escaped_at(bytes: &[u8], pos: usize) -> bool {
     let mut count = 0usize;
     let mut j = pos;
     while j > 0 && bytes[j - 1] == b'\\' {
@@ -612,15 +739,16 @@ struct WikilinkLookahead {
 }
 
 impl WikilinkLookahead {
-    /// The `]]` that ends the wikilink whose body begins at `body_start`.
+    /// The `]]` that ends the wikilink whose body begins at `body_start`, and
+    /// whether the link names a note. `[[#Part]]` doesn't.
     ///
     /// `None` when there's no `]]` before the next hard line break or
     /// end-of-source: unbalanced brackets are deliberately left as plain text
     /// rather than swallowing the rest of the file, which matches the way
-    /// Obsidian's renderer + index treat them. Also `None` when the target is
-    /// empty: `[[]]` shouldn't show up in the link graph. `body_start` must go
-    /// up from call to call.
-    fn body_end(&mut self, source: &str, body_start: usize) -> Option<usize> {
+    /// Obsidian's renderer + index treat them. Also `None` for a link to
+    /// nothing, `[[]]` or `[[|text]]`. `body_start` must go up from call to
+    /// call.
+    fn body_end(&mut self, source: &str, body_start: usize) -> Option<(usize, bool)> {
         let bytes = source.as_bytes();
         let len = bytes.len();
         let close = self
@@ -652,7 +780,7 @@ impl WikilinkLookahead {
                 .is_some_and(|hash| hash < segment_end),
             _ => true,
         };
-        has_target.then_some(close)
+        Some((close, has_target))
     }
 }
 
@@ -854,7 +982,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn scan_wikilinks(source: &str, code: &[(usize, usize)]) -> Vec<ParsedLink> {
-        scan_wikilinks_and_formulas(source, code, &[], &[]).0
+        scan_wikilinks_and_formulas(source, code, &[], &[]).links
     }
 
     #[derive(Default)]
@@ -1537,7 +1665,7 @@ mod tests {
                 && bytes[at..].starts_with(b"[[")
                 && !is_escaped_at(bytes, at)
                 && !holds(code, at)
-                && let Some(end) = WikilinkLookahead::default().body_end(source, at + 2)
+                && let Some((end, true)) = WikilinkLookahead::default().body_end(source, at + 2)
                 && let Some(link) = try_parse_wikilink(source, bytes, at, end)
             {
                 wikilink_end = link.span_end;
@@ -1581,11 +1709,13 @@ mod tests {
         ]);
         proptest!(|(parts in prop::collection::vec(part, 0..60))| {
             let body = parts.concat();
-            let (markdown, code) = walk_markdown(&body, &mut NoopMarkdownEventSink, false);
-            let spans = spans_of(&markdown);
+            let walk = walk_markdown(&body, &mut NoopMarkdownEventSink, false);
+            let code = walk.code;
+            let spans = spans_of(&walk.links);
             let candidates = crate::math::formula_ranges(&body);
+            let scan = scan_wikilinks_and_formulas(&body, &code, &candidates, &spans);
             prop_assert_eq!(
-                scan_wikilinks_and_formulas(&body, &code, &candidates, &spans),
+                (scan.links, scan.formulas),
                 naive_links_and_formulas(&body, &code, &candidates, &spans)
             );
         });

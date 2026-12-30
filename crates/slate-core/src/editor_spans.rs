@@ -123,9 +123,9 @@ impl EditorSpan {
 /// coverage scheme: higher-priority spans win, and any span that
 /// intersects an already-accepted one is dropped — so a `#tag` inside a
 /// fenced code block, or any token inside a `%%comment%%`, is not
-/// separately highlighted. Wikilinks and citations already arrive
-/// code-suppressed from their canonical extractors; the tag/comment
-/// scanners rely on this sweep for the same suppression.
+/// separately highlighted. Wikilinks, citations and comments already arrive
+/// code-suppressed from their canonical extractors; the tag scanner relies on
+/// this sweep for the same suppression.
 ///
 /// `Link`, `Image`, and `BlockQuote` are semantic overlays (#747). Both
 /// native palettes leave them uncoloured. Adding them after the visual
@@ -143,23 +143,17 @@ pub fn highlight_spans(source: &str) -> Vec<EditorSpan> {
     // produces spurious structure spans (Heading/CodeFence) over the YAML;
     // the overlap sweep masks them — and any tag/comment the scanners find
     // inside frontmatter — beneath this Frontmatter span.
-    let fm_end = source.len() - crate::frontmatter::body_after_frontmatter(source).len();
-    if fm_end > 0 {
-        spans.push(EditorSpan {
-            start_byte: 0,
-            end_byte: fm_end as u32,
-            kind: EditorSpanKind::Frontmatter,
-        });
-    }
+    spans.extend(frontmatter_span(source));
     let BodySpans {
         wikilinks,
         citations,
+        tags,
+        comments,
         formulas,
     } = BodySpans::of(source);
     spans.extend(wikilinks);
     spans.extend(citations);
-    spans.extend(scan_tags(source));
-    let comments = scan_comments(source, &spans);
+    spans.extend(tags);
     spans.extend(comments.iter().cloned());
     let mut resolved = resolve_overlaps(source, spans);
     let opaque = SemanticOpaqueRanges::new(&resolved, &comments, &formulas);
@@ -171,6 +165,42 @@ pub fn highlight_spans(source: &str) -> Vec<EditorSpan> {
     append_code_overlays(&mut resolved, code);
     resolved.sort_by_key(|s| s.start_byte);
     resolved
+}
+
+/// The byte ranges of a note's inline `#tag`s, in order, for the tag index.
+///
+/// These are the [`EditorSpanKind::Tag`]s of [`highlight_spans`], and those in
+/// headings: the editor paints a heading as one span, over the tags in it.
+pub(crate) fn inline_tags(source: &str) -> Vec<std::ops::Range<usize>> {
+    let body = BodySpans::of(source);
+    if body.tags.is_empty() {
+        return Vec::new();
+    }
+    // Only the body: read as Markdown, the properties can open a code block.
+    let body_text = crate::frontmatter::body_after_frontmatter(source);
+    let body_start = (source.len() - body_text.len()) as u32;
+    let mut spans = markdown_spans(body_text);
+    spans.retain_mut(|span| {
+        span.start_byte += body_start;
+        span.end_byte += body_start;
+        matches!(
+            span.kind,
+            EditorSpanKind::InlineCode | EditorSpanKind::CodeFence
+        )
+    });
+    for more in [body.wikilinks, body.citations, body.tags, body.comments] {
+        spans.extend(more);
+    }
+    resolve_overlaps(source, spans)
+        .into_iter()
+        .filter(|span| span.kind == EditorSpanKind::Tag)
+        .map(|span| span.start_byte as usize..span.end_byte as usize)
+        .collect()
+}
+
+fn frontmatter_span(source: &str) -> Option<EditorSpan> {
+    let end = source.len() - crate::frontmatter::body_after_frontmatter(source).len();
+    (end > 0).then(|| EditorSpan::new(0..end, EditorSpanKind::Frontmatter))
 }
 
 /// Result of a range-scoped re-highlight (#379). `spans` are in
@@ -386,9 +416,12 @@ pub(crate) fn highlight_window(
         return None;
     }
     // A `$$` block can cross blank lines, as a fence can, and nothing in it is
-    // a link or a citation (#2308). That matters to a window that has one of
-    // their openers, and to one with a `$$`, which can hide the links far below.
-    let can_matter = window_text.contains("$$") || window_text.contains(['[', '<', '@']);
+    // a link, a citation or a tag (#2308, #2313). That matters to a window that
+    // has one of their openers, and to one with a `$$`, which can hide the
+    // links far below. (The `#` of a heading begins no tag.)
+    let can_matter = window_text.contains("$$")
+        || window_text.contains(['[', '<', '@'])
+        || !scan_tags(window_text, &[]).is_empty();
     if can_matter
         && (raw_structure.formula_marker_on_both_sides(win_start)
             || raw_structure.formula_marker_on_both_sides(win_end))
@@ -1337,10 +1370,13 @@ fn raw_structure_and_code(source: &str) -> (Vec<EditorSpan>, Vec<EditorSpan>) {
 /// [`BodyLinks`](crate::links::BodyLinks) feeds both scanners (#388), so code
 /// and formulas suppress wikilinks and citations alike. Same output as
 /// `extract_links` and `extract_citations`, pinned by the
-/// `consolidated_matches_reference` proptest.
+/// `consolidated_matches_reference` proptest. Tags and comments go by the same
+/// reading of the body (#2313).
 struct BodySpans {
     wikilinks: Vec<EditorSpan>,
     citations: Vec<EditorSpan>,
+    tags: Vec<EditorSpan>,
+    comments: Vec<EditorSpan>,
     formulas: Vec<(u32, u32)>,
 }
 
@@ -1356,6 +1392,21 @@ impl BodySpans {
                 end_byte: shift(c.byte_offset as usize + c.raw.len()),
                 kind: EditorSpanKind::Citation,
             })
+            .collect();
+        let span = |(start, end), kind| EditorSpan {
+            start_byte: shift(start),
+            end_byte: shift(end),
+            kind,
+        };
+        let tags = scan_tags(body, &links.ranges_without_tags())
+            .into_iter()
+            .map(|range| span(range, EditorSpanKind::Tag))
+            .collect();
+        let comments = links
+            .comments(body)
+            .ranges
+            .into_iter()
+            .map(|range| span(range, EditorSpanKind::Comment))
             .collect();
         let formulas = links
             .formulas
@@ -1378,6 +1429,8 @@ impl BodySpans {
         Self {
             wikilinks,
             citations,
+            tags,
+            comments,
             formulas,
         }
     }
@@ -1426,76 +1479,45 @@ fn citation_spans(source: &str) -> Vec<EditorSpan> {
 
 /// Scan inline `#tag`s: `#` + ASCII letter + Unicode word chars / `-` /
 /// `/`, not preceded by a word char or another `#` (so `# heading`,
-/// `##`, `word#x`, and `café#x` don't match). Mirrors the Swift
-/// `(?<![\w#])#[A-Za-z][\w/-]*` with Unicode-aware `\w` (#385) — Rust's
-/// `regex` has no lookbehind, so the guard is explicit, and we iterate
-/// chars (not bytes) so non-ASCII tag bodies aren't truncated and a
-/// non-ASCII preceding letter still suppresses the match. Suppression
-/// inside code/comments is handled by the overlap sweep, not here.
-fn scan_tags(source: &str) -> Vec<EditorSpan> {
-    let chars: Vec<(usize, char)> = source.char_indices().collect();
+/// `##`, `word#x`, and `café#x` don't match), and not escaped (`\#x`).
+/// Mirrors the Swift `(?<![\w#])#[A-Za-z][\w/-]*` with Unicode-aware `\w`
+/// (#385), so it goes by chars, not bytes.
+///
+/// No tag begins in `excluded` (links' addresses, HTML and formulas: sorted
+/// and disjoint) or in a bare address (`https://e.org/#part`). Suppression
+/// inside code and comments is handled by the overlap sweep, not here.
+fn scan_tags(body: &str, excluded: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut excluded = crate::forward_scan::RangeCursor::new(excluded);
     let mut out = Vec::new();
-    let mut k = 0;
-    while k < chars.len() {
-        let (idx, c) = chars[k];
-        if c == '#' {
-            let prev_ok = k == 0 || {
-                let p = chars[k - 1].1;
-                !(is_word_char(p) || p == '#')
-            };
-            // First tag char must be an ASCII letter (Swift `[A-Za-z]`).
-            let first_ok = matches!(chars.get(k + 1), Some(&(_, fc)) if fc.is_ascii_alphabetic());
-            if prev_ok && first_ok {
-                let mut j = k + 1;
-                while j < chars.len() && is_tag_char(chars[j].1) {
-                    j += 1;
-                }
-                let end = chars.get(j).map_or(source.len(), |&(b, _)| b);
-                out.push(EditorSpan {
-                    start_byte: idx as u32,
-                    end_byte: end as u32,
-                    kind: EditorSpanKind::Tag,
-                });
-                k = j;
-                continue;
-            }
-        }
-        k += 1;
-    }
-    out
-}
-
-/// Scan terminated `%% … %%` comments using the existing paint precedence:
-/// frontmatter/fenced code > comments > inline code. Skip literal openers
-/// BEFORE pairing; otherwise a marker in a fence steals a later real opener.
-/// Once a comment begins, its next lexical marker closes it, even across a
-/// raw Markdown fence. Both paint and semantic coverage use these same spans.
-fn scan_comments(source: &str, structure: &[EditorSpan]) -> Vec<EditorSpan> {
-    // Frontmatter is a prefix. Any raw fence intersecting it is discarded
-    // by paint precedence, including a spurious fence extending into the body.
-    let frontmatter_end = structure
-        .iter()
-        .find(|span| span.kind == EditorSpanKind::Frontmatter)
-        .map_or(0, |span| span.end_byte);
-    let literal = SemanticOpaqueRanges::merge(structure.iter().filter_map(|span| {
-        (span.kind == EditorSpanKind::Frontmatter
-            || span.kind == EditorSpanKind::CodeFence && span.start_byte >= frontmatter_end)
-            .then_some((span.start_byte, span.end_byte))
-    }));
-    let mut markers = source.match_indices("%%").map(|(at, _)| at);
-    let mut out = Vec::new();
-    while let Some(start) = markers.next() {
-        if SemanticOpaqueRanges::contains(&literal, start as u32) {
+    let mut previous = ' ';
+    let mut in_address = false;
+    let mut tag_end = 0;
+    for (at, c) in body.char_indices() {
+        let before = std::mem::replace(&mut previous, c);
+        if at < tag_end {
             continue;
         }
-        let Some(close) = markers.next() else {
-            break;
-        };
-        out.push(EditorSpan {
-            start_byte: start as u32,
-            end_byte: (close + 2) as u32,
-            kind: EditorSpanKind::Comment,
-        });
+        if excluded.contains(at) || c.is_whitespace() || c == '<' {
+            in_address = false;
+            continue;
+        }
+        let rest = &body[at..];
+        in_address |= c == ':' && before.is_ascii_alphanumeric() && rest.starts_with("://")
+            || c == 'w' && !is_word_char(before) && rest.starts_with("www.");
+        if c != '#'
+            || in_address
+            || is_word_char(before)
+            || before == '#'
+            || !rest[1..].starts_with(|first: char| first.is_ascii_alphabetic())
+            || crate::links::is_escaped_at(body.as_bytes(), at)
+        {
+            continue;
+        }
+        let length = rest[1..]
+            .find(|c| !is_tag_char(c))
+            .map_or(rest.len(), |end| end + 1);
+        tag_end = at + length;
+        out.push((at, tag_end));
     }
     out
 }
@@ -1724,9 +1746,13 @@ fn highlight_spans_reference(source: &str) -> Vec<EditorSpan> {
     }
     spans.extend(wikilink_spans(source));
     spans.extend(citation_spans(source));
-    spans.extend(scan_tags(source));
-    let formulas = BodySpans::of(source).formulas;
-    let comments = scan_comments(source, &spans);
+    let BodySpans {
+        tags,
+        comments,
+        formulas,
+        ..
+    } = BodySpans::of(source);
+    spans.extend(tags);
     spans.extend(comments.iter().cloned());
     let mut resolved = resolve_overlaps(source, spans);
     let opaque = SemanticOpaqueRanges::new(&resolved, &comments, &formulas);
@@ -2318,7 +2344,6 @@ mod tests {
     fn comment_precedence_and_pairing_share_one_opaque_model() {
         for source in [
             "%% ` %%\n%% ` [hidden](x) %%\n\n[visible](y)\n",
-            "`%%` [hidden](x) %%\n\n[visible](y)\n",
             "```\n%% literal\n```\n\n%%\n\n[hidden](x) ![hidden image](x)\n\n> hidden quote\n\n%%\n\n[visible](y)\n",
             "---\ntitle: '%% literal'\n---\n\n%%\n\n[hidden](x)\n\n%%\n\n[visible](y)\n",
             "~~~\n%% literal\n~~~\n\n%%\n\n[hidden](x)\n\n%%\n\n[visible](y)\n",
@@ -2350,6 +2375,145 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// #2313, plan 48 §3.1: what begins first wins. Each `hidden` is in a
+    /// comment and no `visible` is, by Obsidian's reading view too, except
+    /// where a note says otherwise.
+    #[test]
+    fn a_comment_and_code_or_a_formula_go_by_what_begins_first() {
+        for source in [
+            // The two notes of the issue. The second shows what is hidden to
+            // the end of the fence: see `unclear_from` in `comments.rs`.
+            "Use `%%` here. %%hidden%% visible.",
+            "%%\n```mermaid\nhidden\n%% visible\nA-->B\n```\nvisible\n%%\nvisible\n",
+            "Take $a %% b$ here. %%hidden%% visible.",
+            "`%%` [visible](x) %%\n\n[visible](y)\n",
+            "Use `%%` for [[visible]] and `%%` again.\n",
+            "`a %%` visible `b` %% hidden %% visible\n",
+            "$$\na %% b\n\nc\n$$\n\n%% hidden %% visible\n",
+            // Once a comment is open, a backtick or `$` in it means nothing.
+            "%% hidden ` %% visible ` visible",
+            "%% hidden $a %% visible b$ visible",
+            "%% hidden ` %% visible\n%% hidden ` %% visible\n",
+            "%% hidden `b` $c$ %% visible `%%` visible %% hidden %% visible\n",
+            // So what follows the comment is read afresh.
+            "%% hidden ` %% visible `%%` visible %% hidden %% visible\n",
+            "%% hidden ` %% visible\nvisible `%%` visible %% hidden %% visible\n",
+            "%% hidden ` %% visible\n\nvisible `%%` visible %% hidden %% visible\n",
+            "- %% hidden ` %% visible\n- visible `%%` visible %% hidden %% visible\n",
+            "%% hidden `` %% visible ``%% ` `` visible %% hidden %% visible\n",
+            "%% hidden $x %% visible $%%$ visible %% hidden %% visible\n",
+            "%% hidden $x %% visible $%% hidden %%$5 visible\n",
+            "%% hidden $$ %% visible $$a %% b$$ visible %% hidden %% visible\n",
+            "%% hidden ` %% visible \\` %% hidden ` %% visible\n",
+            // A `%%` in a code block opens nothing, and closes a comment.
+            "```\n%% visible\n```\n%% hidden %% visible\n",
+            "%%\nhidden\n```\nhidden %%\nvisible\n```\nvisible\n",
+            // Lines: Obsidian's reading view shows all of the first note.
+            "visible %% hidden\nhidden %% visible\n",
+            "> %% hidden\n> hidden %% visible\n",
+            "- %% hidden\n  hidden %% visible\n",
+            "visible\n%%\nhidden\n%%\nvisible\n",
+            "---\nkey: '`%%'\n---\n`%%` visible %% hidden %% visible\n",
+        ] {
+            for source in [source.to_owned(), source.replace('\n', "\r\n")] {
+                let spans = highlight_spans(&source);
+                let in_comment = |at: usize| {
+                    spans.iter().any(|s| {
+                        s.kind == EditorSpanKind::Comment
+                            && (s.start_byte as usize) <= at
+                            && at < s.end_byte as usize
+                    })
+                };
+                // Code keeps its color inside a comment.
+                let in_fence = |at: usize| {
+                    spans.iter().any(|s| {
+                        s.kind == EditorSpanKind::CodeFence
+                            && (s.start_byte as usize) <= at
+                            && at < s.end_byte as usize
+                    })
+                };
+                for (at, _) in source.match_indices("hidden") {
+                    assert!(
+                        in_comment(at) || in_fence(at),
+                        "byte {at} shows in {source:?}: {spans:?}"
+                    );
+                }
+                for (at, _) in source.match_indices("visible") {
+                    assert!(
+                        !in_comment(at),
+                        "byte {at} is hidden in {source:?}: {spans:?}"
+                    );
+                }
+                let buffer = crate::doc_buffer::DocBufferState::new(&source);
+                for (at, _) in source.char_indices() {
+                    assert_ranged_matches_whole(&source, at..at + 1);
+                    assert_eq!(
+                        buffer.highlight_in_range(at, at + 1),
+                        highlight_spans_in_range(&source, at..at + 1)
+                    );
+                }
+            }
+        }
+    }
+
+    /// Plan 48 §2 point 7: the address of a link is no tag. Every `#no` below
+    /// was one until now, and Obsidian lists none of them.
+    #[test]
+    fn a_link_address_html_or_a_formula_holds_no_tag() {
+        for source in [
+            "[x](#no) #yes\n",
+            "[x](a.md#no) [x](<a #no.md>) #yes\n",
+            "[x](https://e.org \"#no\") [x](https://e.org 'a #no') #yes\n",
+            "[[#no]] [[#no|#no]] [[ #no ]] ![[#no]] [[^id|#no]] #yes\n",
+            // `[[#yes ` is text: the link is the one that names a note.
+            "[[#yes [[Note]] #yes\n",
+            "<https://e.org/#no> #yes\n",
+            "https://e.org/#no (https://e.org/a/#no) www.e.org/#no #yes\n",
+            "<span title=\"#no\">#yes</span> <!-- #no --> #yes\n",
+            "<div class=\"#no\">\n#no\n</div>\n\n#yes\n",
+            "<!--\n#no\n\n#no\n-->\n\n#yes\n",
+            "$a #no$ #yes $$b #no$$ #yes\n",
+            "$$\na #no\n\nb #no\n$$\n\n#yes\n",
+            "[x][#no] [#yes][#no]\n\n[#no]: https://e.org/#no \"#no\"\n\n#yes\n",
+            "[![#yes](i.png#no)](https://e.org/#no \"#no\") #yes\n",
+            "[a #yes](u) [#yes](u) [*#yes* #yes](u) #yes\n",
+            "[a https://e.org/#no #yes](https://e.org)#yes\n",
+            "[a `#no` #yes](u#no) #yes\n",
+            "\\#no \\\\#yes a \\[[#yes]] #yes\n",
+            "(#yes) [a #yes] *#yes* https://e.org #yes\n",
+            "[x]( #yes\n",
+        ] {
+            for source in [source.to_owned(), source.replace('\n', "\r\n")] {
+                let spans = highlight_spans(&source);
+                let tags = spans.iter().filter(|s| s.kind == EditorSpanKind::Tag);
+                let found: Vec<_> = tags
+                    .map(|s| (s.start_byte as usize, slice(&source, s)))
+                    .collect();
+                let real: Vec<_> = source.match_indices("#yes").collect();
+                assert_eq!(found, real, "source: {source:?}");
+                for (at, _) in source.char_indices() {
+                    assert_ranged_matches_whole(&source, at..at + 1);
+                }
+            }
+        }
+    }
+
+    /// A `$$` block can cross blank lines, so the window needs the whole note
+    /// to know that a tag in it is no tag.
+    #[test]
+    fn a_tag_in_a_formula_block_far_from_its_marks_is_no_tag() {
+        let source = "$$\na\n\nb #no c\n\nd\n$$\n\n#yes\n";
+        let at = source.find("#no").unwrap();
+        let ranged = highlight_spans_in_range(source, at..at + 1);
+        assert!(
+            !ranged
+                .spans
+                .iter()
+                .any(|s| s.kind == EditorSpanKind::Tag && s.start_byte < 20)
+        );
+        assert_ranged_matches_whole(source, at..at + 1);
     }
 
     #[test]
@@ -2599,6 +2763,7 @@ mod tests {
             "%% c %%",
             "$$",
             "$[[no]] [@no] [f](x)$ and [`@no`; @k]",
+            "a #tag `#no` [[N|#no]] %% #no `",
         ];
         let mut docs = 0usize;
         for &a in &alphabet {
@@ -2610,6 +2775,21 @@ mod tests {
                         highlight_spans_reference(&doc),
                         "fused != reference for {doc:?}"
                     );
+                    let spans = highlight_spans(&doc);
+                    let mut tags = inline_tags(&doc);
+                    tags.retain(|tag| {
+                        !spans.iter().any(|span| {
+                            matches!(span.kind, EditorSpanKind::Heading(_))
+                                && span.start_byte as usize <= tag.start
+                                && tag.end <= span.end_byte as usize
+                        })
+                    });
+                    let painted: Vec<_> = spans
+                        .iter()
+                        .filter(|span| span.kind == EditorSpanKind::Tag)
+                        .map(|span| span.start_byte as usize..span.end_byte as usize)
+                        .collect();
+                    assert_eq!(tags, painted, "tags of {doc:?}");
                     docs += 1;
                 }
             }
@@ -3960,8 +4140,8 @@ mod redteam_reconvergence {
     /// Lines rich in `%%` comment shapes — including multi-line comments whose
     /// `%%` delimiters sit on their own lines *spanning blank lines*, so the
     /// highlight window can open strictly INSIDE a comment whose delimiters are
-    /// outside it (the residual whole-doc `scan_comments` fallback #407 Part 3
-    /// replaces with the incremental index). Mixed with prose / fences / blanks
+    /// outside it (the residual whole-doc comment search that #407 Part 3
+    /// replaced with the incremental index). Mixed with prose / fences / blanks
     /// so some windows land inside a comment and some outside.
     fn comment_heavy_line() -> impl Strategy<Value = String> {
         prop_oneof![
@@ -3980,6 +4160,14 @@ mod redteam_reconvergence {
             1 => Just("```".to_string()),
             1 => Just("```rust".to_string()),
             1 => Just("> quote %% q %%".to_string()),
+            // #2313: what begins first wins, between a comment and these.
+            2 => Just("`%%` [[L]] #tag `%%`".to_string()),
+            1 => Just("%% a ` %% [[L]] ` #tag".to_string()),
+            1 => Just("$a %% b$ #tag".to_string()),
+            1 => Just("%% $a %% b$ [@k]".to_string()),
+            1 => Just("a ` b".to_string()),
+            1 => Just("$$".to_string()),
+            1 => Just("[x](#no) [[#no]] <b id=\"#no\"> #tag".to_string()),
         ]
     }
 
@@ -4004,6 +4192,11 @@ mod redteam_reconvergence {
             Just("%".to_string()),
             Just("%%".to_string()),
             Just("%% c %%".to_string()),
+            Just("`".to_string()),
+            Just("$".to_string()),
+            Just("$$".to_string()),
+            Just("`%%`".to_string()),
+            Just("#t".to_string()),
             Just("\n%%\n".to_string()),
             Just("%%\n\nbody\n\n%%".to_string()),
             Just("x".to_string()),
@@ -4570,6 +4763,8 @@ mod redteam_reconvergence {
             2 => Just("$[[C]]$ [f](x) $".to_string()),
             2 => Just("[[a$b]] and [c](d$e)".to_string()),
             2 => Just("`$$` [@k] \\$$".to_string()),
+            2 => Just("#tag %% $ %% #tag".to_string()),
+            1 => Just("#tag".to_string()),
             3 => Just("prose [[L]] and [@k]".to_string()),
             2 => Just("<https://e.org/a> plain".to_string()),
             2 => Just("plain".to_string()),

@@ -59,6 +59,11 @@ impl<'a> RangeCursor<'a> {
 
     /// `at` must never go down between calls.
     pub(crate) fn contains(&mut self, at: usize) -> bool {
+        self.holding(at).is_some()
+    }
+
+    /// The range that holds `at`, which must never go down between calls.
+    pub(crate) fn holding(&mut self, at: usize) -> Option<(usize, usize)> {
         add_steps(1);
         while let [(_, end), rest @ ..] = self.ahead
             && *end <= at
@@ -66,7 +71,10 @@ impl<'a> RangeCursor<'a> {
             add_steps(1);
             self.ahead = rest;
         }
-        self.ahead.first().is_some_and(|&(start, _)| start <= at)
+        self.ahead
+            .first()
+            .copied()
+            .filter(|&(start, _)| start <= at)
     }
 }
 

@@ -140,7 +140,11 @@ and closes on a later line also sets `unclear_from`, at its opening `%%`.
 Stylus and export then hide the later comment in the last row too. The cost:
 in Slate itself a stray `%%` still pairs with the next one, as today.
 
-Not tried yet: `unclear_from` itself.
+**After a comment, the text is read afresh** to the end of its paragraph or
+list item, as if the comment were plain. A backtick or `$` in the comment
+pairs with nothing after it. Obsidian's reading view does the same. Links and
+citations do not do this yet: what the parser takes for code there still holds
+none, as before (NS-4).
 
 ### 3.2 Taken here unless the owner objects
 
@@ -184,9 +188,9 @@ no reindex.
 
 ### NS-2: nothing in code or a formula is a link, citation or block id (closes #2308, #2309)
 
-Built on 2026-12-29, not merged. The owner added two of Obsidian's rules for
-block ids that day: an id on a heading is a block id, and the last of two equal
-ids wins.
+Built on 2026-12-29, on `main` since b676e092. The owner added two of
+Obsidian's rules for block ids that day: an id on a heading is a block id, and
+the last of two equal ids wins.
 
 - One internal type, `BodyLinks` in `links.rs`, gives the literal ranges: code
   blocks, inline code, formulas by §3.2. The extractors and the highlighter
@@ -234,22 +238,36 @@ ids wins.
 
 ### NS-3: comments and tags follow one rule (closes #2313)
 
-Follows the rule in §3.1.
+Built on 2026-12-29, not merged. It follows the rule in §3.1.
 
-- The new pairing in `scan_comments`, with the unclear place.
+- A new module, `comments.rs`, pairs the marks and finds the unclear place.
+  `scan_comments` is gone. A list mark counts as such with its checkbox too, so
+  `- [ ] %%` may close on a later line. `# %%` may not.
 - No tag in a link's address or title, an autolink, an HTML tag, a formula,
-  or `[[#Part]]`. `[a #b](u)` keeps its tag.
-- The reading view has its own parse of Markdown links, and still shows
-  `$[f](x)$` as a link. The index has none since NS-2, so it is read as
-  unresolved. Make it plain text here, before the VoiceOver pass.
-- **Reindex** for the tag tables, in one migration.
-- **Tests.** Every note in §3.1, with CRLF too, and the unclear place for a
-  code block and for a comment that opens after text. The window comparison and the
-  `CommentIndex` checks with backticks and `$` next to `%%`. The tag index
-  and the reading view for §2 point 2.
+  or `[[#Part]]`. `[a #b](u)` keeps its tag. Checked in Obsidian and added: no
+  tag in a whole HTML block, a link's definition (`[r]: u#x`), a bare address
+  (`https://e.org/#x`), or after a backslash (`\#x`).
+- **In the reading view,** `$[f](x)$` is plain text now, as in the index, which
+  has had no such link since NS-2.
+- **Fixed with it:** a tag in a heading was in no tag list, because the editor
+  colors the heading over it. Obsidian lists it. The index has its own function
+  now, `inline_tags`. The colors do not change. It also reads the note without
+  its properties, so three backticks there no longer turn code into tags.
+- **Reindex:** migration 044, as 043.
+- **Tests.** Every note in §3.1, with CRLF too, and the unclear place. The
+  pairing against a simple version that asks the parser again after each
+  comment, on all short notes. The window comparison and the `CommentIndex`
+  checks with backticks, `$` and tags next to `%%`. The tag index and the
+  reading view for §2 point 2.
+- **Cost.** None that can be measured, on a key press or a whole note.
 - **VoiceOver:** text that was plain becomes a link in the reading view, and
   links in formulas become plain, so a short pass on such notes, with the
   phrases in the PR.
+- **Deferred:** the editor's colors still come from reading the properties as
+  Markdown. Three backticks at the start of a line there, also in a block of
+  text (`k: |`), take the code colors from the note's body. It was so before.
+  The fix is in how `DocBufferState` keeps the structure of the note while
+  typing.
 
 ### NS-4: the public function (closes #2323)
 
@@ -303,7 +321,7 @@ Stylus's specs 1, 5 and 6, and the first parts of 3, 7 and 10, do not wait.
 |---|---|
 | A formula rule that is too wide drops real links, and a rename then misses them | The rule of §3.2, and the rename test in NS-2 |
 | The highlighted window goes stale after a distant `$$` or `%%` | The fallback in NS-2, and the comparison tests |
-| Two updates each reindex the vault once | Accepted. Slate has no release yet |
+| Two updates (NS-2, NS-3) each reindex the vault once | Accepted. Slate has no release yet |
 | Private text is shown where a comment's end is unclear | `unclear_from`, and each consumer hides more |
 | Each PR touches `crates/`, so each runs the whole Windows lane | Four PRs and no more; batch the pushes |
 
@@ -315,6 +333,8 @@ Stylus's specs 1, 5 and 6, and the first parts of 3, 7 and 10, do not wait.
 - `[[#Part]]` as a working link in Slate's own reading view.
 - Places where Obsidian and Slate still differ, found on the way:
   - A tag in a comment is listed by Obsidian, not by Slate.
+  - Obsidian takes no tag right after punctuation, as in `(#a)`, `"#a"` or
+    `-#a`, and none in the text of an image. Slate takes both.
   - Obsidian compares block ids without regard to case: of `^Base` and then
     `^base`, only the second counts. To Slate they are two ids.
   - An id on its own line after a blank line, or right under a heading, names

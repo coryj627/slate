@@ -20,11 +20,10 @@
 //!
 //! ## Reuse, never re-derive
 //!
-//! The inline set comes from [`crate::editor_spans::highlight_spans`]
-//! filtered to [`EditorSpanKind::Tag`] — NOT from the raw tag scanner.
-//! `highlight_spans` runs the overlap sweep that suppresses `#tag`
-//! tokens inside code fences, inline code, `%%comments%%`, and
-//! frontmatter. Calling the scanner directly would reintroduce a
+//! The inline set comes from `editor_spans::inline_tags` — NOT from the
+//! raw tag scanner. `inline_tags` runs the overlap sweep that suppresses
+//! `#tag` tokens inside code fences, inline code, `%%comments%%`, and
+//! frontmatter, and keeps those in headings, which the editor paints over. Calling the scanner directly would reintroduce a
 //! second classifier that skips that suppression, so a `#tag` written
 //! inside a code block would leak into search. The frontmatter set
 //! comes from [`crate::frontmatter::extract_frontmatter`], the same
@@ -40,7 +39,7 @@ use std::collections::{BTreeSet, HashSet};
 use yaml_rust2::Yaml;
 
 use crate::VaultError;
-use crate::editor_spans::{EditorSpanKind, highlight_spans};
+use crate::editor_spans::inline_tags;
 use crate::frontmatter::{PropertyValue, extract_frontmatter_with_root};
 
 /// Atomically replace both tag projections for `file_id` from one parse of
@@ -146,21 +145,14 @@ fn collect_tag_projections(source: &str) -> TagProjections {
     let mut dql_seen = HashSet::new();
 
     // Dataview appends metadata-cache inline tags before frontmatter tags.
-    // highlight_spans is source-ordered and already suppresses frontmatter,
+    // inline_tags is source-ordered and already suppresses frontmatter,
     // code spans/fences, and comments.
-    for span in highlight_spans(source) {
-        if span.kind != EditorSpanKind::Tag {
-            continue;
+    for range in inline_tags(source) {
+        let raw = &source[range];
+        if let Some(tag) = normalize_tag(raw) {
+            projections.native.insert(tag);
         }
-        let start = span.start_byte as usize;
-        let end = span.end_byte as usize;
-        if end <= source.len() && start <= end {
-            let raw = &source[start..end];
-            if let Some(tag) = normalize_tag(raw) {
-                projections.native.insert(tag);
-            }
-            push_dql_tag_tokens(raw, &mut projections.dql_raw, &mut dql_seen);
-        }
+        push_dql_tag_tokens(raw, &mut projections.dql_raw, &mut dql_seen);
     }
 
     // Parse frontmatter once. Native behavior deliberately accepts every
@@ -327,10 +319,35 @@ mod tests {
 
     #[test]
     fn suppresses_tags_in_code_and_comments() {
-        // The highlight_spans overlap sweep masks these; collecting via
+        // The inline_tags overlap sweep masks these; collecting via
         // that path (not the raw scanner) inherits the suppression.
         let src = "```\n#nottag\n```\n%% #alsonot %%\n`#inlinecode` #real\n";
         assert_eq!(tags_for(src), vec!["real"]);
+    }
+
+    /// #2313: a `%%` in inline code opens no comment. Until now the tag
+    /// between two of them was lost, and the address of a link was a tag.
+    #[test]
+    fn tags_follow_the_comment_rule_and_leave_out_link_addresses() {
+        let src = "Use `%%` for #lost and `%%` again. %% #hidden %%\n\n[x](#part) [[#Part]]\n";
+        assert_eq!(tags_for(src), vec!["lost"]);
+        assert_eq!(raw_tags_for(src), vec!["lost"]);
+    }
+
+    /// The editor paints a heading as one span, over the tags in it. They are
+    /// tags all the same, in Obsidian and in the reading view.
+    #[test]
+    fn a_tag_in_a_heading_is_indexed() {
+        let src = "# Plan #work\n\nTitle #area/home\n===\n\n## `#code` %% #hid %% [[N|#al]] #x\n";
+        assert_eq!(tags_for(src), vec!["area/home", "work", "x"]);
+        assert_eq!(raw_tags_for(src), vec!["work", "area/home", "x"]);
+    }
+
+    /// Three backticks in the properties open no code block in the note.
+    #[test]
+    fn backticks_in_the_properties_do_not_reach_the_tags() {
+        let src = "---\nk: |\n  ```\n---\n`#code` #x\n";
+        assert_eq!(tags_for(src), vec!["x"]);
     }
 
     #[test]
