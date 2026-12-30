@@ -265,6 +265,10 @@ const MIGRATIONS: &[Migration] = &[
         description: "tags: reindex by the reading of note_syntax (#2323)",
         sql: include_str!("../migrations/045_reindex_tags_by_note_syntax.sql"),
     },
+    Migration {
+        description: "links: reindex links, citations and block ids by the reading of note_syntax",
+        sql: include_str!("../migrations/046_reindex_links_by_note_syntax.sql"),
+    },
 ];
 
 /// Open or create a SQLite database at `path` with Slate's standard PRAGMAs.
@@ -1405,7 +1409,7 @@ mod tests {
                  SELECT id, 1, 'Κόσμος', 'wikilink', 0, 0, '', 0, 1 FROM files WHERE path = 'src.md';",
         )
         .expect("rows under the old fold");
-        assert_eq!(migrate(&mut conn).expect("migrate"), 45);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 46);
 
         let integrity: String = conn
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -1728,6 +1732,32 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (-1, "part".to_string()), "migration {version}");
+    }
+
+    /// Migration 046: every note is read again for its links, citations and block
+    /// ids. The old rows stay until then.
+    #[test]
+    fn migration_046_forces_a_reindex_and_keeps_the_links_until_then() {
+        let mut conn = fresh_db();
+        migrate_up_to(&mut conn, 45).expect("freeze at schema 45");
+        conn.execute_batch(
+            "INSERT INTO files (path, name, extension, size_bytes, mtime_ms, content_hash,
+                 parser_version, indexed_at_ms, is_markdown)
+             VALUES ('n.md', 'n.md', 'md', 17, 1, 'hash', 1, 1, 1);
+             INSERT INTO links (source_file_id, ordinal, target_raw, kind, is_embed, is_external,
+                 snippet, span_start, span_end)
+             SELECT id, 0, 'part', 'wikilink', 0, 0, '', 0, 8 FROM files;",
+        )
+        .unwrap();
+        migrate_up_to(&mut conn, 46).unwrap();
+        let row: (i64, String) = conn
+            .query_row(
+                "SELECT size_bytes, target_raw FROM files JOIN links ON source_file_id = files.id",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (-1, "part".to_string()));
     }
 
     #[test]
@@ -2708,11 +2738,11 @@ mod tests {
     /// #1426: migration 041 adds the two partial indexes over the folded
     /// targets of dangling links — an exact target by its path, a bare
     /// name by its name. Migration 042 (#1705) rebuilds both from the same
-    /// text, so the text holds at the latest schema, 45.
+    /// text, so the text holds at the latest schema, 46.
     #[test]
     fn migration_041_adds_the_folded_target_indexes() {
         let mut conn = fresh_db();
-        assert_eq!(migrate(&mut conn).expect("migrate"), 45);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 46);
         for (index, function) in [
             ("idx_links_target_path_fold", "slate_link_target_path"),
             ("idx_links_target_name_fold", "slate_link_target_name"),

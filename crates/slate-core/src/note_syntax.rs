@@ -31,10 +31,10 @@
 //!
 //! ## Where the index differs
 //!
-//! `extract_links` and `extract_blocks` also give what is in a comment,
-//! because a rename must reach the links there. And they still take a wikilink
-//! or an id in HTML or in a link's address or title for one, let a backtick in
-//! a comment pair with one after it, and let a citation run into a link.
+//! `extract_links`, `extract_citations` and `extract_blocks` give the same
+//! items, and more: what is in a comment, read by itself, and the links that
+//! run over a comment or into one (`[[Note|text %%c%%]]`). A rename must reach
+//! all of these. Obsidian's index has them too.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -44,7 +44,10 @@ use pulldown_cmark::Options;
 use crate::citations::{CitationReference, scan_citations_between};
 use crate::comments::Comments;
 use crate::forward_scan::RangeCursor;
-use crate::links::{BodyLinks, ParsedBody, ParsedLink, WikilinkScan, join_ranges, spans_of};
+use crate::links::{
+    BodyLinks, MarkdownEventSink, NoopMarkdownEventSink, ParsedBody, ParsedLink, WikilinkScan,
+    join_ranges, spans_of,
+};
 
 /// How the reader's Markdown parser differs from Slate's.
 ///
@@ -233,6 +236,15 @@ pub(crate) fn without_filler(source: &str) -> impl Fn(&str) -> String {
 /// What a comment can hold that pairs with something outside it.
 const PAIRS: [char; 10] = ['`', '$', '[', ']', '(', ')', '<', '\\', '"', '\''];
 
+/// What ends the address of a link, beside a `)`.
+const ENDS_ADDRESS: [char; 5] = [' ', '\t', '\n', '\r', '>'];
+
+/// What can stand before a block on its line: space, and the marks of quotes
+/// and lists.
+const BEFORE_BLOCK: fn(char) -> bool = |c| {
+    c.is_ascii_whitespace() || c.is_ascii_digit() || matches!(c, '>' | '-' | '+' | '*' | '.' | ')')
+};
+
 /// The items of a body, settled, except for the block ids. Every place is one
 /// in the body. Each list is in order.
 pub(crate) struct BodySyntax {
@@ -255,8 +267,18 @@ pub(crate) struct BodySyntax {
 impl BodySyntax {
     /// `more` are parser options beside Slate's own.
     pub(crate) fn of(body: &str, more: Options) -> Self {
-        let (mut parsed, mut scan, comments) = parse_with_comments(body, more);
+        let (parsed, scan, comments) = parse_with_comments(body, more, &mut NoopMarkdownEventSink);
+        Self::settle(body, more, parsed, scan, comments)
+    }
 
+    /// `parsed` and `scan` are those of the body with its comments in it.
+    fn settle(
+        body: &str,
+        more: Options,
+        mut parsed: ParsedBody,
+        mut scan: WikilinkScan,
+        comments: Comments,
+    ) -> Self {
         // Tags and citations are looked for in `text`, where a comment is one
         // plain word.
         let mut text = Cow::Borrowed(body);
@@ -264,7 +286,11 @@ impl BodySyntax {
         let code_blocks = parsed.code_blocks().to_vec();
         if !comments.ranges.is_empty() {
             text = Cow::Owned(fill(body, &comments.ranges, FILLER));
-            let pairs = |&(start, end): &(usize, usize)| body[start..end].contains(PAIRS);
+            let has_address = body.contains("](");
+            let pairs = |&(start, end): &(usize, usize)| {
+                let comment = &body[start..end];
+                comment.contains(PAIRS) || has_address && comment.contains(ENDS_ADDRESS)
+            };
             if comments.ranges.iter().any(pairs) || parsed.has_link_over(&comments.ranges) {
                 let plain = plain_comments(body, &comments.ranges, &code_blocks);
                 parsed = ParsedBody::of_filled(&plain, more);
@@ -317,10 +343,14 @@ impl BodySyntax {
     }
 
     fn where_no_id_is(&self) -> Vec<(usize, usize)> {
+        join_ranges([&self.where_no_id_is_outside(), &self.comments.ranges])
+    }
+
+    /// The same without the comments.
+    fn where_no_id_is_outside(&self) -> Vec<(usize, usize)> {
         let cited: Vec<_> = self.citations.iter().map(citation_range).collect();
         join_ranges([
             &self.not_text,
-            &self.comments.ranges,
             &spans_of(&self.wikilinks),
             &self.links_to_a_part,
             &cited,
@@ -328,8 +358,133 @@ impl BodySyntax {
     }
 }
 
-fn parse_with_comments(body: &str, more: Options) -> (ParsedBody, WikilinkScan, Comments) {
-    let parsed = ParsedBody::of(body, more);
+/// What the index takes from a body: the items of [`BodySyntax`], what is in the
+/// comments, and the links that run over a comment or into one.
+pub(crate) struct IndexSyntax {
+    /// In order. A Markdown link comes before the links in it.
+    pub(crate) links: Vec<ParsedLink>,
+    /// In order.
+    pub(crate) citations: Vec<CitationReference>,
+    /// Sorted and disjoint.
+    pub(crate) where_no_id_is: Vec<(usize, usize)>,
+}
+
+impl IndexSyntax {
+    pub(crate) fn of(body: &str) -> Self {
+        Self::read(body, &mut NoopMarkdownEventSink)
+    }
+
+    /// `sink` sees the Markdown events of the body as it is, comments and all.
+    pub(crate) fn read<S: MarkdownEventSink>(body: &str, sink: &mut S) -> Self {
+        let more = Options::empty();
+        let (parsed, scan, comments) = parse_with_comments(body, more, sink);
+        if comments.ranges.is_empty() {
+            let shown = BodySyntax::settle(body, more, parsed, scan, comments);
+            let where_no_id_is = shown.where_no_id_is_outside();
+            let links = sorted_links([shown.markdown, shown.wikilinks]);
+            return Self {
+                links,
+                citations: shown.citations,
+                where_no_id_is,
+            };
+        }
+
+        let ranges = comments.ranges.clone();
+        let hidden = HiddenSyntax::of(body, &parsed, &ranges);
+        let touches_comment = |link: &ParsedLink| {
+            let comment = ranges.get(ranges.partition_point(|c| c.1 <= link.span_start));
+            comment.is_some_and(|c| link.span_start < c.0 && c.0 < link.span_end)
+        };
+        let mut running_over = parsed.links_where(touches_comment);
+        let shown = BodySyntax::settle(body, more, parsed, scan, comments);
+
+        // A link that begins outside a comment and is none for the editor.
+        let kept = join_ranges([
+            &spans_of(&shown.markdown),
+            &spans_of(&shown.wikilinks),
+            &shown.links_to_a_part,
+        ]);
+        let no_start = join_ranges([&shown.not_text, &ranges]);
+        let more_wikilinks = crate::links::scan_wikilinks(body, &no_start);
+        running_over.extend(more_wikilinks.into_iter().filter(touches_comment));
+        running_over.retain(|link| {
+            let is_free = |ranges: &[(usize, usize)], end: usize| {
+                let next = ranges.partition_point(|r| r.1 <= link.span_start);
+                ranges.get(next).is_none_or(|r| end <= r.0)
+            };
+            is_free(&no_start, link.span_start + 1) && is_free(&kept, link.span_end)
+        });
+
+        let where_no_id_is = join_ranges([&shown.where_no_id_is_outside(), &hidden.where_no_id_is]);
+        let mut citations = shown.citations;
+        citations.extend(hidden.citations);
+        citations.sort_by_key(|citation| citation.byte_offset);
+        let links = sorted_links([
+            shown.markdown,
+            shown.wikilinks,
+            running_over,
+            hidden.links.markdown,
+            hidden.links.wikilinks,
+        ]);
+        Self {
+            links,
+            citations,
+            where_no_id_is,
+        }
+    }
+}
+
+fn sorted_links<const N: usize>(lists: [Vec<ParsedLink>; N]) -> Vec<ParsedLink> {
+    let mut links: Vec<_> = lists.into_iter().flatten().collect();
+    links.sort_by_key(|link| link.span_start);
+    links
+}
+
+/// What is in the comments. An item there ends with its comment.
+struct HiddenSyntax {
+    links: BodyLinks,
+    citations: Vec<CitationReference>,
+    where_no_id_is: Vec<(usize, usize)>,
+}
+
+impl HiddenSyntax {
+    fn of(body: &str, parsed: &ParsedBody, comments: &[(usize, usize)]) -> Self {
+        // The marks count as outside, so that two comments always have a line
+        // end between them.
+        let mark = "%%".len();
+        let mut outside = Vec::with_capacity(comments.len() + 1);
+        let mut at = 0;
+        for &(start, end) in comments {
+            outside.push((at, start + mark));
+            at = end - mark;
+        }
+        outside.push((at, body.len()));
+
+        let text = fill(body, &outside, '\n');
+        let parsed = parsed.in_comments(body, comments);
+        let scan = parsed.scan(&text, &parsed.not_text(&[]));
+        let mut links = BodyLinks::new(parsed, scan);
+        settle_links(&mut links, &[]);
+        let wikilinks = spans_of(&links.wikilinks);
+        let owned = join_ranges([&wikilinks, &links.links_to_a_part]);
+        let walls = join_ranges([&owned, &spans_of(&links.markdown), &outside]);
+        let no_citation = join_ranges([&links.not_text(), &walls]);
+        let citations = scan_citations_between(&text, &no_citation, &walls);
+        let cited: Vec<_> = citations.iter().map(citation_range).collect();
+        Self {
+            where_no_id_is: join_ranges([&links.not_text(), &owned, &cited]),
+            links,
+            citations,
+        }
+    }
+}
+
+fn parse_with_comments<S: MarkdownEventSink>(
+    body: &str,
+    more: Options,
+    sink: &mut S,
+) -> (ParsedBody, WikilinkScan, Comments) {
+    let parsed = ParsedBody::read(body, more, sink);
     let scan = parsed.scan(body, &parsed.not_text(&[]));
     let literal = parsed.literal_ranges(&scan.formulas);
     let comments = Comments::of(body, parsed.code_blocks(), &literal, more);
@@ -343,12 +498,22 @@ pub(crate) fn body_without_comments(body: &str) -> Option<(Vec<(usize, usize)>, 
     if !body.contains("%%") {
         return None;
     }
-    let (parsed, _, Comments { ranges, .. }) = parse_with_comments(body, Options::empty());
+    let (parsed, _, Comments { ranges, .. }) =
+        parse_with_comments(body, Options::empty(), &mut NoopMarkdownEventSink);
     if ranges.is_empty() {
         return None;
     }
     let plain = plain_comments(body, &ranges, parsed.code_blocks());
     Some((ranges, plain))
+}
+
+/// Where the `](` of a Markdown link is. `link` is the whole link. Its text can
+/// hold others, also in code or in a comment. `None` for `[text][label]`.
+pub(crate) fn address_mark(link: &str) -> Option<usize> {
+    let plain = body_without_comments(link).map(|(_, plain)| plain);
+    let parsed = ParsedBody::of(plain.as_deref().unwrap_or(link), Options::empty());
+    let text_end = parsed.text_end_of_link(link)?;
+    Some(text_end + link[text_end..].find("](")?)
 }
 
 /// Of two links that overlap, the one that begins first counts. It may hold the
@@ -466,10 +631,14 @@ fn plain_comments(
     let mut at = 0;
     for &(start, end) in comments {
         let before = &body[at..start];
-        let line = before
-            .rfind(['\n', '\r'])
-            .map(|line_end| &before[line_end..]);
-        can_open_block = line.is_none() && can_open_block || line.unwrap_or(before).contains("```");
+        can_open_block = match before.rfind(['\n', '\r']) {
+            None if at > 0 => can_open_block && !before.contains('`'),
+            line_end => {
+                let line = &before[line_end.unwrap_or(0)..];
+                let fence = line.trim_start_matches(BEFORE_BLOCK);
+                fence.starts_with("```") && !fence.trim_start_matches('`').contains('`')
+            }
+        };
         let comment = &body[start..end];
         let first_line = comment.split(['\n', '\r']).next().unwrap_or(comment);
         if can_open_block && first_line.contains('`') {
@@ -857,6 +1026,25 @@ mod tests {
     }
 
     #[test]
+    fn three_backticks_in_a_line_open_no_block() {
+        for note in ["`@k```%%``%%", "```|`@k%%``%%", "```%%x%%`@k%%``%%"] {
+            let found = read(note);
+            assert!(
+                listed(note, &found).contains(&("citation", "@k")),
+                "{note:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_comment_ends_no_address() {
+        for link in ["[t](<u%%> %%v>)", "[t](u%%a b%%v)", "[t](u%%a\tb%%)"] {
+            let comment = &link[link.find("%%").unwrap()..link.rfind("%%").unwrap() + 2];
+            check(link, &[("link", link), ("comment", comment)]);
+        }
+    }
+
+    #[test]
     fn a_link_says_nothing_of_the_comments_in_it() {
         let link = |note: &str| match read(note).items.swap_remove(0).kind {
             SyntaxKind::MarkdownLink(link) => link,
@@ -959,6 +1147,132 @@ mod tests {
         assert_eq!(
             note_syntax(note, note.len(), NoteDialect::default()),
             NoteSyntax::default()
+        );
+    }
+
+    // --- The index ---
+
+    fn indexed_links(note: &str) -> Vec<&str> {
+        let links = crate::extract_links(note);
+        links
+            .iter()
+            .map(|l| &note[l.span_start..l.span_end])
+            .collect()
+    }
+
+    /// The links are those that Obsidian's own index gives for these notes
+    /// (checked on 2026-12-30), but for a reference link, which it never lists.
+    #[test]
+    fn the_index_lists_the_links_that_obsidian_lists() {
+        for (note, links) in [
+            // HTML and addresses hold none.
+            (
+                r#"A <span title="[[N1]]">w</span> [[N2]] end."#,
+                &["[[N2]]"][..],
+            ),
+            ("A <span>[[N1]]</span> [[N2]] end.", &["[[N1]]", "[[N2]]"]),
+            ("<div>\n[[N1]]\n</div>\n\n[[N2]]", &["[[N2]]"]),
+            (
+                "a <!-- [[N1]] --> [[N2]]\n\n<!-- [[N3]] -->\n\n[[N4]]",
+                &["[[N2]]", "[[N4]]"],
+            ),
+            (
+                r#"<div>![[N1]]</div>
+
+A <b title="![[N2]]">w</b> ![[N3]]"#,
+                &["![[N3]]"],
+            ),
+            (
+                r#"[t](N1.md "[[N2]]") [[N3]]"#,
+                &[r#"[t](N1.md "[[N2]]")"#, "[[N3]]"],
+            ),
+            ("[t](<[[N1]]>) [[N2]]", &["[t](<[[N1]]>)", "[[N2]]"]),
+            ("[r]: N1.md \"[[N2]]\"\n\n[[N3]]", &["[[N3]]"]),
+            (
+                "a [t [[N1]] u](N2.md) [[N3]]",
+                &["[t [[N1]] u](N2.md)", "[[N1]]", "[[N3]]"],
+            ),
+            // What is in a comment pairs with nothing after it.
+            ("a %%b ` c%% then [[N1]] and `code` end.", &["[[N1]]"]),
+            ("a %%b $ c%% then [[N1]] and $5 end.", &["[[N1]]"]),
+            ("a %%b ` c%% [m](N1.md) and `code` end.", &["[m](N1.md)"]),
+            ("a %%b [ c%% d](N1.md) [[N2]]", &["[[N2]]"]),
+            ("a %%b <i c%% [[N1]] > d [[N2]]", &["[[N1]]", "[[N2]]"]),
+            ("# H %%b ` c%% [[N1]] `x`", &["[[N1]]"]),
+            // A comment keeps its links, and is read by itself.
+            (
+                "a %%[[N1]] [m](N2.md)%% [[N3]]",
+                &["[[N1]]", "[m](N2.md)", "[[N3]]"],
+            ),
+            (
+                "%%\n[[N1]]\n\n- [[N2]]\n%%\n\n[[N3]]",
+                &["[[N1]]", "[[N2]]", "[[N3]]"],
+            ),
+            ("%%\n```\n[[N1]]\n```\n%%\n\n[[N2]]", &["[[N2]]"]),
+            ("a %%`[[N1]]`%% [[N2]]", &["[[N2]]"]),
+            ("a %%b ` c%% x %%[[N1]] ` d%% [[N2]]", &["[[N1]]", "[[N2]]"]),
+            (
+                "a %%b ` c%% x %%[m](N1.md) ` d%% [[N2]]",
+                &["[m](N1.md)", "[[N2]]"],
+            ),
+            (
+                "a [t %%[[N1]]%% u](N2.md) [[N3]]",
+                &["[t %%[[N1]]%% u](N2.md)", "[[N1]]", "[[N3]]"],
+            ),
+            // A link that begins outside may run over a comment, or into one.
+            ("a [[N1|t %%c%%]] [[N2]]", &["[[N1|t %%c%%]]", "[[N2]]"]),
+            ("a [[N1 %%b%% c]] [[N2]]", &["[[N1 %%b%% c]]", "[[N2]]"]),
+            ("a [[N1 %%b]] x%% [[N2]]", &["[[N1 %%b]]", "[[N2]]"]),
+            (
+                "a ![t %%[m](N1.md)%%](N2.png)",
+                &["![t %%[m](N1.md)%%](N2.png)", "[m](N1.md)"],
+            ),
+            ("a [t %%u](N1.md) b%% [[N2]]", &["[t %%u](N1.md)", "[[N2]]"]),
+            (
+                "a ![t %%b%%](N1.png) [[N2]]",
+                &["![t %%b%%](N1.png)", "[[N2]]"],
+            ),
+            // One that begins in a comment ends there.
+            ("a %%b [[c%% [[N1]] d", &["[[N1]]"]),
+            ("a %%b [[N1%% c]] d", &[]),
+            ("a %%b [t%%](N1.md) [[N2]]", &["[[N2]]"]),
+        ] {
+            for note in [note.to_string(), note.replace('\n', "\r\n")] {
+                let expected: Vec<_> = links.iter().map(|l| l.replace('\n', "\r\n")).collect();
+                assert_eq!(indexed_links(&note), expected, "{note:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_index_takes_no_id_or_citation_from_what_is_no_text() {
+        let ids = |note: &str| -> Vec<String> {
+            let found = crate::extract_blocks(note).into_iter();
+            found
+                .map(|b| format!("{}@{}", b.block_id, b.line_start))
+                .collect()
+        };
+        assert_eq!(
+            ids("one <span title=\" ^aa x\">w</span>\n\n[t](N1.md \" ^bb x\")\n\ntwo ^cc"),
+            ["cc@5"]
+        );
+        assert_eq!(ids("one [[N| ^aa x]] ^bb"), ["bb@1"]);
+        assert_eq!(ids("one %%b ` c%% `x` ^aa"), ["aa@1"]);
+        assert_eq!(
+            ids("one %%x ^aa %%\n\ntwo %%b ` c%% %% ^bb %% `"),
+            ["aa@1", "bb@3"]
+        );
+
+        let cited = |note: &str| -> Vec<String> {
+            let found = crate::extract_citations(note).into_iter();
+            found.map(|c| c.raw).collect()
+        };
+        assert_eq!(cited("<i title=\"@a\">w</i> <!-- [@b] --> [@c]"), ["[@c]"]);
+        assert_eq!(cited("[@a [[Note]] b] [[@note]] [@c]"), ["@a", "[@c]"]);
+        assert_eq!(cited("a %%b ` c%% [@a] and `code`"), ["[@a]"]);
+        assert_eq!(
+            cited("a %%b ` [@a] c%% %%[[@n]] @b `%% [@c]"),
+            ["[@a]", "@b", "[@c]"]
         );
     }
 
@@ -1115,8 +1429,15 @@ mod tests {
         let blocks = |note: &str| crate::links::BodyLinks::of(note).code_blocks;
         let holds_a_word = |item: &SyntaxItem| plain[item.range.clone()].contains('\u{7f}');
         let expected = read(&plain);
+        // One without a target is no item, but owns its text all the same.
+        let has_empty_wikilink_over_a_word = plain.match_indices("[[").any(|(start, mark)| {
+            let text = &plain[start + mark.len()..];
+            let text = text.split("]]").next().unwrap_or(text);
+            text.starts_with(['#', '|', '^']) && text.contains('\u{7f}')
+        });
         // A wikilink ends where a comment begins, and not at a plain word.
         let differs = blocks(note) != blocks(&plain)
+            || has_empty_wikilink_over_a_word
             || expected.items.iter().any(|item| {
                 holds_a_word(item) && !matches!(item.kind, SyntaxKind::MarkdownLink(_))
             });
@@ -1158,6 +1479,95 @@ mod tests {
         });
     }
 
+    /// The index has every item that the editor shows. What it has beside them
+    /// lies in a comment, or is a link over one.
+    fn check_index(note: &str) -> Result<(), TestCaseError> {
+        let found = read(note);
+        let of = |wanted: fn(&SyntaxKind) -> bool| -> Vec<Range<usize>> {
+            let items = found.items.iter().filter(|item| wanted(&item.kind));
+            items.map(|item| item.range.clone()).collect()
+        };
+        let comments = of(|kind| matches!(kind, SyntaxKind::Comment));
+        let shown = of(|kind| match kind {
+            SyntaxKind::Wikilink(link) | SyntaxKind::Embed(link) => !link.target_raw.is_empty(),
+            kind => matches!(kind, SyntaxKind::MarkdownLink(_)),
+        });
+        let links = crate::extract_links(note);
+        prop_assert!(links.is_sorted_by_key(|l| l.span_start), "{note:?}");
+        let links: Vec<_> = links.iter().map(|l| l.span_start..l.span_end).collect();
+        for link in &shown {
+            prop_assert!(links.contains(link), "{note:?} {link:?} {links:?}");
+        }
+        let overlap = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
+        for link in links.iter().filter(|link| !shown.contains(link)) {
+            let holder = comments.iter().find(|c| c.contains(&link.start));
+            let is_right = match holder {
+                Some(comment) => link.end <= comment.end,
+                None => {
+                    comments.iter().any(|c| overlap(c, link))
+                        && !shown.iter().any(|s| overlap(s, link))
+                }
+            };
+            prop_assert!(is_right, "{note:?} {link:?} {found:?}");
+        }
+
+        let cited = of(|kind| matches!(kind, SyntaxKind::Citation(_)));
+        let citations = crate::extract_citations(note);
+        prop_assert!(citations.is_sorted_by_key(|c| c.byte_offset), "{note:?}");
+        let citations: Vec<_> = citations.iter().map(citation_range).collect();
+        for citation in &cited {
+            let range = (citation.start, citation.end);
+            prop_assert!(citations.contains(&range), "{note:?} {citations:?}");
+        }
+        for (start, end) in citations {
+            let holder = comments.iter().find(|c| c.contains(&start));
+            let is_right = match holder {
+                Some(comment) => end <= comment.end,
+                None => cited.contains(&(start..end)),
+            };
+            prop_assert!(is_right, "{note:?} {start}..{end} {found:?}");
+        }
+        let ids = crate::extract_blocks(note);
+        for item in &found.items {
+            if let SyntaxKind::BlockId { id, .. } = &item.kind {
+                prop_assert!(ids.iter().any(|b| b.block_id == *id), "{note:?} {ids:?}");
+            }
+        }
+
+        // A comment says the same as its text alone.
+        let has_blocks = !crate::links::BodyLinks::of(note).code_blocks.is_empty();
+        for comment in comments {
+            let alone = &note[comment.start..comment.end - 2];
+            if has_blocks || alone.contains('\n') {
+                continue;
+            }
+            let expected: Vec<_> = crate::extract_links(alone)
+                .iter()
+                .map(|l| comment.start + l.span_start..comment.start + l.span_end)
+                .collect();
+            let held = links.iter().filter(|l| comment.contains(&l.start)).cloned();
+            prop_assert_eq!(held.collect::<Vec<_>>(), expected, "{:?}", note);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_index_holds_on_every_short_note() {
+        let parts = ["%%", "%%", "`", "$", "[[a", "]]", "[", "](u)", "<b ", ">"];
+        for_each_text("0123456789", 5, |text| {
+            let note: String = text.bytes().map(|b| parts[usize::from(b - b'0')]).collect();
+            check_index(&note).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_index_holds_on_random_notes() {
+        let part = prop::sample::select(PARTS.to_vec());
+        proptest!(|(parts in prop::collection::vec(part, 0..40))| {
+            check_index(&parts.concat())?;
+        });
+    }
+
     #[test]
     fn time_grows_with_the_length_of_the_note() {
         for unit in [
@@ -1169,6 +1579,8 @@ mod tests {
             "[@a ",
             "%%[[a%% ",
             "%% ` %% `",
+            "%% ` %% %%[[a]] ` [@b] %% ",
+            "[[a %%b]] c%% ",
             "[a %%b%%](u) ",
             "a `b` $c$ [[d]] #e ^f\n\n",
             "<b> %%<%% ",
@@ -1177,6 +1589,12 @@ mod tests {
             "```%%`%% ",
         ] {
             assert_steady(unit, 400, |units| unit.repeat(units), read);
+            assert_steady(
+                unit,
+                400,
+                |units| unit.repeat(units),
+                |note| IndexSyntax::of(note).links,
+            );
         }
         assert_steady(
             "ids",

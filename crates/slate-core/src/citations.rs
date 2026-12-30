@@ -122,8 +122,10 @@ pub fn extract_citations(source: &str) -> Vec<CitationReference> {
     let body = crate::frontmatter::body_after_frontmatter(source);
     let body_offset = source.len() - body.len();
 
-    let literal = crate::links::BodyLinks::of(body).ranges_without_citations();
-    let mut refs = scan_citations(body, &literal);
+    if memchr::memchr(b'@', body.as_bytes()).is_none() {
+        return Vec::new();
+    }
+    let mut refs = crate::note_syntax::IndexSyntax::of(body).citations;
 
     if body_offset > 0 {
         for r in &mut refs {
@@ -137,12 +139,11 @@ pub fn extract_citations(source: &str) -> Vec<CitationReference> {
         r.line = line_for(&line_starts, r.byte_offset as usize);
     }
 
-    refs.sort_by_key(|r| r.byte_offset);
     refs
 }
 
 /// Collect inline-code + fenced/indented-code byte ranges. The extractors
-/// take theirs from [`crate::links::BodyLinks`], with the formulas.
+/// take theirs from [`crate::note_syntax`], with the formulas.
 pub(crate) fn collect_code_ranges(source: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let parser = Parser::new(source).into_offset_iter();
@@ -160,20 +161,16 @@ pub(crate) fn collect_code_ranges(source: &str) -> Vec<(usize, usize)> {
 /// Top-level scanner: walks bytes once, finding either bracketed or
 /// in-text citations.
 ///
-/// `literal` holds the ranges in which no `[` or `@` counts: code, formulas,
-/// and Markdown links and images. An `@` in one of them gives a bracket no key
+/// `literal` holds the ranges in which no `[` or `@` counts, such as code. An `@` in one of them gives a bracket no key
 /// either, but its text stays part of the citation: `[see $x$ in @a]`.
 ///
 /// The ranges are sorted and disjoint, so one monotonic cursor replaces the
 /// former per-byte `any()` scan. That makes the walk O(n + ranges) instead of
 /// O(n × ranges) — the latter was quadratic on notes with normal inline-code
 /// density and took ~12 s on a 2 MB note (#383).
-pub(crate) fn scan_citations(source: &str, literal: &[(usize, usize)]) -> Vec<CitationReference> {
-    scan_citations_between(source, literal, &[])
-}
-
-/// The same, but no citation runs into one of the `walls`. Of a `[` whose
-/// citation would, the scan goes on behind it.
+///
+/// No citation runs into one of the `walls`. Of a `[` whose citation would, the
+/// scan goes on behind it.
 ///
 /// The walls are sorted by their start. One can be empty, for the place between
 /// two blocks, and one can lie in another.
@@ -756,6 +753,11 @@ mod oracle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scan_citations(source: &str, literal: &[(usize, usize)]) -> Vec<CitationReference> {
+        scan_citations_between(source, literal, &[])
+    }
+
     use crate::forward_scan::assert_linear;
 
     fn citation(refs: &[CitationReference], idx: usize) -> &CitationReference {

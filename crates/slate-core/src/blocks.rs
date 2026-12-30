@@ -124,9 +124,9 @@ pub fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
     let body_offset = source.len() - body.len();
     let body_line = LineTracker::new(source).line_at(body_offset) - 1;
 
-    let literal = crate::links::BodyLinks::of(body).literal_ranges();
+    let excluded = crate::note_syntax::IndexSyntax::of(body).where_no_id_is;
     let mut preview = Preview::default();
-    let anchors = anchors(body, &literal, Options::empty());
+    let anchors = anchors(body, &excluded, Options::empty());
     let out = anchors.into_iter().enumerate().map(|(ordinal, anchor)| {
         let block = anchor.block;
         BlockAnchor {
