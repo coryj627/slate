@@ -173,6 +173,28 @@ fn backlinks_returns_all_inbound_sources() {
     assert_eq!(page.total_filtered, 2);
 }
 
+/// What the index stores is what `note_syntax` finds, and the links in comments.
+#[test]
+fn backlinks_follow_the_reading_of_the_whole_note() {
+    let (_tmp, session) = make_vault(|p| {
+        p.write_file("N.md", b"text").unwrap();
+        p.write_file("Attribute.md", b"A <span title=\"[[N]]\">w</span>.")
+            .unwrap();
+        p.write_file("Block.md", b"<div>\n[[N]]\n</div>").unwrap();
+        p.write_file("After.md", b"a %%b ` c%% then [[N]] and `code`.")
+            .unwrap();
+        p.write_file("In.md", b"a %%b ` c%% then %%[[N]] ` d%%.")
+            .unwrap();
+        p.write_file("Over.md", b"a [[N|t %%c%%]] b").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    let page = session.backlinks("N.md", Paging::first(10)).unwrap();
+    let mut sources: Vec<_> = page.items.iter().map(|b| b.source_path.as_str()).collect();
+    sources.sort_unstable();
+    assert_eq!(sources, ["After.md", "In.md", "Over.md"]);
+}
+
 #[test]
 fn list_unresolved_links_surfaces_dangling_targets() {
     let (_tmp, session) = make_vault(|p| {

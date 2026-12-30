@@ -143,8 +143,8 @@ in Slate itself a stray `%%` still pairs with the next one, as today.
 **After a comment, the text is read afresh** to the end of its paragraph or
 list item, as if the comment were plain. A backtick or `$` in the comment
 pairs with nothing after it. Obsidian's reading view does the same. The editor
-and the new function do this for links and citations too (NS-4), and Slate's own
-reading view since #2351. The index does not yet.
+and the new function do this for links and citations too (NS-4), as do Slate's
+own reading view and its index since then (§4).
 
 ### 3.2 Taken here unless the owner objects
 
@@ -158,9 +158,10 @@ reading view since #2351. The index does not yet.
 
 Obsidian agrees with the first row: in its reading view and its cache,
 `[[Kept]]` stays a link in both notes of §2 point 4. (Live preview takes the
-stray `$$` for a formula.) Its cache also keeps links in comments, leaves out
-block ids in code, formulas and comments, and lists no tag for the cases in §2
-point 7, while `[a #b](u)` keeps its tag.
+stray `$$` for a formula.) Its cache also keeps links and block ids in comments,
+leaves out block ids in code and formulas, and lists no tag for the cases in §2
+point 7, while `[a #b](u)` keeps its tag. (Corrected on 2026-12-30: this said
+that it leaves out ids in comments.)
 
 ## 4. The work
 
@@ -340,11 +341,8 @@ pub struct NoteSyntax {
   is exact where a size limit is a guess. It runs in `make ci` and the Rust
   lane. It is not a WebAssembly build; that check is #2155.
 - **VoiceOver:** a pass on six such notes, with the phrases in the PR.
-- **Deferred:** the index does not follow the last rules yet. It takes
-  `[[Note]]` in HTML or in a link's address or title for a link, an id there
-  for a block id, and misses a link after a comment that holds a lone
-  backtick. A citation there can run into a link. Following them means one
-  more reindex.
+- **Left for later, done since:** the index did not follow the last rules. See
+  "the index follows the same rules" below.
 
 ### After NS-4: the reading view hides comments (#2351)
 
@@ -371,6 +369,41 @@ follows.
 - **Deferred:** the card of an embedded note shows that note's raw text, so its
   comments too. `resolve_embed` reads only the part of the file it needs, and a
   comment can begin before that part.
+
+### After NS-4: the index follows the same rules
+
+Asked for by the owner on 2026-12-30. `extract_links`, `extract_citations` and
+`extract_blocks` take their items from `IndexSyntax` in `note_syntax.rs`. The
+index has every link and citation that the editor shows, and every block id.
+
+- `[[Note]]`, a citation or an id in HTML, or in the address or title of a link,
+  is none. A link after a comment that holds a lone backtick, `$` or bracket is
+  one.
+- **What it has beside the editor's items,** so that a rename reaches it:
+  - What is in a comment. Each comment is read by itself, and nothing that
+    begins in one ends outside it.
+  - A link that begins outside a comment and runs over it or into it, as
+    `[[Note|text %%c%%]]`.
+- Obsidian's index gives the same links for the 30 notes in the test
+  `the_index_lists_the_links_that_obsidian_lists`. It never lists a reference
+  link (`[text][label]`); Slate does.
+- **A citation owns no wikilink.** `[[@key]]` is a link to the note `@key` and no
+  longer also a citation of `key`. The editor and the reading view already
+  showed it so.
+- **Reindex:** migration 046, as 045.
+- **Fixed with it:**
+  - A rename took the first `](` in a Markdown link for the start of its
+    address. In `[![a](i.png)](Note.md)`, renaming the note wrote its new path
+    over `i.png`.
+  - The editor missed a link whose address holds a comment with a space or a
+    `>` in it, and what follows a lone backtick on a line that also holds three
+    backticks and a comment.
+- **Not fixed:** a lone backtick in one line, and in the next, after four spaces,
+  three backticks and a comment that holds a backtick. The lone one still pairs
+  with the one in the comment, as it did before.
+- **Cost.** For a note of 1 MB, finding the links takes 15 ms instead of 8, or up
+  to 52 instead of 8 if it is full of comments. A note without an `@` no longer
+  costs the 10 ms for its citations.
 
 ## 5. Order
 

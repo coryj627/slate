@@ -137,14 +137,15 @@ impl ParsedLink {
 pub(crate) trait MarkdownEventSink {
     fn observe_event(&mut self, event: &Event<'_>);
 
-    fn observe_wikilinks(&mut self, _links: &[ParsedLink]) {}
+    /// The links of the body, in order. Those of Markdown are among them.
+    fn observe_links(&mut self, _links: &[ParsedLink]) {}
 
     fn is_satisfied(&self) -> bool {
         false
     }
 }
 
-struct NoopMarkdownEventSink;
+pub(crate) struct NoopMarkdownEventSink;
 
 impl MarkdownEventSink for NoopMarkdownEventSink {
     fn observe_event(&mut self, _event: &Event<'_>) {}
@@ -220,12 +221,10 @@ fn extract_links_impl<S: MarkdownEventSink>(
 
     // Any possible link opener requires a complete walk even when a secondary
     // observer has already collected everything it needs.
-    let links = BodyLinks::read(body, sink);
-    // Report validated wikilinks before their spans shift into full-source
+    let mut out = crate::note_syntax::IndexSyntax::read(body, sink).links;
+    // Report the links before their spans shift into full-source
     // coordinates. Metadata preview rewriting operates on this same body.
-    sink.observe_wikilinks(&links.wikilinks);
-
-    let mut out: Vec<ParsedLink> = links.markdown.into_iter().chain(links.wikilinks).collect();
+    sink.observe_links(&out);
     if body_offset > 0 {
         // Shift offsets back into the original-source coordinate
         // space. No-op for the common no-frontmatter path because
@@ -235,9 +234,6 @@ fn extract_links_impl<S: MarkdownEventSink>(
             link.span_end += body_offset;
         }
     }
-    // Document order so callers (and tests) can rely on positional
-    // semantics without sorting at the call site.
-    out.sort_by_key(|link| link.span_start);
     out
 }
 
@@ -293,11 +289,108 @@ impl ParsedBody {
         parsed
     }
 
-    fn read<S: MarkdownEventSink>(body: &str, more: Options, sink: &mut S) -> Self {
+    pub(crate) fn read<S: MarkdownEventSink>(body: &str, more: Options, sink: &mut S) -> Self {
         Self {
             walk: walk_markdown(body, PARSE_OPTIONS | more, sink, false),
             candidates: crate::math::formula_ranges(body, more),
         }
+    }
+
+    /// What this parse says of the `comments` (sorted and disjoint), each read
+    /// by itself: nothing in one pairs with anything outside it.
+    pub(crate) fn in_comments(&self, body: &str, comments: &[(usize, usize)]) -> Self {
+        // Mostly this parse has read a comment like that. If something in it
+        // has paired with something outside, the comment is parsed alone. A `$`
+        // outside can also keep two in it from making a formula.
+        let has_two_dollars = |c: &(usize, usize)| {
+            memchr::memchr_iter(b'$', &body.as_bytes()[c.0..c.1])
+                .nth(1)
+                .is_some()
+        };
+        let mut is_misread: Vec<bool> = comments.iter().map(has_two_dollars).collect();
+        let first_after = |at: usize| comments.partition_point(|c| c.1 <= at);
+        let holder = |range: &(usize, usize)| {
+            let at = first_after(range.0);
+            let comment = comments.get(at)?;
+            (comment.0 <= range.0 && range.1 <= comment.1).then_some(at)
+        };
+        let mut inside = |ranges: &[(usize, usize)]| -> Vec<(usize, usize)> {
+            let is_inside = |range: &(usize, usize)| {
+                if holder(range).is_some() {
+                    return true;
+                }
+                let held = comments.iter().enumerate().skip(first_after(range.0));
+                for (at, _) in held.take_while(|(_, c)| c.0 < range.1) {
+                    is_misread[at] = true;
+                }
+                false
+            };
+            ranges.iter().copied().filter(is_inside).collect()
+        };
+        let mut code = inside(&self.inline_code());
+        let mut found = inside(&self.walk.addresses.found);
+        let mut candidates = inside(&self.candidates);
+        // Only the outermost link is known, so one over a comment hides those
+        // in it.
+        inside(&spans_of(&self.walk.links));
+        let is_well_read = |range: &(usize, usize)| holder(range).is_some_and(|at| !is_misread[at]);
+        code.retain(is_well_read);
+        found.retain(is_well_read);
+        candidates.retain(is_well_read);
+        let mut links = self.links_where(|link| is_well_read(&(link.span_start, link.span_end)));
+
+        for (_, comment) in is_misread
+            .iter()
+            .zip(comments)
+            .filter(|(misread, _)| **misread)
+        {
+            // With its first mark, so that no block begins right after it.
+            let start = comment.0;
+            let alone = Self::of(&body[start..comment.1 - "%%".len()], Options::empty());
+            let placed = |range: &(usize, usize)| (start + range.0, start + range.1);
+            code.extend(alone.walk.code.iter().map(placed));
+            found.extend(alone.walk.addresses.found.iter().map(placed));
+            candidates.extend(alone.candidates.iter().map(placed));
+            links.extend(alone.walk.links.into_iter().map(|link| ParsedLink {
+                span_start: start + link.span_start,
+                span_end: start + link.span_end,
+                ..link
+            }));
+        }
+        candidates.sort_unstable();
+        links.sort_by_key(|link| link.span_start);
+        code.extend_from_slice(&self.walk.code_blocks);
+        Self {
+            walk: MarkdownWalk {
+                links,
+                code,
+                code_blocks: self.walk.code_blocks.clone(),
+                addresses: Addresses {
+                    found,
+                    ..Addresses::default()
+                },
+            },
+            candidates,
+        }
+    }
+
+    /// Where the text of the body's Markdown link ends, if the body is nothing
+    /// else.
+    pub(crate) fn text_end_of_link(&self, body: &str) -> Option<usize> {
+        let link = self.walk.links.first()?;
+        if (link.span_start, link.span_end) != (0, body.len()) {
+            return None;
+        }
+        let mut addresses = self.walk.addresses.found.iter();
+        addresses
+            .rfind(|range| range.1 == body.len())
+            .map(|range| range.0)
+    }
+
+    /// The Markdown links that `is_wanted`.
+    pub(crate) fn links_where(&self, is_wanted: impl Fn(&ParsedLink) -> bool) -> Vec<ParsedLink> {
+        let links = self.walk.links.iter();
+        links.filter(|link| is_wanted(link)).cloned().collect()
     }
 
     pub(crate) fn code_blocks(&self) -> &[(usize, usize)] {
@@ -345,11 +438,7 @@ impl ParsedBody {
 
 impl BodyLinks {
     pub(crate) fn of(body: &str) -> Self {
-        Self::read(body, &mut NoopMarkdownEventSink)
-    }
-
-    fn read<S: MarkdownEventSink>(body: &str, sink: &mut S) -> Self {
-        let parsed = ParsedBody::read(body, Options::empty(), sink);
+        let parsed = ParsedBody::of(body, Options::empty());
         let scan = parsed.scan(body, &parsed.walk.code);
         Self::new(parsed, scan)
     }
@@ -404,20 +493,15 @@ impl BodyLinks {
     }
 
     /// Code and formulas: sorted and disjoint.
+    #[cfg(test)]
     pub(crate) fn literal_ranges(&self) -> Vec<(usize, usize)> {
         join_ranges([&self.code, &self.formulas])
     }
 
-    /// Where no item but a comment begins: [`Self::literal_ranges`] and
+    /// Where no item but a comment begins: code, and
     /// [`Self::ranges_without_tags`]. Sorted and disjoint.
     pub(crate) fn not_text(&self) -> Vec<(usize, usize)> {
         join_ranges([&self.code, &self.formulas, &self.addresses])
-    }
-
-    /// Where no citation can stand: code, formulas, and Markdown links and
-    /// images as a whole. Sorted and disjoint.
-    pub(crate) fn ranges_without_citations(&self) -> Vec<(usize, usize)> {
-        join_ranges([&self.code, &self.formulas, &spans_of(&self.markdown)])
     }
 }
 
@@ -762,6 +846,12 @@ fn scan_wikilinks_and_formulas(
         links_to_a_part,
         formulas: formulas.finish(),
     }
+}
+
+/// The wikilinks that begin in none of the `excluded` ranges (sorted and
+/// disjoint).
+pub(crate) fn scan_wikilinks(source: &str, excluded: &[(usize, usize)]) -> Vec<ParsedLink> {
+    scan_wikilinks_and_formulas(source, excluded, &[], &[]).links
 }
 
 pub(crate) struct WikilinkScan {
@@ -1134,8 +1224,9 @@ mod tests {
             self.events.push(format!("{event:?}"));
         }
 
-        fn observe_wikilinks(&mut self, links: &[ParsedLink]) {
-            self.wikilinks.extend_from_slice(links);
+        fn observe_links(&mut self, links: &[ParsedLink]) {
+            let wikilinks = links.iter().filter(|link| link.kind == LinkKind::Wikilink);
+            self.wikilinks.extend(wikilinks.cloned());
         }
 
         fn is_satisfied(&self) -> bool {
