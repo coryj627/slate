@@ -384,6 +384,10 @@ pub fn read_headings(path: impl AsRef<Path>) -> Result<Vec<Heading>, VaultError>
 /// `-2`, `-3` … suffix; an empty slug (heading composed entirely of
 /// punctuation, say) falls back to `section`.
 ///
+/// They are the headings of the reading view: none is a table with `---`
+/// under it (#2298), and what a comment says is no heading and in none. A
+/// heading that holds only a comment is left out.
+///
 /// # Examples
 ///
 /// ```
@@ -396,7 +400,7 @@ pub fn read_headings(path: impl AsRef<Path>) -> Result<Vec<Heading>, VaultError>
 /// assert_eq!(headings[1].level, 2);
 /// ```
 pub fn extract_headings(source: &str) -> Vec<Heading> {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
     // Skip the YAML frontmatter block so pulldown-cmark doesn't read
     // the closing `---` as a Setext H2 underline for the preceding
@@ -410,7 +414,14 @@ pub fn extract_headings(source: &str) -> Vec<Heading> {
     // the original file, so add the frontmatter prefix length back.
     // `body_after_frontmatter` returns a tail slice of `source`.
     let frontmatter_len = source.len() - body.len();
-    let parser = Parser::new(body).into_offset_iter();
+    let hidden = crate::note_syntax::body_without_comments(body);
+    let (comments, shown) = match &hidden {
+        Some((ranges, plain)) => (ranges.as_slice(), plain.as_str()),
+        None => (&[][..], body),
+    };
+    // Struck text keeps its `~~` here: links to such a heading name it so.
+    let options = crate::reading::READING_PARSE_OPTIONS.difference(Options::ENABLE_STRIKETHROUGH);
+    let parser = Parser::new_ext(shown, options).into_offset_iter();
     let mut raw: Vec<(u8, String, u32)> = Vec::new();
     let mut current_level: Option<u8> = None;
     let mut current_start: usize = 0;
@@ -419,21 +430,38 @@ pub fn extract_headings(source: &str) -> Vec<Heading> {
     for (event, range) in parser {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                current_level = Some(heading_level_to_u8(level));
+                // Without its `#`, which a comment hides, the rest is plain text.
+                let has_no_mark = shown[range.start..].starts_with('#')
+                    && note_syntax::is_in(comments, range.start);
+                current_level = (!has_no_mark).then(|| heading_level_to_u8(level));
                 current_start = frontmatter_len + range.start;
                 current_text.clear();
             }
             Event::End(TagEnd::Heading(_)) => {
                 if let Some(level) = current_level.take() {
+                    let mut text = std::mem::take(&mut current_text);
+                    if !comments.is_empty() && text.contains(note_syntax::FILLER) {
+                        text = note_syntax::text_without_filler(&text);
+                        // `## #` is an empty heading too.
+                        if text.trim_matches(['#', ' ']).is_empty() {
+                            continue;
+                        }
+                    }
                     raw.push((
                         level,
-                        std::mem::take(&mut current_text),
+                        text,
                         u32::try_from(current_start).unwrap_or(u32::MAX),
                     ));
                 }
             }
+            Event::Text(s) if current_level.is_some() && !comments.is_empty() => {
+                current_text.push_str(&note_syntax::fill_comments(&s, range.start, comments));
+            }
             Event::Text(s) | Event::Code(s) if current_level.is_some() => {
                 current_text.push_str(&s);
+            }
+            Event::SoftBreak | Event::HardBreak if current_level.is_some() => {
+                current_text.push(' ');
             }
             _ => {}
         }
@@ -739,6 +767,75 @@ mod tests {
                 h(2, "Sub", 1, "sub"),
             ]
         );
+    }
+
+    /// #2299: `---` on the first two lines is an empty block, with nothing below
+    /// them in it.
+    #[test]
+    fn a_note_that_starts_with_two_delimiters_keeps_its_headings() {
+        let source = "---\n---\n# Intro\nNote: keep\n\n---\n# Next\n";
+        let headings = extract_headings(source);
+        assert_eq!(
+            headings[0].byte_offset as usize,
+            source.find("# Intro").unwrap()
+        );
+        assert_eq!(
+            sans_offsets(headings),
+            vec![h(1, "Intro", 0, "intro"), h(1, "Next", 1, "next")]
+        );
+    }
+
+    /// #2298: the line under a table is a rule, as the reading view shows it.
+    #[test]
+    fn a_table_with_dashes_under_it_is_no_heading() {
+        for table in [
+            "| Name | Score |\n| --- | --- |\n| Ann | 5 |\n---\n",
+            "| Name |\n| --- |\n---\n",
+            "A | B\n--- | ---\n1 | 2\n---\n",
+            "| A |\n| --- |\n| 1 |\n===\n",
+            "> | A |\n> | --- |\n> | 1 |\n> ---\n",
+        ] {
+            assert_eq!(extract_headings(table), vec![], "{table:?}");
+        }
+        let source = "| Methods |\n| --- |\n| x |\n---\n\n# Methods\n";
+        let methods = LinkAnchor::Heading("methods".into());
+        assert_eq!(
+            sans_offsets(extract_headings(source)),
+            vec![h(1, "Methods", 0, "methods")]
+        );
+        assert_eq!(
+            resolve_link_anchor_byte_offset(source, &methods),
+            source.find("# Methods").map(|at| at as u32)
+        );
+    }
+
+    #[test]
+    fn a_heading_over_two_lines_keeps_its_words_apart() {
+        let headings = extract_headings("Research\nmethods\n===\n");
+        assert_eq!(
+            sans_offsets(headings),
+            vec![h(1, "Research methods", 0, "research-methods")]
+        );
+    }
+
+    #[test]
+    fn a_heading_says_nothing_of_a_comment() {
+        let text = |note: &str| -> Vec<String> {
+            extract_headings(note).into_iter().map(|h| h.text).collect()
+        };
+        assert_eq!(text("%%\n# Hidden\n%%\n\n# Shown\n"), ["Shown"]);
+        assert_eq!(text("# Head %%secret%% tail\n"), ["Head tail"]);
+        assert_eq!(text("# Head %%secret%%\n"), ["Head"]);
+        assert_eq!(text("# %%secret%% tail\n"), ["tail"]);
+        assert_eq!(text("# one%%secret%%two\n"), ["onetwo"]);
+        assert_eq!(text("# %%only%%\n\n# Top\n"), ["Top"]);
+        assert_eq!(text("# A %%b ` c%% d `x`\n\n## Two\n"), ["A d x", "Two"]);
+        assert_eq!(text("# Use `%%` and `%%`\n"), ["Use %% and %%"]);
+        assert_eq!(text("#\n\n# Top %%c%%\n"), ["", "Top"]);
+        assert_eq!(text("%%\n## #tag\n- x\n===\n%%\n"), [""; 0]);
+        assert_eq!(text("%%\n# a%% b\n\n# Top\n"), ["Top"]);
+        assert_eq!(text("## #%%tag%%\n\n# Top\n"), ["Top"]);
+        assert_eq!(text("a %%x\ny%% b &amp; \\# c\n===\n"), ["a b & # c"]);
     }
 
     #[test]

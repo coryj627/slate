@@ -165,6 +165,57 @@ fn save_composed_empty_fm_writes_body_only() {
     assert_eq!(raw, "just body\n", "empty fm elides the delimiters");
 }
 
+/// `---` on the first two lines is an empty block (#2299). It stays through a
+/// save of the body, takes a new property, and no text goes with either.
+#[test]
+fn a_note_with_an_empty_block_loses_nothing() {
+    let body = "# Intro\nNote: keep\n\n---\n# Next\n";
+    for block in ["---\n---\n", "---\r\n---\r\n", "\u{FEFF}---\n---\n"] {
+        let (_tmp, session) = make_vault(|p| {
+            p.write_file("n.md", format!("{block}{body}").as_bytes())
+                .unwrap();
+        });
+        session.scan_initial(&CancelToken::new()).unwrap();
+        let text = || session.read_text("n.md").unwrap();
+
+        let read = session.read_note_parts("n.md").unwrap();
+        assert_eq!(read.body, body);
+        assert_eq!(read.body_byte_offset as usize, block.len());
+        assert_eq!(read.body_line_offset, 2);
+
+        let edited = format!("{body}more\n");
+        let hash = Some(read.content_hash);
+        let saved = session.save_composed("n.md", &read.fm_source, &edited, hash);
+        assert_eq!(text(), format!("---\n---\n{edited}"));
+
+        let title = crate::PropertyValue::Text("X".into());
+        let hash = Some(saved.unwrap().new_content_hash);
+        session
+            .set_property("n.md", "title", title, hash.as_deref())
+            .unwrap();
+        assert_eq!(text(), format!("---\ntitle: X\n---\n{edited}"));
+
+        session.delete_property("n.md", "title", None).unwrap();
+        assert_eq!(text(), edited);
+    }
+}
+
+/// Without its properties, a text that begins like a block would become one.
+#[test]
+fn dropping_the_properties_makes_none_of_the_text() {
+    let body = "---\na: b\n---\n# Next\n";
+    let (_tmp, session) = make_vault(|p| {
+        p.write_file("n.md", format!("---\ntitle: X\n---\n{body}").as_bytes())
+            .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.set_frontmatter_source("n.md", "", None).unwrap();
+    let left = session.read_note_parts("n.md").unwrap();
+    assert_eq!(left.body, body);
+    let left = session.read_text("n.md").unwrap();
+    assert_eq!(left, format!("---\n---\n{body}"));
+}
+
 #[test]
 fn save_composed_detects_write_conflict_on_stale_hash() {
     let (_tmp, session) = make_vault(|p| {

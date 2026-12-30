@@ -233,6 +233,35 @@ pub(crate) fn without_filler(source: &str) -> impl Fn(&str) -> String {
     }
 }
 
+/// Whether `at` is in one of the `ranges`, which are sorted and disjoint.
+pub(crate) fn is_in(ranges: &[(usize, usize)], at: usize) -> bool {
+    let next = ranges.partition_point(|range| range.1 <= at);
+    ranges.get(next).is_some_and(|range| range.0 <= at)
+}
+
+/// `text`, which stands at `start` in the filled note, with [`FILLER`] for all
+/// that is in one of the `comments`. That note keeps the marks at the start of a
+/// comment's lines.
+pub(crate) fn fill_comments(text: &str, start: usize, comments: &[(usize, usize)]) -> String {
+    let shown = text.char_indices().map(|(at, c)| match c {
+        _ if is_in(comments, start + at) => FILLER,
+        c => c,
+    });
+    shown.collect()
+}
+
+/// `text` without [`FILLER`], and with one space where a comment had one on both
+/// sides.
+pub(crate) fn text_without_filler(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for part in text.split(FILLER) {
+        let at_space = shown.is_empty() || shown.ends_with(char::is_whitespace);
+        shown.push_str(if at_space { part.trim_start() } else { part });
+    }
+    shown.truncate(shown.trim_end().len());
+    shown
+}
+
 /// What a comment can hold that pairs with something outside it.
 const PAIRS: [char; 10] = ['`', '$', '[', ']', '(', ')', '<', '\\', '"', '\''];
 

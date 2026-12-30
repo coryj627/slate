@@ -545,6 +545,69 @@ fn census_reading_blocks_leave_out_exactly_the_comments() {
     );
 }
 
+/// The outline lists the headings that the reading view shows (#2298), also in
+/// a note with an empty properties block (#2299) and in one with comments.
+#[test]
+fn census_the_outline_has_the_headings_of_the_reading_view() {
+    const DOCUMENTS: u64 = if cfg!(debug_assertions) {
+        3_000
+    } else {
+        100_000
+    };
+    let (mut under_tables, mut with_comments) = (0, 0);
+    for seed in 0..DOCUMENTS {
+        let mut rng = SplitMix64::new(seed ^ 0x2298);
+        let mut source = generate_document(&mut rng);
+        if rng.chance(1, 2) {
+            let line = ["| 3 | 4 |\n---\n", "| 3 | 4 |\n===\n"][rng.below(2)];
+            under_tables += u64::from(source.contains("| 3 | 4 |\n"));
+            source = source.replace("| 3 | 4 |\n", line);
+        }
+        if rng.chance(1, 4) && !source.starts_with("---") {
+            source.insert_str(0, "---\n---\n");
+        }
+        if rng.chance(1, 3) {
+            for _ in 0..1 + rng.below(4) {
+                let mut at = rng.below(source.len() + 1);
+                while !source.is_char_boundary(at) {
+                    at -= 1;
+                }
+                source.insert_str(at, ["%%", "\n%%\n", " %%"][rng.below(3)]);
+            }
+            with_comments += 1;
+        }
+        // Of a heading that a comment cuts to a lone `_` or `>`, the two can
+        // differ in whether anything is left.
+        let says_something = |text: &str| text.contains(char::is_alphanumeric);
+        let blocks = reading_blocks_source(&source);
+        let shown: Vec<_> = blocks
+            .iter()
+            .filter(|block| says_something(&block.source))
+            .filter_map(|block| match block.kind {
+                crate::reading::ReadingBlockKind::Heading { level } => Some((level, block)),
+                _ => None,
+            })
+            .collect();
+        let mut listed = crate::extract_headings(&source);
+        listed.retain(|heading| says_something(&heading.text));
+        // A comment before the heading is part of it for the outline only.
+        let mut last_end = 0;
+        let same = shown.len() == listed.len()
+            && shown.iter().zip(&listed).all(|((level, block), heading)| {
+                let at = u64::from(heading.byte_offset);
+                let is_here = last_end <= at && at < block.byte_end;
+                last_end = block.byte_end;
+                *level == heading.level && is_here
+            });
+        assert!(same, "seed {seed}: {source:?}\n{shown:#?}\n{listed:#?}");
+    }
+    assert!(
+        under_tables > DOCUMENTS / 50,
+        "only {under_tables} tables have a rule under them"
+    );
+    assert!(with_comments > DOCUMENTS / 5);
+}
+
 /// A comment put between two words changes nothing but itself.
 #[test]
 fn census_a_comment_between_words_changes_nothing_else() {
