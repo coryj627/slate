@@ -261,6 +261,10 @@ const MIGRATIONS: &[Migration] = &[
         description: "tags: reindex by one comment rule, without link addresses (#2313)",
         sql: include_str!("../migrations/044_reindex_tags.sql"),
     },
+    Migration {
+        description: "tags: reindex by the reading of note_syntax (#2323)",
+        sql: include_str!("../migrations/045_reindex_tags_by_note_syntax.sql"),
+    },
 ];
 
 /// Open or create a SQLite database at `path` with Slate's standard PRAGMAs.
@@ -1401,7 +1405,7 @@ mod tests {
                  SELECT id, 1, 'Κόσμος', 'wikilink', 0, 0, '', 0, 1 FROM files WHERE path = 'src.md';",
         )
         .expect("rows under the old fold");
-        assert_eq!(migrate(&mut conn).expect("migrate"), 44);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 45);
 
         let integrity: String = conn
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -1696,12 +1700,18 @@ mod tests {
         assert_eq!(left, 0, "a file's rows go with it");
     }
 
-    /// Migration 044 (#2313): every note is read again for its tags. The old
-    /// rows stay until then.
+    /// Migrations 044 (#2313) and 045 (#2323): every note is read again for its
+    /// tags. The old rows stay until then.
     #[test]
-    fn migration_044_forces_a_reindex_and_keeps_the_tags_until_then() {
+    fn migrations_044_and_045_force_a_reindex_and_keep_the_tags_until_then() {
+        for version in [44, 45] {
+            assert_reindexes_tags(version);
+        }
+    }
+
+    fn assert_reindexes_tags(version: u32) {
         let mut conn = fresh_db();
-        migrate_up_to(&mut conn, 43).expect("freeze at schema 43");
+        migrate_up_to(&mut conn, version - 1).expect("freeze at the schema before");
         conn.execute_batch(
             "INSERT INTO files (path, name, extension, size_bytes, mtime_ms, content_hash,
                  parser_version, indexed_at_ms, is_markdown)
@@ -1709,7 +1719,7 @@ mod tests {
              INSERT INTO file_tags (file_id, tag_norm) SELECT id, 'part' FROM files;",
         )
         .unwrap();
-        migrate_up_to(&mut conn, 44).unwrap();
+        migrate_up_to(&mut conn, version).unwrap();
         let row: (i64, String) = conn
             .query_row(
                 "SELECT size_bytes, tag_norm FROM files JOIN file_tags ON file_id = files.id",
@@ -1717,7 +1727,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(row, (-1, "part".to_string()));
+        assert_eq!(row, (-1, "part".to_string()), "migration {version}");
     }
 
     #[test]
@@ -2698,11 +2708,11 @@ mod tests {
     /// #1426: migration 041 adds the two partial indexes over the folded
     /// targets of dangling links — an exact target by its path, a bare
     /// name by its name. Migration 042 (#1705) rebuilds both from the same
-    /// text, so the text holds at the latest schema, 44.
+    /// text, so the text holds at the latest schema, 45.
     #[test]
     fn migration_041_adds_the_folded_target_indexes() {
         let mut conn = fresh_db();
-        assert_eq!(migrate(&mut conn).expect("migrate"), 44);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 45);
         for (index, function) in [
             ("idx_links_target_path_fold", "slate_link_target_path"),
             ("idx_links_target_name_fold", "slate_link_target_name"),

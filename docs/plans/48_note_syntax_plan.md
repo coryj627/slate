@@ -142,9 +142,9 @@ in Slate itself a stray `%%` still pairs with the next one, as today.
 
 **After a comment, the text is read afresh** to the end of its paragraph or
 list item, as if the comment were plain. A backtick or `$` in the comment
-pairs with nothing after it. Obsidian's reading view does the same. Links and
-citations do not do this yet: what the parser takes for code there still holds
-none, as before (NS-4).
+pairs with nothing after it. Obsidian's reading view does the same. The editor
+and the new function do this for links and citations too (NS-4). The index and
+Slate's own reading view do not yet.
 
 ### 3.2 Taken here unless the owner objects
 
@@ -152,7 +152,7 @@ none, as before (NS-4).
 |---|---|
 | What is a formula, for leaving things out? | What both the parser (`ENABLE_MATH`) and `extract_math_blocks` take for one, and a `$$` block that begins a paragraph, as the editor finds it (`interaction_display_math_ranges`). The notes of §2 point 4 keep their links. What is shown as math does not change. |
 | A citation in the text of a Markdown link or image | Not a citation, in any form: `[@a](u)`, `[see @a](u)`, `[@a][r]`, `![@a](i)`. The reading view already does this. A wikilink or tag there still counts. |
-| Whose reading decides what is code? | The caller's, if it passes one. Otherwise Slate's. Stylus can ask twice, once with each, and hide what either hides. |
+| Whose reading decides what is code? | The caller's: it says which of the parser's options it uses. The default is Slate's. Stylus can ask twice, once with each, and hide what either hides. |
 | `[[#Part]]`, with no note name | The new function lists it. `extract_links` still leaves it out, so the index does not change. |
 | Links and block ids inside comments | They stay in the index, as today. A rename must still update a link in a comment. Only the new function leaves them out. |
 
@@ -238,7 +238,7 @@ the last of two equal ids wins.
 
 ### NS-3: comments and tags follow one rule (closes #2313)
 
-Built on 2026-12-29, not merged. It follows the rule in §3.1.
+Built on 2026-12-29, on `main` since ab7769b1. It follows the rule in §3.1.
 
 - A new module, `comments.rs`, pairs the marks and finds the unclear place.
   `scan_comments` is gone. A list mark counts as such with its checkbox too, so
@@ -271,16 +271,13 @@ Built on 2026-12-29, not merged. It follows the rule in §3.1.
 
 ### NS-4: the public function (closes #2323)
 
-After NS-1 to NS-3. A new module, `note_syntax.rs`. A sketch; the names are
-open:
+Built on 2026-12-29, not merged. A new module, `note_syntax.rs`:
 
 ```rust
-/// What a parser took for code, formulas and Markdown links.
-pub struct NoteReading { /* sorted byte ranges */ }
+pub fn note_syntax(source: &str, body_start: usize, dialect: NoteDialect) -> NoteSyntax;
 
-pub fn read_note(source: &str, body_start: usize) -> NoteReading;
-
-pub fn note_syntax(source: &str, body_start: usize, reading: &NoteReading) -> NoteSyntax;
+/// What the caller's parser knows beside Slate's. The default is Slate's.
+pub struct NoteDialect { pub footnotes: bool, pub tables: bool, pub task_lists: bool }
 
 pub struct NoteSyntax {
     /// In order. Only a Markdown link may hold another item.
@@ -290,20 +287,68 @@ pub struct NoteSyntax {
 }
 ```
 
+- **A dialect, not a reading.** This plan had the caller pass what its parser
+  took for code. The function also has to read the note again after a comment,
+  so it needs the parser's options, not one result. The options are the whole
+  difference between Stylus and Slate.
 - Kinds: comment, wikilink, embed, Markdown link, citation, tag, block id.
 - `body_start` is taken as given. The function never looks for properties, so
   #2299 cannot reach it.
-- A comment is one range from `%%` to `%%`, also over a code block.
-- `highlight_spans` takes comments, wikilinks, citations and tags from this
-  module, then adds code colors. So there is one set of rules.
+- **Which one counts:**
+  - A comment is one range from `%%` to `%%`, also over a code block, and
+    nothing in it is an item. A link that runs into one is none. A Markdown
+    link may hold a whole comment, and its text and address leave it out.
+  - Nothing begins in code, a formula, HTML, or a link's address, title or
+    definition.
+  - Of a wikilink and a Markdown link that overlap, the one that begins first
+    counts. A wikilink owns all of its text, also the code in it, as in
+    Obsidian.
+  - A citation in brackets stays in its block and runs into no link or
+    comment. If it would, only its `@key` is a citation.
+  - Of equal block ids, the last one that shows counts.
+- **After a comment, the text is read afresh** (§3.1) for every kind.
+- The editor's colors take comments, wikilinks, citations, tags and inline code
+  from this module. The tag index does too.
 - No FFI: Stylus uses the crate directly, and the hosts keep
   `highlight_spans`.
+- **Reindex:** migration 045, as 044. Links, citations and block ids in the
+  index are what they were. The tags are not, in rare notes: a tag after a
+  comment that holds a lone backtick or `$`, or in a citation that holds code.
+- **What changes in the editor's colors,** all in rare notes:
+  - A link, a citation or code after a comment that holds a lone backtick or
+    `$` counts now.
+  - `[[Note]]` or `@key` in HTML, or in a link's address or title, has no
+    color.
+  - Code in a wikilink or citation no longer takes the color of the whole.
+  - `[@key [[Note]] …]` and `[@key [text](u) …]`: the key and the link each
+    have their color.
+- **In the reading view,** `[[Note|the `code` name]]` is a link now. It was
+  plain text. Nothing else changed in the notes of the VoiceOver pass.
+- **Fixed with it:** after a comment, a pair of `$` that is no formula
+  (``$`%%` $``, `$a$5`) hid the inline code in it from the pairing of the marks
+  (NS-3). A `%%` in that code opened a comment.
 - **Tests.** Each kind next to and inside each other kind, with a real one
-  after it. `highlight_spans` before and after, on random notes. The slow
-  inputs of NS-1 through this function.
-- **No grammars.** A script builds a small program that calls only this
-  function and fails if it is over a size limit (0.7 MB against 18.7 MB
-  today). It is not a WebAssembly build; that check is #2155.
+  after it. The rules above on all short notes and on random ones, and a
+  comment against the same note with a plain word in its place. The slow
+  inputs of NS-1 through this function. `highlight_spans` against `main` on
+  5.5 million random notes: every difference is one of those above, and the
+  links, citations and block ids of the index are the same in all.
+- **Cost.** A key press takes as long as before. Coloring a whole note of 1 MB
+  takes 19 ms instead of 16, or 35 instead of 33 with formulas.
+- **No grammars.** `scripts/check-note-syntax-links.sh` builds a small program
+  that calls only this function, and fails if it has a tree-sitter symbol. This
+  is exact where a size limit is a guess. It runs in `make ci` and the Rust
+  lane. It is not a WebAssembly build; that check is #2155.
+- **VoiceOver:** a pass on six such notes, with the phrases in the PR.
+- **Deferred:** the index does not follow the last rules yet. It takes
+  `[[Note]]` in HTML or in a link's address or title for a link, an id there
+  for a block id, and misses a link after a comment that holds a lone
+  backtick. A citation there can run into a link. Following them means one
+  more reindex.
+- **Deferred:** the reading view parses its text itself, with the comments in
+  it. So a lone backtick in a comment still makes code of what follows, up to
+  the next backtick, and a Markdown link in a comment is a link. Both are as
+  before NS-4. The VoiceOver pass found the first.
 
 ## 5. Order
 
@@ -321,7 +366,7 @@ Stylus's specs 1, 5 and 6, and the first parts of 3, 7 and 10, do not wait.
 |---|---|
 | A formula rule that is too wide drops real links, and a rename then misses them | The rule of §3.2, and the rename test in NS-2 |
 | The highlighted window goes stale after a distant `$$` or `%%` | The fallback in NS-2, and the comparison tests |
-| Two updates (NS-2, NS-3) each reindex the vault once | Accepted. Slate has no release yet |
+| Three updates (NS-2 to NS-4) each reindex the vault once | Accepted. Slate has no release yet |
 | Private text is shown where a comment's end is unclear | `unclear_from`, and each consumer hides more |
 | Each PR touches `crates/`, so each runs the whole Windows lane | Four PRs and no more; batch the pushes |
 

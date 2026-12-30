@@ -57,7 +57,7 @@
 
 use std::collections::HashMap;
 
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use crate::forward_scan::{RangeCursor, add_steps};
 use crate::line_index::LineTracker;
@@ -124,14 +124,44 @@ pub fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
     let body_offset = source.len() - body.len();
     let body_line = LineTracker::new(source).line_at(body_offset) - 1;
 
+    let literal = crate::links::BodyLinks::of(body).literal_ranges();
+    let mut preview = Preview::default();
+    let anchors = anchors(body, &literal, Options::empty());
+    let out = anchors.into_iter().enumerate().map(|(ordinal, anchor)| {
+        let block = anchor.block;
+        BlockAnchor {
+            ordinal: ordinal as u32,
+            block_id: anchor.id.to_string(),
+            kind: block.kind,
+            line_start: body_line + block.line_start,
+            line_end: body_line + anchor.line_end,
+            byte_start: (body_offset + block.byte_start) as u32,
+            byte_end: (body_offset + anchor.byte_end) as u32,
+            text_preview: preview.of(body, block.byte_start, anchor.byte_end),
+        }
+    });
+    out.collect()
+}
+
+/// The ids of `body` that name a block, in order, one for each name. No `^` in
+/// `excluded` (sorted and disjoint) or in an HTML block is one. `more` are
+/// parser options that the caller adds.
+pub(crate) fn anchors<'a>(
+    body: &'a str,
+    excluded: &[(usize, usize)],
+    more: Options,
+) -> Vec<FoundAnchor<'a>> {
+    if !might_contain_anchor(body) {
+        return Vec::new();
+    }
     // The parse tells the outermost block that holds each anchor, and where
     // each run of text ends.
     let BlockScan {
         blocks,
         text_ends,
         html,
-    } = scan_blocks(body);
-    let excluded = excluded_ranges(body, html);
+    } = scan_blocks(body, more);
+    let excluded = crate::links::join_ranges([excluded, &html]);
     let mut lines = LineCursor::new(body);
     let mut owners = OwnerCursor::new(&blocks);
     let mut ends = TextEnds { ahead: &text_ends };
@@ -152,8 +182,9 @@ pub fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
         let ends_its_text = ends.has(anchor_byte + 1 + id.len());
         let this = found.len();
         found.push(FoundAnchor {
+            at: anchor_byte,
             id,
-            block,
+            block: *block,
             byte_end,
             line_end,
             ends_its_text,
@@ -168,51 +199,30 @@ pub fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
             .or_insert(this);
     }
 
-    let mut out: Vec<BlockAnchor> = Vec::new();
-    let mut preview = Preview::default();
-    for (n, anchor) in found.iter().enumerate() {
-        if chosen[anchor.id] != n {
-            continue;
-        }
-        let byte_start = anchor.block.byte_start;
-        out.push(BlockAnchor {
-            ordinal: out.len() as u32,
-            block_id: anchor.id.to_string(),
-            kind: anchor.block.kind,
-            line_start: body_line + anchor.block.line_start,
-            line_end: body_line + anchor.line_end,
-            byte_start: (body_offset + byte_start) as u32,
-            byte_end: (body_offset + anchor.byte_end) as u32,
-            text_preview: preview.of(body, byte_start, anchor.byte_end),
-        });
-    }
-    out
+    let mut n = 0..;
+    found.retain(|anchor| Some(chosen[anchor.id]) == n.next());
+    found
 }
 
 /// An id that has a block, and what decides between equal ones.
-struct FoundAnchor<'a> {
-    id: &'a str,
-    block: &'a BlockRange,
-    byte_end: usize,
+pub(crate) struct FoundAnchor<'a> {
+    /// The place of its `^`.
+    pub(crate) at: usize,
+    pub(crate) id: &'a str,
+    pub(crate) block: BlockRange,
+    /// Where the block ends, with the line of the id.
+    pub(crate) byte_end: usize,
     line_end: u32,
     /// Nothing but space follows it in its paragraph, item or heading.
     ends_its_text: bool,
 }
 
-/// Where a `^` is no anchor: code, formulas, and the HTML blocks in `html`.
-fn excluded_ranges(body: &str, html: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
-    let mut ranges = crate::links::BodyLinks::of(body).literal_ranges();
-    ranges.extend(html);
-    ranges.sort_unstable();
-    crate::tasks::coalesce_ranges(ranges)
-}
-
 #[derive(Debug, Clone, Copy)]
-struct BlockRange {
+pub(crate) struct BlockRange {
     kind: BlockKind,
     /// 1-based line number of `byte_start`.
     line_start: u32,
-    byte_start: usize,
+    pub(crate) byte_start: usize,
     byte_end: usize,
     /// For a heading, its end without the line end, and that line's number:
     /// an underlined heading goes on after the line with the id. Zero for the
@@ -230,7 +240,7 @@ struct BlockScan {
     html: Vec<(usize, usize)>,
 }
 
-fn scan_blocks(body: &str) -> BlockScan {
+fn scan_blocks(body: &str, more: Options) -> BlockScan {
     // Track only the OUTERMOST block of each kind so a paragraph
     // nested in a list item doesn't show up as both kinds. The
     // outer kind (list_item) wins because it's what the user
@@ -242,7 +252,7 @@ fn scan_blocks(body: &str) -> BlockScan {
     let mut html = Vec::new();
     let mut run: Option<(usize, usize)> = None;
     let mut lines = LineTracker::new(body);
-    for (event, range) in Parser::new(body).into_offset_iter() {
+    for (event, range) in Parser::new_ext(body, more).into_offset_iter() {
         if is_inline(&event) {
             let (start, end) = run.unwrap_or((range.start, range.end));
             run = Some((start, end.max(range.end)));
@@ -588,7 +598,7 @@ impl Preview {
 /// be found.
 #[cfg(test)]
 mod oracle {
-    use super::{BlockAnchor, BlockRange, BlockScan, excluded_ranges, is_id_byte, scan_blocks};
+    use super::{BlockAnchor, BlockRange, BlockScan, Options, is_id_byte, scan_blocks};
 
     pub(super) fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
         let body = crate::frontmatter::body_after_frontmatter(source);
@@ -597,16 +607,17 @@ mod oracle {
             blocks,
             text_ends,
             html,
-        } = scan_blocks(body);
+        } = scan_blocks(body, Options::empty());
+        let literal = crate::links::BodyLinks::of(body).literal_ranges();
+        let excluded = crate::links::join_ranges([&literal, &html]);
         // In document order, each with its block if it has one.
-        let anchors: Vec<(usize, String, BlockRange)> =
-            find_anchor_candidates(body, &excluded_ranges(body, html))
-                .into_iter()
-                .filter_map(|(at, id)| {
-                    let block = find_owning_block(&blocks, body, at)?;
-                    Some((at, id, block))
-                })
-                .collect();
+        let anchors: Vec<(usize, String, BlockRange)> = find_anchor_candidates(body, &excluded)
+            .into_iter()
+            .filter_map(|(at, id)| {
+                let block = find_owning_block(&blocks, body, at)?;
+                Some((at, id, block))
+            })
+            .collect();
         let ends_its_text = |at: usize, id: &str| {
             text_ends
                 .iter()

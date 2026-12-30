@@ -16,9 +16,8 @@
 //!    `pulldown-cmark` parse that already feeds the render view and the
 //!    link/task/block extractors.
 //! 2. **Slate-specific tokens** ([`highlight_spans`] folds these in):
-//!    `[[wikilink]]` / `![[embed]]` (reusing [`crate::links`], already
-//!    code-suppressed), `[@cite]` (reusing [`crate::citations`]), and
-//!    dependency-free scanners for `#tag` and `%%comment%%`.
+//!    `[[wikilink]]` / `![[embed]]`, `[@cite]`, `#tag` and `%%comment%%`,
+//!    all from [`crate::note_syntax`], with their overlaps settled.
 //! 3. **Fenced-code internals** ([`highlight_spans`] overlays these):
 //!    reuse [`crate::code`]'s tree-sitter tokens, mapped to host offsets
 //!    and nested inside the `CodeFence` span.
@@ -34,9 +33,10 @@
 use crate::code::{RawCodeBlock, TokenKind, highlight_code};
 #[cfg(test)]
 use crate::links::LinkKind;
+use crate::note_syntax::{BodySyntax, scan_tags};
 // extract_links / extract_citations are used only by the #[cfg(test)]
-// differential oracles (wikilink_spans / citation_spans); production fuses
-// their work via collect_code_ranges + scan_wikilinks + scan_citations (#388).
+// differential oracles (wikilink_spans / citation_spans); production takes
+// both from note_syntax.
 #[cfg(test)]
 use crate::citations::extract_citations;
 #[cfg(test)]
@@ -123,9 +123,9 @@ impl EditorSpan {
 /// coverage scheme: higher-priority spans win, and any span that
 /// intersects an already-accepted one is dropped — so a `#tag` inside a
 /// fenced code block, or any token inside a `%%comment%%`, is not
-/// separately highlighted. Wikilinks, citations and comments already arrive
-/// code-suppressed from their canonical extractors; the tag scanner relies on
-/// this sweep for the same suppression.
+/// separately highlighted. Slate's own tokens arrive with the overlaps between
+/// them settled ([`crate::note_syntax`]); the sweep settles them with the
+/// Markdown structure.
 ///
 /// `Link`, `Image`, and `BlockQuote` are semantic overlays (#747). Both
 /// native palettes leave them uncoloured. Adding them after the visual
@@ -150,7 +150,12 @@ pub fn highlight_spans(source: &str) -> Vec<EditorSpan> {
         tags,
         comments,
         formulas,
+        inline_code,
     } = BodySpans::of(source);
+    // The parser alone knows no comments, and pairs a backtick in one with the
+    // next one after it.
+    spans.retain(|span| span.kind != EditorSpanKind::InlineCode);
+    spans.extend(inline_code);
     spans.extend(wikilinks);
     spans.extend(citations);
     spans.extend(tags);
@@ -172,29 +177,13 @@ pub fn highlight_spans(source: &str) -> Vec<EditorSpan> {
 /// These are the [`EditorSpanKind::Tag`]s of [`highlight_spans`], and those in
 /// headings: the editor paints a heading as one span, over the tags in it.
 pub(crate) fn inline_tags(source: &str) -> Vec<std::ops::Range<usize>> {
-    let body = BodySpans::of(source);
-    if body.tags.is_empty() {
-        return Vec::new();
-    }
     // Only the body: read as Markdown, the properties can open a code block.
-    let body_text = crate::frontmatter::body_after_frontmatter(source);
-    let body_start = (source.len() - body_text.len()) as u32;
-    let mut spans = markdown_spans(body_text);
-    spans.retain_mut(|span| {
-        span.start_byte += body_start;
-        span.end_byte += body_start;
-        matches!(
-            span.kind,
-            EditorSpanKind::InlineCode | EditorSpanKind::CodeFence
-        )
-    });
-    for more in [body.wikilinks, body.citations, body.tags, body.comments] {
-        spans.extend(more);
-    }
-    resolve_overlaps(source, spans)
+    let body = crate::frontmatter::body_after_frontmatter(source);
+    let body_start = source.len() - body.len();
+    BodySyntax::of(body, Options::empty())
+        .tags
         .into_iter()
-        .filter(|span| span.kind == EditorSpanKind::Tag)
-        .map(|span| span.start_byte as usize..span.end_byte as usize)
+        .map(|(start, end)| body_start + start..body_start + end)
         .collect()
 }
 
@@ -1366,17 +1355,18 @@ fn raw_structure_and_code(source: &str) -> (Vec<EditorSpan>, Vec<EditorSpan>) {
     (structure, code)
 }
 
-/// What the extractors find in the body, in whole-source coordinates. One
-/// [`BodyLinks`](crate::links::BodyLinks) feeds both scanners (#388), so code
-/// and formulas suppress wikilinks and citations alike. Same output as
-/// `extract_links` and `extract_citations`, pinned by the
-/// `consolidated_matches_reference` proptest. Tags and comments go by the same
-/// reading of the body (#2313).
+/// What [`crate::note_syntax`] finds in the body, as spans of the whole source.
+/// It is the one reading of Slate's syntax (#2323), so the colors can't differ
+/// from what other programs show.
+///
+/// A link to a place in the same note (`[[#Part]]`) has no color: it is no link
+/// to the hosts yet.
 struct BodySpans {
     wikilinks: Vec<EditorSpan>,
     citations: Vec<EditorSpan>,
     tags: Vec<EditorSpan>,
     comments: Vec<EditorSpan>,
+    inline_code: Vec<EditorSpan>,
     formulas: Vec<(u32, u32)>,
 }
 
@@ -1384,53 +1374,52 @@ impl BodySpans {
     fn of(source: &str) -> Self {
         let body = crate::frontmatter::body_after_frontmatter(source);
         let shift = |at: usize| (at + source.len() - body.len()) as u32;
-        let links = crate::links::BodyLinks::of(body);
-        let citations = crate::citations::scan_citations(body, &links.ranges_without_citations())
-            .into_iter()
-            .map(|c| EditorSpan {
-                start_byte: shift(c.byte_offset as usize),
-                end_byte: shift(c.byte_offset as usize + c.raw.len()),
-                kind: EditorSpanKind::Citation,
-            })
-            .collect();
         let span = |(start, end), kind| EditorSpan {
             start_byte: shift(start),
             end_byte: shift(end),
             kind,
         };
-        let tags = scan_tags(body, &links.ranges_without_tags())
-            .into_iter()
-            .map(|range| span(range, EditorSpanKind::Tag))
-            .collect();
-        let comments = links
-            .comments(body)
-            .ranges
-            .into_iter()
-            .map(|range| span(range, EditorSpanKind::Comment))
-            .collect();
-        let formulas = links
-            .formulas
+        let spans = |ranges: &[(usize, usize)], kind: EditorSpanKind| {
+            let of = |&range: &(usize, usize)| span(range, kind.clone());
+            ranges.iter().map(of).collect()
+        };
+        let found = BodySyntax::of(body, Options::empty());
+        let citations = found
+            .citations
             .iter()
-            .map(|&(start, end)| (shift(start), shift(end)))
+            .map(|c| {
+                span(
+                    crate::note_syntax::citation_range(c),
+                    EditorSpanKind::Citation,
+                )
+            })
             .collect();
-        let wikilinks = links
+        let wikilinks = found
             .wikilinks
-            .into_iter()
-            .map(|l| EditorSpan {
-                start_byte: shift(l.span_start),
-                end_byte: shift(l.span_end),
-                kind: if l.is_embed {
+            .iter()
+            .map(|l| {
+                let kind = if l.is_embed {
                     EditorSpanKind::Embed
                 } else {
                     EditorSpanKind::Wikilink
-                },
+                };
+                span((l.span_start, l.span_end), kind)
             })
+            .collect();
+        let tags = spans(&found.tags, EditorSpanKind::Tag);
+        let comments = spans(&found.comments.ranges, EditorSpanKind::Comment);
+        let inline_code = spans(&found.inline_code, EditorSpanKind::InlineCode);
+        let formulas = found
+            .formulas
+            .iter()
+            .map(|&(start, end)| (shift(start), shift(end)))
             .collect();
         Self {
             wikilinks,
             citations,
             tags,
             comments,
+            inline_code,
             formulas,
         }
     }
@@ -1475,51 +1464,6 @@ fn citation_spans(source: &str) -> Vec<EditorSpan> {
             kind: EditorSpanKind::Citation,
         })
         .collect()
-}
-
-/// Scan inline `#tag`s: `#` + ASCII letter + Unicode word chars / `-` /
-/// `/`, not preceded by a word char or another `#` (so `# heading`,
-/// `##`, `word#x`, and `café#x` don't match), and not escaped (`\#x`).
-/// Mirrors the Swift `(?<![\w#])#[A-Za-z][\w/-]*` with Unicode-aware `\w`
-/// (#385), so it goes by chars, not bytes.
-///
-/// No tag begins in `excluded` (links' addresses, HTML and formulas: sorted
-/// and disjoint) or in a bare address (`https://e.org/#part`). Suppression
-/// inside code and comments is handled by the overlap sweep, not here.
-fn scan_tags(body: &str, excluded: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let mut excluded = crate::forward_scan::RangeCursor::new(excluded);
-    let mut out = Vec::new();
-    let mut previous = ' ';
-    let mut in_address = false;
-    let mut tag_end = 0;
-    for (at, c) in body.char_indices() {
-        let before = std::mem::replace(&mut previous, c);
-        if at < tag_end {
-            continue;
-        }
-        if excluded.contains(at) || c.is_whitespace() || c == '<' {
-            in_address = false;
-            continue;
-        }
-        let rest = &body[at..];
-        in_address |= c == ':' && before.is_ascii_alphanumeric() && rest.starts_with("://")
-            || c == 'w' && !is_word_char(before) && rest.starts_with("www.");
-        if c != '#'
-            || in_address
-            || is_word_char(before)
-            || before == '#'
-            || !rest[1..].starts_with(|first: char| first.is_ascii_alphabetic())
-            || crate::links::is_escaped_at(body.as_bytes(), at)
-        {
-            continue;
-        }
-        let length = rest[1..]
-            .find(|c| !is_tag_char(c))
-            .map_or(rest.len(), |end| end + 1);
-        tag_end = at + length;
-        out.push((at, tag_end));
-    }
-    out
 }
 
 /// Every adjacent pair of non-overlapping lexical `%%` tokens, without
@@ -1729,8 +1673,13 @@ fn map_content_to_host(segs: &[(usize, usize, usize)], off: usize) -> Option<usi
 
 /// The pre-#388 four-pass implementation of [`highlight_spans`], kept as
 /// the differential oracle: `consolidated_matches_reference` proptests that
-/// the fused two-pass [`highlight_spans`] returns byte-identical output.
-/// Because #388 is a pure perf refactor, any divergence is a bug.
+/// [`highlight_spans`] returns byte-identical output.
+///
+/// The extractors of the index take more for a link or a citation than
+/// [`crate::note_syntax`] does (#2323): what stands in HTML or a link's address,
+/// and what a backtick or `$` in a comment leaves of the text after it. So they
+/// get the note without those marks here, and what begins in HTML or an address
+/// is left out.
 #[cfg(test)]
 fn highlight_spans_reference(source: &str) -> Vec<EditorSpan> {
     let (semantic, mut spans): (Vec<_>, Vec<_>) = markdown_spans(source)
@@ -1744,14 +1693,44 @@ fn highlight_spans_reference(source: &str) -> Vec<EditorSpan> {
             kind: EditorSpanKind::Frontmatter,
         });
     }
-    spans.extend(wikilink_spans(source));
-    spans.extend(citation_spans(source));
     let BodySpans {
         tags,
         comments,
         formulas,
         ..
     } = BodySpans::of(source);
+    let code_blocks = crate::links::BodyLinks::of(&source[fm_end..]).code_blocks;
+    let holds = |ranges: &[(usize, usize)], at| ranges.iter().any(|r| r.0 <= at && at < r.1);
+    let in_comment = |at: usize| {
+        let mut comments = comments.iter();
+        comments.any(|c| c.start_byte as usize <= at && at < c.end_byte as usize)
+    };
+    let is_mark = |(at, c): (usize, char)| {
+        "`$<[]()\\'\"".contains(c) && in_comment(at) && !holds(&code_blocks, at - fm_end)
+    };
+    let plain: String = source
+        .char_indices()
+        .map(|found| if is_mark(found) { 'x' } else { found.1 })
+        .collect();
+    let not_text = crate::links::BodyLinks::of(&plain[fm_end..]).not_text();
+    let mut found = wikilink_spans(&plain);
+    found.extend(citation_spans(&plain));
+    found.retain(|span| !holds(&not_text, span.start_byte as usize - fm_end));
+    let is_code = |span: &EditorSpan| span.kind == EditorSpanKind::InlineCode;
+    let mut code = markdown_spans(&plain[fm_end..]);
+    code.retain(is_code);
+    for span in &mut code {
+        span.start_byte += fm_end as u32;
+        span.end_byte += fm_end as u32;
+    }
+    code.retain(|code| {
+        let holds_it =
+            |item: &EditorSpan| (item.start_byte..item.end_byte).contains(&code.start_byte);
+        !found.iter().any(holds_it)
+    });
+    spans.retain(|span| !is_code(span));
+    spans.extend(code);
+    spans.extend(found);
     spans.extend(tags);
     spans.extend(comments.iter().cloned());
     let mut resolved = resolve_overlaps(source, spans);
@@ -1979,14 +1958,6 @@ fn trim_trailing_newline(
         range.end -= 1;
     }
     range
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-fn is_tag_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '/')
 }
 
 #[cfg(test)]
@@ -2622,6 +2593,66 @@ mod tests {
                 s.start_byte >= fence.start_byte && s.end_byte <= fence.end_byte,
                 "code token {s:?} should nest inside fence {fence:?}"
             );
+        }
+    }
+
+    /// #2313, #2323: a backtick in a comment pairs with nothing after it.
+    #[test]
+    fn inline_code_is_read_afresh_after_a_comment() {
+        for src in [
+            "%% ` %% [[N]] `b` #t",
+            "%% ` %%\n\n- [[N]] `b` #t",
+            "---\nk: `\n---\n%% ` %% [[N]] `b` #t",
+        ] {
+            let spans = highlight_spans(src);
+            let found = spans.iter().map(|s| slice(src, s)).collect::<Vec<_>>();
+            assert_eq!(
+                found[found.len() - 4..],
+                ["%% ` %%", "[[N]]", "`b`", "#t"],
+                "{src:?}"
+            );
+        }
+    }
+
+    /// #2323: such a link or citation is one item, as in the index, whatever
+    /// inline code it holds.
+    #[test]
+    fn a_link_or_citation_keeps_the_code_in_it() {
+        for (src, expected) in [
+            (
+                "[[N|the `b` #t]] `c`",
+                vec![
+                    ("[[N|the `b` #t]]", EditorSpanKind::Wikilink),
+                    ("`c`", EditorSpanKind::InlineCode),
+                ],
+            ),
+            (
+                "![[N `x]] y` #t",
+                vec![
+                    ("![[N `x]]", EditorSpanKind::Embed),
+                    ("#t", EditorSpanKind::Tag),
+                ],
+            ),
+            (
+                "[see `x` #t @k]",
+                vec![("[see `x` #t @k]", EditorSpanKind::Citation)],
+            ),
+            // The editor colors no link to a part of the note.
+            ("[[#the `b` #t]]", vec![("`b`", EditorSpanKind::InlineCode)]),
+            (
+                "`[[N]]` `[@k]`",
+                vec![
+                    ("`[[N]]`", EditorSpanKind::InlineCode),
+                    ("`[@k]`", EditorSpanKind::InlineCode),
+                ],
+            ),
+        ] {
+            let spans = highlight_spans(src);
+            let found: Vec<_> = spans
+                .iter()
+                .map(|s| (slice(src, s), s.kind.clone()))
+                .collect();
+            assert_eq!(found, expected, "{src:?}");
         }
     }
 
@@ -3357,12 +3388,8 @@ mod range_proptests {
             assert_ranged_invariant(&src, a, b)?;
         }
 
-        /// #388: the fused two-pass `highlight_spans` must return
-        /// byte-identical output to the pre-refactor four-pass
-        /// `highlight_spans_reference` — a pure perf refactor, so any
-        /// divergence (incl. the body code-range equivalence between the
-        /// shared `collect_code_ranges` and the link extractor's
-        /// strikethrough-enabled pass) is a bug.
+        /// #388, #2323: `highlight_spans` must return byte-identical output to
+        /// `highlight_spans_reference`, which asks each extractor on its own.
         #[test]
         fn consolidated_matches_reference(src in liney_source()) {
             prop_assert_eq!(highlight_spans(&src), highlight_spans_reference(&src), "src={:?}", src);

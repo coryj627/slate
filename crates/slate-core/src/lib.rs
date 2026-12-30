@@ -79,6 +79,7 @@ pub mod links_db;
 pub mod math;
 mod more_panels;
 mod name_fold;
+pub mod note_syntax;
 pub mod oplog;
 pub mod oplog_compaction;
 pub(crate) mod oplog_events;
@@ -153,6 +154,7 @@ pub use link_resolver::{
 };
 pub use links::{LinkAnchor, LinkKind, ParsedLink, extract_links};
 pub use links_db::{Backlink, OutgoingLink, UnresolvedLink};
+pub use note_syntax::{NoteDialect, NoteSyntax, SyntaxItem, SyntaxKind, note_syntax};
 pub use oplog::{
     EditOp, OpAnnotation, OpKind, OpLogEntry, OplogHeader, decode_annotated, decode_edit_batch,
     encode_annotated, encode_edit_batch, reconstruct_at_tail,

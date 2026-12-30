@@ -40,18 +40,20 @@ pub(crate) struct Comments {
 
 impl Comments {
     /// `code_blocks` and `inline` (inline code and formulas) are each sorted
-    /// and disjoint.
+    /// and disjoint. It does no harm if `inline` holds the blocks too. `more`
+    /// are the parser options that found them, beside Slate's own.
     pub(crate) fn of(
         body: &str,
         code_blocks: &[(usize, usize)],
         inline: &[(usize, usize)],
+        more: Options,
     ) -> Self {
         let mut comments = Self::default();
         let mut marks = body.match_indices("%%").map(|(at, _)| at).peekable();
         let mut code = RangeCursor::new(code_blocks);
         let mut literal = RangeCursor::new(inline);
         let mut dollars = RangeCursor::new(inline);
-        let mut rest = RestOfBlock::new(body);
+        let mut rest = RestOfBlock::new(body, more);
         let mut last_end = 0;
         while let Some(open) = marks.next() {
             // A range that began in the last comment means nothing here.
@@ -139,11 +141,14 @@ fn after_list_mark(text: &str) -> Option<&str> {
 /// [`crate::math::formula_ranges`].
 struct RestOfBlock<'a> {
     body: &'a str,
+    more: Options,
     /// Read up to here.
     at: usize,
     end: usize,
     /// The last literal range found.
     literal: (usize, usize),
+    /// Up to here, each `$` is in a pair that is no formula, or closes it.
+    no_dollar_to: usize,
     /// Where blocks begin, and the runs of backticks by their length. Most
     /// notes need neither.
     block_starts: Option<Vec<usize>>,
@@ -151,12 +156,14 @@ struct RestOfBlock<'a> {
 }
 
 impl<'a> RestOfBlock<'a> {
-    fn new(body: &'a str) -> Self {
+    fn new(body: &'a str, more: Options) -> Self {
         Self {
             body,
+            more,
             at: 0,
             end: 0,
             literal: (0, 0),
+            no_dollar_to: 0,
             block_starts: None,
             backticks: None,
         }
@@ -170,12 +177,13 @@ impl<'a> RestOfBlock<'a> {
     fn begin(&mut self, at: usize) {
         self.at = at;
         self.literal = (at, at);
+        self.no_dollar_to = at;
         if at < self.end {
             return;
         }
         let starts = self
             .block_starts
-            .get_or_insert_with(|| block_starts(self.body));
+            .get_or_insert_with(|| block_starts(self.body, self.more));
         let next = starts.partition_point(|&start| start < at);
         self.end = starts.get(next).copied().unwrap_or(self.body.len());
     }
@@ -204,15 +212,19 @@ impl<'a> RestOfBlock<'a> {
                 let end = self.closing_backticks(start + run, run);
                 (run, end.map(|end| (end, true)))
             }
+            _ if start < self.no_dollar_to => (1, None),
             _ if bytes.get(start + 1) == Some(&b'$') => (2, dollars(bytes, start + 2)),
             _ => (1, dollar(bytes, start + 1)),
         };
         self.at = match pair {
-            Some((end, is_literal)) => {
-                if is_literal {
-                    self.literal = (start, end);
-                }
+            Some((end, true)) => {
+                self.literal = (start, end);
                 end
+            }
+            // Code in it is still code.
+            Some((end, false)) => {
+                self.no_dollar_to = end;
+                start + length
             }
             None => (start + length).min(self.end),
         };
@@ -275,10 +287,11 @@ fn dollars(text: &[u8], from: usize) -> Option<(usize, bool)> {
 }
 
 /// Where a paragraph, a list item or any other block begins or ends.
-fn block_starts(body: &str) -> Vec<usize> {
+pub(crate) fn block_starts(body: &str, more: Options) -> Vec<usize> {
     add_steps(body.len());
     let mut starts = Vec::new();
-    for (event, range) in Parser::new_ext(body, Options::ENABLE_STRIKETHROUGH).into_offset_iter() {
+    let options = Options::ENABLE_STRIKETHROUGH | more;
+    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
         if let Event::Start(tag) = event
             && !matches!(
                 tag,
@@ -451,9 +464,18 @@ mod tests {
         check_against_naive(&["%%", "$", "a", "\n"], 8);
     }
 
+    /// `$a$5` is no formula, so code in it is code.
+    #[test]
+    fn code_between_dollars_after_a_comment_is_read_as_if_it_were_plain() {
+        let found = comments("$a %% %%\n$`%%%% #s `$5");
+        assert_eq!(found.ranges, [(3, 8)]);
+        check_against_naive(&["%%", "`", "$", "5", "a"], 7);
+    }
+
     #[test]
     fn time_grows_with_the_note() {
         for unit in [
+            "%% $ %% $`a`$5",
             "%% ` %% ",
             "%% $x %% ",
             "%% $a %%$",
@@ -467,10 +489,7 @@ mod tests {
             "%% \\` %% \\$",
         ] {
             let note = |units| unit.repeat(units);
-            assert_steady(unit, 500, note, |body| {
-                let links = BodyLinks::of(body);
-                Comments::of(body, &links.code_blocks, &links.literal_ranges())
-            });
+            assert_steady(unit, 500, note, |body| BodyLinks::of(body).comments(body));
         }
     }
 }

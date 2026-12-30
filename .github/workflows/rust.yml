@@ -45,6 +45,7 @@ on:
       - 'rust-toolchain.toml'
       - 'crates/**'
       - '.config/nextest.toml'
+      - 'scripts/check-note-syntax-links.sh'
       - '.github/workflows/rust.yml'
 
 # Superseded pushes to the same PR cancel the in-flight run (a rapid
@@ -314,6 +315,11 @@ jobs:
           cargo nextest run --workspace --cargo-profile ci --locked
           --no-tests=fail --test-threads 1
           -E "test(=${TWO_SESSIONS_PERF_GUARD})"
+
+      - name: note_syntax links no tree-sitter grammar
+        # #2323: small programs call it to stay without the grammars. The
+        # sweep above has built the example already.
+        run: ./scripts/check-note-syntax-links.sh ci
 
       - name: Doc-tests
         # nextest doesn't run doctests; keep them via libtest. Edition
