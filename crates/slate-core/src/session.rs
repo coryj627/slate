@@ -12245,6 +12245,9 @@ fn scan_vault(
     // fix 2): the walk already counted each, so the canvas pass must not
     // count a board among them again. Bounded by the scan's error count.
     let mut walk_failed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // The files this walk read again. Their links were resolved before the
+    // prune, so one of them can name a row that the prune removes.
+    let mut read_again: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut file_meta_batch = crate::file_meta_db::FileMetaScanBatch::new();
     // A failed directory listing hides its whole subtree from the walk;
     // pruning on a partial view would evict live rows wholesale. Track
@@ -12300,6 +12303,7 @@ fn scan_vault(
                 EntryKind::File => {
                     report.files_seen += 1;
                     seen_files.insert(path.clone());
+                    let skipped_before = report.files_skipped;
                     if let Err(e) = index_file(
                         &tx,
                         provider,
@@ -12327,6 +12331,9 @@ fn scan_vault(
                         graph_sink.poison();
                         report.record_error(format!("{path}: {e}"));
                         walk_failed.insert(path.clone());
+                    }
+                    if report.files_skipped == skipped_before {
+                        read_again.insert(path.clone());
                     }
                     indexed_count += 1;
                     if let Some(l) = listener {
@@ -12401,6 +12408,7 @@ fn scan_vault(
             &tx,
             provider,
             &seen_files,
+            &read_again,
             graph_sink,
             &mut report.files_removed,
             &mut unbound_sources,
@@ -12656,11 +12664,16 @@ fn upsert_dir(
 /// that name it are set dangling, and their sources added to
 /// `unbound_sources`, so the scan's tail resolves them again: by #550's
 /// rule a removed row keeps the links that name it, and no scan resolved
-/// those links again. A row whose path names nothing keeps its links.
+/// those links again. A row whose path names nothing keeps its links, but
+/// not those of a source in `read_again`: this scan resolved them while the
+/// row still stood, though its file was gone. They are treated as an
+/// alias's links are.
+#[allow(clippy::too_many_arguments)] // one caller; the scan's own state
 fn prune_unseen_files(
     tx: &rusqlite::Transaction,
     provider: &dyn VaultProvider,
     seen_files: &std::collections::HashSet<String>,
+    read_again: &std::collections::HashSet<String>,
     graph_sink: &mut crate::graph::GraphOpSink,
     removed: &mut u64,
     unbound_sources: &mut Vec<String>,
@@ -12719,6 +12732,18 @@ fn prune_unseen_files(
                     .into_iter()
                     .filter(|source| seen_files.contains(source)),
             );
+        } else if named && !read_again.is_empty() {
+            for source in sources_of_links_naming(tx, &path)? {
+                if read_again.contains(&source) {
+                    tx.prepare_cached(
+                        "UPDATE links SET target_path = NULL
+                         WHERE target_path = ?1 AND is_external = 0
+                           AND source_file_id = (SELECT id FROM files WHERE path = ?2)",
+                    )?
+                    .execute(rusqlite::params![path, source])?;
+                    unbound_sources.push(source);
+                }
+            }
         }
         // W7-7 PR 7 (R-9): the scan's "removed" count.
         *removed += 1;
@@ -20365,6 +20390,22 @@ fn rename_prefix_in_index(
     Ok(())
 }
 
+/// The distinct source paths of the links resolved to `target`, in path order.
+fn sources_of_links_naming(
+    tx: &rusqlite::Transaction,
+    target: &str,
+) -> Result<Vec<String>, VaultError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT DISTINCT files.path
+         FROM links
+         JOIN files ON files.id = links.source_file_id
+         WHERE links.target_path = ?1 AND links.is_external = 0
+         ORDER BY files.path",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![target], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Set dangling every resolved link that names `alias`, a spelling the volume
 /// stores nothing under, and return the distinct source paths of those
 /// links in path order (#1955, comment 6934246381, item 2). The caller has
@@ -20374,17 +20415,7 @@ fn unbind_links_naming_alias(
     tx: &rusqlite::Transaction,
     alias: &str,
 ) -> Result<Vec<String>, VaultError> {
-    let sources: Vec<String> = {
-        let mut stmt = tx.prepare_cached(
-            "SELECT DISTINCT files.path
-             FROM links
-             JOIN files ON files.id = links.source_file_id
-             WHERE links.target_path = ?1 AND links.is_external = 0
-             ORDER BY files.path",
-        )?;
-        let rows = stmt.query_map(rusqlite::params![alias], |row| row.get::<_, String>(0))?;
-        rows.collect::<Result<_, _>>()?
-    };
+    let sources = sources_of_links_naming(tx, alias)?;
     if !sources.is_empty() {
         tx.execute(
             "UPDATE links SET target_path = NULL WHERE target_path = ?1 AND is_external = 0",

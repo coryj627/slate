@@ -165,7 +165,8 @@ files. Each is one `claude/…` branch from `main`, tests first.
 
 ### NS-1: the scans take time in proportion to the note (closes #2310)
 
-Built on 2026-12-28, not merged. The results do not change, so no reindex.
+Built on 2026-12-28, on `main` since b7e6dc63. The results do not change, so
+no reindex.
 
 - `citations.rs`: go through the brackets once. Keep the next `]`, the next
   paragraph break and the next usable `@`, and do not search for them again
@@ -183,25 +184,53 @@ Built on 2026-12-28, not merged. The results do not change, so no reindex.
 
 ### NS-2: nothing in code or a formula is a link, citation or block id (closes #2308, #2309)
 
-Can start now; merges after NS-1.
+Built on 2026-12-29, not merged. The owner added two of Obsidian's rules for
+block ids that day: an id on a heading is a block id, and the last of two equal
+ids wins.
 
-- One internal function gives the literal ranges: code blocks, inline code,
-  formulas by §3.2. The extractors share it. A second parse for formulas
-  runs only when the note has a `$`.
+- One internal type, `BodyLinks` in `links.rs`, gives the literal ranges: code
+  blocks, inline code, formulas by §3.2. The extractors and the highlighter
+  share it. The parses for formulas run only when the note has two `$`.
+- **What begins first wins,** between a formula and a link. In
+  `[[a$b]] and [[c$d]]` both links stay: the `$b]] and [[c$` between them is no
+  formula. An inline formula with a digit right after it is none either
+  (`$a [[Kept]] b$5`). Obsidian lists all three links.
+- Code in the text of a Markdown link is literal too. Until now
+  `` [`[[x]]`](u) `` gave a link to `x`.
+- An `@` in code or a formula gives a bracket no key. The rest of the bracket
+  still counts: `[see $x$ in @a]` is a citation of `a`.
 - Citations in link and image text are dropped.
 - `extract_blocks` leaves out inline code and formulas **before** it chooses
   between equal ids, and an id with no block no longer takes the name. An id
-  on a heading no longer goes to the paragraph above it.
+  on a heading names the heading alone, and no longer the paragraph above it.
+  In a list item or a quote, the item or the quote stays the block.
+- Obsidian takes an id only at the end of its text. Slate also finds one in the
+  middle (`See ^id for more.`). It still does, so that no embed breaks, but
+  such an id never wins over one at the end.
 - **The editor's window.** A `$$` block can cross blank lines, so typing `$$`
   can change links far below the window that is highlighted again.
   `highlight_window` needs to fall back to the whole note there, as it does
   for code blocks. Add `$` to the alphabets of the tests that compare window
-  and whole note.
-- **Reindex:** a migration with `UPDATE files SET size_bytes = -1`, as 038.
-  Without it, notes that have not changed keep the false rows.
+  and whole note. The window reads the note to see whether a `$$` pair crosses
+  it only if there is a `$$` on both sides of an end of the window, and the
+  window has a `$$`, `[`, `<` or `@`. As with a fence, links below a `$$` that
+  was deleted get their color back at the next full pass.
+- **Reindex:** migration 043, with `UPDATE files SET size_bytes = -1`, as 038.
+  Without it, notes that have not changed keep the false rows. It also builds
+  `blocks` again, whose `CHECK` did not allow a heading.
+- **Fixed with it:** a scan resolved the links of a note it read again before it
+  removed the rows of files that were gone. If such a file had been moved
+  outside Slate, the link stayed on its old place. The reindex reads
+  every note again, so the upgrade would have met this far more often. The scan
+  now resolves those links again.
 - **Tests.** Each row of #2308 and #2309 with a real one after it, the notes
   of §2 points 4 and 6, and a rename that still updates a link between two
   stray `$$`.
+- **In the reading view,** a wikilink or citation in an inline formula is plain
+  text now. A Markdown link there is not yet: see NS-3.
+- **Cost.** In a note with `$$` blocks above and below the line being typed, a
+  key press takes about 7 ms for each MB of the note (a build with light
+  optimization, one Mac). Without them it stays flat, under 0.01 ms.
 
 ### NS-3: comments and tags follow one rule (closes #2313)
 
@@ -210,13 +239,17 @@ Follows the rule in §3.1.
 - The new pairing in `scan_comments`, with the unclear place.
 - No tag in a link's address or title, an autolink, an HTML tag, a formula,
   or `[[#Part]]`. `[a #b](u)` keeps its tag.
+- The reading view has its own parse of Markdown links, and still shows
+  `$[f](x)$` as a link. The index has none since NS-2, so it is read as
+  unresolved. Make it plain text here, before the VoiceOver pass.
 - **Reindex** for the tag tables, in one migration.
 - **Tests.** Every note in §3.1, with CRLF too, and the unclear place for a
   code block and for a comment that opens after text. The window comparison and the
   `CommentIndex` checks with backticks and `$` next to `%%`. The tag index
   and the reading view for §2 point 2.
-- **VoiceOver:** text that was plain becomes a link in the reading view, so a
-  short pass on that note, with the phrases in the PR.
+- **VoiceOver:** text that was plain becomes a link in the reading view, and
+  links in formulas become plain, so a short pass on such notes, with the
+  phrases in the PR.
 
 ### NS-4: the public function (closes #2323)
 
@@ -280,10 +313,12 @@ Stylus's specs 1, 5 and 6, and the first parts of 3, 7 and 10, do not wait.
   from Stylus, but Slate can still lose text there. It deserves its own fix.
 - #2298, headings from tables, and #2155, the WebAssembly lane.
 - `[[#Part]]` as a working link in Slate's own reading view.
-- Three places where Obsidian's cache and Slate differ today, found on the
-  way. An id on a heading (`# Title ^id`) is listed by Obsidian, not by Slate.
-  Of two equal ids, Obsidian keeps the last and Slate the first. A tag in a
-  comment is listed by Obsidian, not by Slate. The two about ids touch the
-  code NS-2 changes and need the same reindex, so NS-2 is the cheapest place
-  if the owner wants them.
+- Places where Obsidian and Slate still differ, found on the way:
+  - A tag in a comment is listed by Obsidian, not by Slate.
+  - Obsidian compares block ids without regard to case: of `^Base` and then
+    `^base`, only the second counts. To Slate they are two ids.
+  - An id on its own line after a blank line, or right under a heading, names
+    the block above it in Obsidian. In Slate it is a paragraph of its own.
+  - Obsidian's inline formula can go over a line end. Slate's can't, so Slate
+    keeps the link in `$a`, new line, `[[Kept]] b$`.
 - #812, export. It should use NS-4, and hide from `unclear_from`.

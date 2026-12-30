@@ -315,6 +315,17 @@ impl DocBufferState {
             &self.structure,
             &self.body_structure,
             window_intersects_comment,
+            || {
+                let body = self
+                    .buffer
+                    .byte_slice_to_string(self.fm_end..self.buffer.len_bytes());
+                win_start >= self.fm_end
+                    && crate::math::display_math_crosses(
+                        &body,
+                        win_start - self.fm_end,
+                        win_end - self.fm_end,
+                    )
+            },
         )
         .unwrap_or_else(|| {
             // Whole-document fallback (rare): the window couldn't be parsed in

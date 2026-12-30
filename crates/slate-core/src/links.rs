@@ -198,13 +198,12 @@ fn extract_links_impl<S: MarkdownEventSink>(
 
     // Any possible link opener requires a complete walk even when a secondary
     // observer has already collected everything it needs.
-    let (md_links, code_ranges) = walk_markdown(body, sink, false);
-    let wiki_links = scan_wikilinks(body, &code_ranges);
+    let links = BodyLinks::read(body, sink);
     // Report validated wikilinks before their spans shift into full-source
     // coordinates. Metadata preview rewriting operates on this same body.
-    sink.observe_wikilinks(&wiki_links);
+    sink.observe_wikilinks(&links.wikilinks);
 
-    let mut out: Vec<ParsedLink> = md_links.into_iter().chain(wiki_links).collect();
+    let mut out: Vec<ParsedLink> = links.markdown.into_iter().chain(links.wikilinks).collect();
     if body_offset > 0 {
         // Shift offsets back into the original-source coordinate
         // space. No-op for the common no-frontmatter path because
@@ -218,6 +217,64 @@ fn extract_links_impl<S: MarkdownEventSink>(
     // semantics without sorting at the call site.
     out.sort_by_key(|link| link.span_start);
     out
+}
+
+/// The links of a note's body, and the text in which nothing is a link, a
+/// citation or a block id (#2308, #2309). Every extractor and the highlighter
+/// take both from here, so they can't disagree about what is literal.
+///
+/// The body is parsed once, and twice more only if it can hold a formula.
+pub(crate) struct BodyLinks {
+    /// Markdown links and images, the outermost ones only.
+    markdown: Vec<ParsedLink>,
+    pub(crate) wikilinks: Vec<ParsedLink>,
+    /// Code blocks and inline code.
+    code: Vec<(usize, usize)>,
+    /// What [`crate::math::formula_ranges`] gives, without the formulas that
+    /// begin inside a link and end after it.
+    pub(crate) formulas: Vec<(usize, usize)>,
+}
+
+impl BodyLinks {
+    pub(crate) fn of(body: &str) -> Self {
+        Self::read(body, &mut NoopMarkdownEventSink)
+    }
+
+    fn read<S: MarkdownEventSink>(body: &str, sink: &mut S) -> Self {
+        let (mut markdown, code) = walk_markdown(body, sink, false);
+        let candidates = crate::math::formula_ranges(body);
+        let spans = spans_of(&markdown);
+        let (wikilinks, formulas) = scan_wikilinks_and_formulas(body, &code, &candidates, &spans);
+        let mut in_formula = RangeCursor::new(&formulas);
+        markdown.retain(|link| !in_formula.contains(link.span_start));
+        Self {
+            markdown,
+            wikilinks,
+            code,
+            formulas,
+        }
+    }
+
+    /// Code and formulas: sorted and disjoint.
+    pub(crate) fn literal_ranges(&self) -> Vec<(usize, usize)> {
+        join_ranges([&self.code, &self.formulas])
+    }
+
+    /// Where no citation can stand: code, formulas, and Markdown links and
+    /// images as a whole. Sorted and disjoint.
+    pub(crate) fn ranges_without_citations(&self) -> Vec<(usize, usize)> {
+        join_ranges([&self.code, &self.formulas, &spans_of(&self.markdown)])
+    }
+}
+
+fn spans_of(links: &[ParsedLink]) -> Vec<(usize, usize)> {
+    links.iter().map(|l| (l.span_start, l.span_end)).collect()
+}
+
+fn join_ranges<const N: usize>(lists: [&[(usize, usize)]; N]) -> Vec<(usize, usize)> {
+    let mut ranges = lists.concat();
+    ranges.sort_unstable();
+    crate::tasks::coalesce_ranges(ranges)
 }
 
 /// Walks the pulldown-cmark event stream once to:
@@ -240,7 +297,7 @@ fn walk_markdown<S: MarkdownEventSink>(
         }
         match event {
             Event::Start(Tag::Link { dest_url, .. }) => {
-                let display = collect_inline_text(&mut parser, sink);
+                let display = collect_inline_text(&mut parser, sink, &mut code_ranges);
                 let url_string = dest_url.into_string();
                 let is_external = looks_external(&url_string);
                 let display_text = if display.is_empty() || display == url_string {
@@ -267,7 +324,7 @@ fn walk_markdown<S: MarkdownEventSink>(
                 });
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
-                let display = collect_inline_text(&mut parser, sink);
+                let display = collect_inline_text(&mut parser, sink, &mut code_ranges);
                 let url_string = dest_url.into_string();
                 let is_external = looks_external(&url_string);
                 let display_text = if display.is_empty() {
@@ -317,15 +374,25 @@ fn walk_markdown<S: MarkdownEventSink>(
 /// Tracks nesting depth because inline emphasis / code / nested links
 /// can also emit their own End events; we stop at the End that
 /// matches the outer Start the caller already consumed.
-fn collect_inline_text<'a, I, S>(parser: &mut I, sink: &mut S) -> String
+///
+/// Code in the text goes to `code_ranges`: it is as literal there as it is
+/// elsewhere.
+fn collect_inline_text<'a, I, S>(
+    parser: &mut I,
+    sink: &mut S,
+    code_ranges: &mut Vec<(usize, usize)>,
+) -> String
 where
     I: Iterator<Item = (Event<'a>, std::ops::Range<usize>)>,
     S: MarkdownEventSink,
 {
     let mut out = String::new();
     let mut depth = 1usize;
-    for (event, _) in parser.by_ref() {
+    for (event, range) in parser.by_ref() {
         sink.observe_event(&event);
+        if matches!(event, Event::Code(_)) {
+            code_ranges.push((range.start, range.end));
+        }
         match &event {
             Event::Start(_) => depth += 1,
             Event::End(_) => {
@@ -417,11 +484,23 @@ fn looks_external(url: &str) -> bool {
 }
 
 /// Scan the raw source for `[[…]]` wikilinks, skipping any whose
-/// opening `[[` falls inside a code range.
-pub(crate) fn scan_wikilinks(source: &str, code_ranges: &[(usize, usize)]) -> Vec<ParsedLink> {
+/// opening `[[` falls inside a code range or a formula. Returns the formulas
+/// too, because the two depend on each other: whichever begins first wins.
+///
+/// `formulas` are candidates and `markdown` the spans of the Markdown links,
+/// both sorted and disjoint. A candidate that begins inside a link and ends
+/// after it is no formula, so both links of `[[a$b]] and [[c$d]]` stay. One
+/// that lies inside a link as a whole stays a formula in that link.
+fn scan_wikilinks_and_formulas(
+    source: &str,
+    code_ranges: &[(usize, usize)],
+    formulas: &[(usize, usize)],
+    markdown: &[(usize, usize)],
+) -> (Vec<ParsedLink>, Vec<(usize, usize)>) {
     let bytes = source.as_bytes();
     let mut links = Vec::new();
     let mut code = RangeCursor::new(code_ranges);
+    let mut formulas = FormulaSweep::new(formulas, markdown);
     let mut ahead = WikilinkLookahead::default();
     let mut i = 0;
     while i + 1 < bytes.len() {
@@ -429,17 +508,84 @@ pub(crate) fn scan_wikilinks(source: &str, code_ranges: &[(usize, usize)]) -> Ve
             && bytes[i + 1] == b'['
             && !is_escaped_at(bytes, i)
             && !code.contains(i)
+            && !formulas.contains(i)
             && let Some(body_end) = ahead.body_end(source, i + 2)
             && let Some(parsed) = try_parse_wikilink(source, bytes, i, body_end)
         {
             let span_end = parsed.span_end;
+            formulas.last_wikilink = (i, span_end);
             links.push(parsed);
             i = span_end;
             continue;
         }
         i += 1;
     }
-    links
+    (links, formulas.finish())
+}
+
+/// Decides which candidates are formulas, in the order of the text. A link
+/// that begins before a candidate has been decided by then.
+struct FormulaSweep<'a> {
+    ahead: &'a [(usize, usize)],
+    /// The Markdown links that end after the last candidate's start.
+    markdown: &'a [(usize, usize)],
+    /// The last wikilink the scan accepted.
+    last_wikilink: (usize, usize),
+    kept: Vec<(usize, usize)>,
+}
+
+impl<'a> FormulaSweep<'a> {
+    fn new(candidates: &'a [(usize, usize)], markdown: &'a [(usize, usize)]) -> Self {
+        let sorted = |ranges: &[(usize, usize)]| ranges.windows(2).all(|w| w[0].1 <= w[1].0);
+        debug_assert!(sorted(candidates) && sorted(markdown));
+        Self {
+            ahead: candidates,
+            markdown,
+            last_wikilink: (0, 0),
+            kept: Vec::new(),
+        }
+    }
+
+    /// Whether a formula holds `at`, which must never go down between calls.
+    /// The wikilinks that begin before `at` must be known.
+    fn contains(&mut self, at: usize) -> bool {
+        self.decide_up_to(at);
+        self.kept.last().is_some_and(|&(_, end)| at < end)
+    }
+
+    fn finish(mut self) -> Vec<(usize, usize)> {
+        self.decide_up_to(usize::MAX);
+        self.kept
+    }
+
+    fn decide_up_to(&mut self, at: usize) {
+        add_steps(1);
+        while let [(start, end), rest @ ..] = self.ahead
+            && *start <= at
+        {
+            add_steps(1);
+            self.ahead = rest;
+            while let [(_, link_end), rest @ ..] = self.markdown
+                && link_end <= start
+            {
+                add_steps(1);
+                self.markdown = rest;
+            }
+            let ends_first =
+                |link: (usize, usize)| link.0 < *start && *start < link.1 && link.1 < *end;
+            let markdown = self.markdown.first().copied();
+            let void = ends_first(self.last_wikilink)
+                || markdown.is_some_and(|link| ends_first(link) && !self.is_in_kept(link.0));
+            if !void {
+                self.kept.push((*start, *end));
+            }
+        }
+    }
+
+    fn is_in_kept(&self, at: usize) -> bool {
+        let next = self.kept.partition_point(|&(_, end)| end <= at);
+        self.kept.get(next).is_some_and(|&(start, _)| start <= at)
+    }
 }
 
 /// `true` when offset `pos` is preceded by an odd number of `\`
@@ -706,6 +852,10 @@ mod tests {
     use super::*;
     use crate::forward_scan::{assert_linear, assert_steady};
     use proptest::prelude::*;
+
+    fn scan_wikilinks(source: &str, code: &[(usize, usize)]) -> Vec<ParsedLink> {
+        scan_wikilinks_and_formulas(source, code, &[], &[]).0
+    }
 
     #[derive(Default)]
     struct RecordingEventSink {
@@ -1294,5 +1444,192 @@ mod tests {
             let code = crate::citations::collect_code_ranges(&text);
             prop_assert_eq!(scan_wikilinks(&text, &code), oracle::scan_wikilinks(&text, &code));
         });
+    }
+
+    // --- Formulas (#2308) ---
+
+    /// Each formula is followed by a real link, which has to stay.
+    #[test]
+    fn nothing_in_a_formula_is_a_link() {
+        for formula in [
+            "$[f](x)$",
+            "$$[f](x)$$",
+            "text $[f](x)$, and more",
+            "$![f](x.png)$",
+            "$[[x]]$",
+            "$![[x]]$",
+            "$<https://e.org/x>$",
+            "$$\n[f](x) + [[x]]\n$$",
+            "$$\n[f](x)\n\n[[x]]\n$$",
+            "> $$\n> [f](x) + [[x]]\n> $$",
+            "- $$\n  [f](x) + [[x]]\n  $$",
+            "$$\r\n[f](x)\r\n\r\n[[x]]\r\n$$",
+            "$a `b` [f](x)$",
+        ] {
+            for real in ["\n\n[[Real]]", "\n\n[r](Real)", "\n\n$y$ [[Real]] $z$"] {
+                let source = format!("{formula}{real}\n");
+                let links = extract_links(&source);
+                let targets: Vec<_> = links.iter().map(target).collect();
+                assert_eq!(targets, ["Real"], "{source:?}");
+            }
+        }
+    }
+
+    /// The text of a link is drained by itself, so its code is easy to miss.
+    #[test]
+    fn code_in_the_text_of_a_link_holds_no_link() {
+        for source in [
+            "[`[[no]]` x](Real)",
+            "![`[[no]]`](Real)",
+            "[**`[[no]]`**](Real)",
+            "[![`[[no]]`](no)](Real)",
+        ] {
+            let links = extract_links(source);
+            let targets: Vec<_> = links.iter().map(target).collect();
+            assert_eq!(targets, ["Real"], "{source:?}");
+        }
+    }
+
+    /// A formula and a link are each passed once, whichever begins first.
+    #[test]
+    fn links_among_formulas_take_the_same_steps_for_each_byte() {
+        for unit in [
+            "$x$ [[a]]\n",
+            "$[[a]]$ [[b]] [c](d)\n",
+            "[[a$b]] [[c$d]]\n",
+            "[x](a$b) [y](c$d)\n",
+            "$$\n[[a]]\n\n$$\n\n",
+        ] {
+            assert_steady(unit, 1_000, |n| unit.repeat(n), extract_links);
+        }
+    }
+
+    /// The plainest form of the sweep: go through the text once for every
+    /// candidate and every link, in order, and let whichever begins first win.
+    fn naive_links_and_formulas(
+        source: &str,
+        code: &[(usize, usize)],
+        candidates: &[(usize, usize)],
+        markdown: &[(usize, usize)],
+    ) -> (Vec<ParsedLink>, Vec<(usize, usize)>) {
+        let holds = |ranges: &[(usize, usize)], at: usize| {
+            ranges.iter().any(|&(start, end)| start <= at && at < end)
+        };
+        let bytes = source.as_bytes();
+        let (mut links, mut formulas) = (Vec::new(), Vec::new());
+        // Every link so far, of both kinds.
+        let mut accepted: Vec<(usize, usize)> = Vec::new();
+        let mut wikilink_end = 0;
+        for at in 0..source.len() {
+            for &(start, end) in candidates.iter().filter(|c| c.0 == at) {
+                if !accepted
+                    .iter()
+                    .any(|l| l.0 < start && start < l.1 && l.1 < end)
+                {
+                    formulas.push((start, end));
+                }
+            }
+            if holds(&formulas, at) {
+                continue;
+            }
+            accepted.extend(markdown.iter().filter(|link| link.0 == at));
+            if at >= wikilink_end
+                && bytes[at..].starts_with(b"[[")
+                && !is_escaped_at(bytes, at)
+                && !holds(code, at)
+                && let Some(end) = WikilinkLookahead::default().body_end(source, at + 2)
+                && let Some(link) = try_parse_wikilink(source, bytes, at, end)
+            {
+                wikilink_end = link.span_end;
+                accepted.push((at, wikilink_end));
+                links.push(link);
+            }
+        }
+        (links, formulas)
+    }
+
+    #[test]
+    fn links_and_formulas_match_the_plainest_form_on_random_notes() {
+        let part = prop::sample::select(vec![
+            "$",
+            "$",
+            "$",
+            "$$",
+            "$$\n",
+            "$x$",
+            "\\",
+            "[[",
+            "[[a$b]]",
+            "[[a]]",
+            "]]",
+            "[x](a$b)",
+            "[x](y)",
+            "![$i$](j)",
+            "<https://e.org/$a>",
+            "[",
+            "](u)",
+            "`",
+            "`$`",
+            "\n",
+            "\n\n",
+            " ",
+            "a",
+            "5",
+            "> ",
+            "- ",
+            "| $a | b$ |\n| - | - |\n",
+        ]);
+        proptest!(|(parts in prop::collection::vec(part, 0..60))| {
+            let body = parts.concat();
+            let (markdown, code) = walk_markdown(&body, &mut NoopMarkdownEventSink, false);
+            let spans = spans_of(&markdown);
+            let candidates = crate::math::formula_ranges(&body);
+            prop_assert_eq!(
+                scan_wikilinks_and_formulas(&body, &code, &candidates, &spans),
+                naive_links_and_formulas(&body, &code, &candidates, &spans)
+            );
+        });
+    }
+
+    /// Text that only looks like a formula hides no link: the backlinks and a
+    /// rename need it. Obsidian lists these links too.
+    #[test]
+    fn a_dollar_that_makes_no_formula_hides_no_link() {
+        for (source, expected) in [
+            (
+                "Cost is $$ here.\n\n[[Kept]]\n\nAnd $$ there.",
+                vec!["Kept"],
+            ),
+            ("$HOME to [[Kept]] and $", vec!["Kept"]),
+            ("Set $HOME to [[Kept]] and $PATH too.", vec!["Kept"]),
+            ("$a [[Kept]] b$5", vec!["Kept"]),
+            ("$5 for [[Kept]] or 6$", vec!["Kept"]),
+            ("`$`[[Kept]]`$`", vec!["Kept"]),
+            ("\\$a [[Kept]] b\\$", vec!["Kept"]),
+            // A `$` in a link belongs to the link.
+            ("[[a$b]] and [[c$d]]", vec!["a$b", "c$d"]),
+            ("[x](a$b.md) and [y](c$d.md)", vec!["a$b.md", "c$d.md"]),
+            ("[[a$b]] and [y](c$d.md)", vec!["a$b", "c$d.md"]),
+            ("[x](a$b.md) and [[c$d]]", vec!["a$b.md", "c$d"]),
+            ("[[a$b]] [k](Kept) [[c$d]]", vec!["a$b", "Kept", "c$d"]),
+            ("[[$x$]] [[Kept]]", vec!["$x$", "Kept"]),
+            // A formula can't leave its table cell.
+            (
+                "| $a | [[B]] | c$ |\n| --- | --- | --- |\n| $a | [[C]] | c$ |",
+                vec!["B", "C"],
+            ),
+        ] {
+            let links = extract_links(source);
+            let targets: Vec<_> = links.iter().map(target).collect();
+            assert_eq!(targets, expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_formula_after_properties_hides_only_its_own_links() {
+        let source = "---\ntitle: $a\n---\n$[f](x)$ [[Real]]\n";
+        let links = extract_links(source);
+        assert_eq!(links.len(), 1);
+        assert_eq!(&source[links[0].span_start..links[0].span_end], "[[Real]]");
     }
 }

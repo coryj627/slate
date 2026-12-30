@@ -114,6 +114,7 @@ impl BlockKind {
             "paragraph" => Some(BlockKind::Paragraph),
             "list_item" => Some(BlockKind::ListItem),
             "blockquote" => Some(BlockKind::BlockQuote),
+            "heading" => Some(BlockKind::Heading),
             _ => None,
         }
     }

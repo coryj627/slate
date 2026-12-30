@@ -894,6 +894,35 @@ fn resolve_embed_obsidian_block_ref_returns_anchored_byte_range() {
     }
 }
 
+/// #2309 and Obsidian's two rules for ids, through the index: a heading's id
+/// shows the heading, and of equal ids the last real one counts.
+#[test]
+fn resolve_embed_block_takes_the_headings_id_and_the_last_real_one() {
+    let (_tmp, session) = make_vault(|p| {
+        p.write_file(
+            "target.md",
+            b"Before.\n\n# Title ^hid\n\nFirst ^base\n\nActual ^base\n\nUse `x ^base y`, $x ^base y$ or ^base here.\n",
+        )
+        .unwrap();
+        p.write_file("host.md", b"![[target#^hid]]\n").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    for (id, expected) in [("hid", "# Title ^hid"), ("base", "Actual ^base")] {
+        let resolution = session
+            .resolve_embed(
+                "host.md",
+                &format!("target#^{id}"),
+                None,
+                &CancelToken::new(),
+            )
+            .unwrap();
+        match resolution {
+            crate::EmbedResolution::Block { text, .. } => assert_eq!(text, expected),
+            other => panic!("expected Block for {id}, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn resolve_embed_image_returns_bytes_and_mime() {
     let png_bytes: [u8; 16] = [
