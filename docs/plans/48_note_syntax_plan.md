@@ -143,8 +143,8 @@ in Slate itself a stray `%%` still pairs with the next one, as today.
 **After a comment, the text is read afresh** to the end of its paragraph or
 list item, as if the comment were plain. A backtick or `$` in the comment
 pairs with nothing after it. Obsidian's reading view does the same. The editor
-and the new function do this for links and citations too (NS-4). The index and
-Slate's own reading view do not yet.
+and the new function do this for links and citations too (NS-4), and Slate's own
+reading view since #2351. The index does not yet.
 
 ### 3.2 Taken here unless the owner objects
 
@@ -271,7 +271,7 @@ Built on 2026-12-29, on `main` since ab7769b1. It follows the rule in §3.1.
 
 ### NS-4: the public function (closes #2323)
 
-Built on 2026-12-29, not merged. A new module, `note_syntax.rs`:
+Built on 2026-12-29, on `main` since 99dee000. A new module, `note_syntax.rs`:
 
 ```rust
 pub fn note_syntax(source: &str, body_start: usize, dialect: NoteDialect) -> NoteSyntax;
@@ -345,10 +345,32 @@ pub struct NoteSyntax {
   for a block id, and misses a link after a comment that holds a lone
   backtick. A citation there can run into a link. Following them means one
   more reindex.
-- **Deferred:** the reading view parses its text itself, with the comments in
-  it. So a lone backtick in a comment still makes code of what follows, up to
-  the next backtick, and a Markdown link in a comment is a link. Both are as
-  before NS-4. The VoiceOver pass found the first.
+
+### After NS-4: the reading view hides comments (#2351)
+
+The owner's call, 2026-12-30: hide them, as Obsidian does. Until then the
+reading view parsed its text with the comments in it, so it showed them, made a
+link of a Markdown link in one, and let a lone backtick in one make code of what
+follows.
+
+- `reading.rs` walks the note as the index and the editor read it: each comment
+  is a plain word. What a block shows has no comment in it. Its place in the
+  note stays, so both apps and printing follow without a change of their own.
+- A block that holds only a comment is left out. A list item stays, as in
+  Obsidian: its bullet, number or checkbox shows. Obsidian also leaves an empty
+  heading, paragraph or quote, which a screen reader would stop at.
+- A callout whose title is a comment shows its default title, not an empty one.
+- **It hides exactly what the editor colors as a comment.** Obsidian's reading
+  view differs in three places. It shows a comment that opens after text and
+  closes on a later line (§3.1), and one in an HTML block. And it hides all that
+  follows a `%%` that never closes, if that `%%` begins a paragraph.
+- From `unclear_from` on, it does not hide more than the comments: the reader
+  is the note's author, and text that is missing is worse here than text that
+  shows.
+- The comparison of two versions of a note still sees comments.
+- **Deferred:** the card of an embedded note shows that note's raw text, so its
+  comments too. `resolve_embed` reads only the part of the file it needs, and a
+  comment can begin before that part.
 
 ## 5. Order
 

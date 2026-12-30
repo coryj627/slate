@@ -77,6 +77,34 @@ final class ReadingPrintComposerTests: XCTestCase {
         XCTAssertEqual(claimants.map(\.id), [SlateCommandID.printNote])
     }
 
+    // MARK: - Comments
+
+    /// Print shows a block's `source` for a table, HTML and math, and the
+    /// inline text for the rest. Core leaves the comments out of both (#2351).
+    func testCommentsDoNotPrint() {
+        let document = ReadingPrintComposer.attributedString(
+            text: """
+                one %%hid%% two
+
+                %%
+                hid
+
+                - hid
+                %%
+
+                | a |
+                |---|
+                | b %%hid%% |
+
+                <div>c %%hid%% d</div>
+                """)
+        XCTAssertFalse(document.string.contains("%%"), document.string)
+        XCTAssertFalse(document.string.contains("hid"), document.string)
+        for shown in ["one two", "| b |", "c d"] {
+            XCTAssertTrue(document.string.contains(shown), document.string)
+        }
+    }
+
     // MARK: - Headings
 
     func testHeadingRunIsBoldAndLargerThanBody() {
