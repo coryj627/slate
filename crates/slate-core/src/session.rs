@@ -25029,23 +25029,12 @@ struct TagEditOutcome {
     carries_inline: bool,
 }
 
-/// Exact-normalized inline carrier check: the same highlighter span
-/// classification the `file_tags` collector uses, restricted to body
-/// spans (frontmatter is suppressed by the highlighter already).
+/// Exact-normalized inline carrier check, by the same `inline_tags` the
+/// `file_tags` collector uses.
 fn content_carries_tag_inline(content: &str, norm: &str) -> bool {
-    crate::editor_spans::highlight_spans(content)
-        .iter()
-        .any(|span| {
-            if span.kind != crate::editor_spans::EditorSpanKind::Tag {
-                return false;
-            }
-            let start = span.start_byte as usize;
-            let end = span.end_byte as usize;
-            if end > content.len() || start > end {
-                return false;
-            }
-            crate::tags_db::normalize_tag(&content[start..end]).as_deref() == Some(norm)
-        })
+    crate::editor_spans::inline_tags(content)
+        .into_iter()
+        .any(|range| crate::tags_db::normalize_tag(&content[range]).as_deref() == Some(norm))
 }
 
 /// FL5-3b: one tag carried by a file selection, with its distinct-file

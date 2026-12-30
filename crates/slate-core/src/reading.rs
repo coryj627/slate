@@ -1545,10 +1545,34 @@ struct TokenRun {
     /// `display` when the mask lands inside a construct that binds
     /// tighter than a link — see [`TokenMode::Literal`].
     source: String,
-    /// True for an escaped authored [`TOKEN_MARKER`] scalar rather than a
-    /// selected Slate token: it renders as that scalar with no affordance
-    /// and no construct break, so surrounding text still coalesces.
+    /// True for an escaped authored [`TOKEN_MARKER`] scalar, or other text
+    /// that only must not be parsed, rather than a selected Slate token: it
+    /// renders as itself with no affordance and no construct break, so
+    /// surrounding text still coalesces.
     is_escape: bool,
+}
+
+impl TokenRun {
+    fn plain(text: &str) -> Self {
+        Self {
+            display: text.to_string(),
+            kind: ReadingInlineRunKind::Text,
+            ax_text: None,
+            source: text.to_string(),
+            is_escape: true,
+        }
+    }
+}
+
+/// What the Markdown parser takes for a link or image in a formula.
+fn markdown_in_formulas(source: &str) -> Vec<(usize, usize)> {
+    if memchr::memchr_iter(b'$', source.as_bytes())
+        .nth(1)
+        .is_none()
+    {
+        return Vec::new();
+    }
+    crate::links::BodyLinks::of(source).no_links
 }
 
 fn map_token(
@@ -1824,7 +1848,26 @@ fn render_inlines(
     sets: &RecordSets,
 ) -> (String, Vec<ReadingInlineRun>) {
     let spans = inline_spans(source);
-    let mappable = mappable_spans(&spans);
+    let mut mappable = mappable_spans(&spans);
+    // The parse below knows no formulas, so it would make a link of
+    // `[f](x)` in `$[f](x)$`. The index has none there (#2308). Masked as
+    // its own source, it stays plain text. No other token can be in it.
+    let no_links = markdown_in_formulas(source);
+    mappable.retain(|span| {
+        let next = no_links.partition_point(|&(_, end)| end <= span.start_byte as usize);
+        no_links
+            .get(next)
+            .is_none_or(|&(start, _)| span.end_byte as usize <= start)
+    });
+    let mut masks: Vec<(usize, usize, Option<&crate::editor_spans::EditorSpanKind>)> = mappable
+        .iter()
+        .map(|span| {
+            let (start, end) = (span.start_byte as usize, span.end_byte as usize);
+            (start, end, Some(&span.kind))
+        })
+        .chain(no_links.iter().map(|&(start, end)| (start, end, None)))
+        .collect();
+    masks.sort_unstable_by_key(|&(start, _, _)| start);
 
     // Mask each selected token with ONE sentinel scalar. Masking is what
     // makes token interiors opaque to delimiter pairing (§6): a `*` or
@@ -1851,21 +1894,24 @@ fn render_inlines(
     let mut masked = String::with_capacity(source.len());
     let mut tokens: Vec<TokenRun> = Vec::new();
     let mut cursor = 0usize;
-    for span in &mappable {
-        let start = span.start_byte as usize;
-        let end = span.end_byte as usize;
+    for (start, end, kind) in masks {
         if start < cursor || end > source.len() || start >= end {
             continue;
         }
         push_escaped(&mut masked, &source[cursor..start]);
-        match map_token(&span.kind, &source[start..end], citations, sets) {
+        let text = &source[start..end];
+        let token = match kind {
+            Some(kind) => map_token(kind, text, citations, sets),
+            None => Some(TokenRun::plain(text)),
+        };
+        match token {
             Some(token) => {
                 // 0 is the scaffold, 1 the shared escape.
                 masked.push_str(&mark_for(tokens.len() + FIRST_TOKEN_INDEX));
                 tokens.push(token);
             }
             // Interior didn't map — keep the authored bytes.
-            None => push_escaped(&mut masked, &source[start..end]),
+            None => push_escaped(&mut masked, text),
         }
         cursor = end;
     }
@@ -1901,21 +1947,9 @@ fn render_inlines(
     let scaffold = mark_for(0);
     let mut all_tokens = Vec::with_capacity(tokens.len() + FIRST_TOKEN_INDEX);
     // 0: the scaffold, which renders as nothing.
-    all_tokens.push(TokenRun {
-        display: String::new(),
-        kind: ReadingInlineRunKind::Text,
-        ax_text: None,
-        source: String::new(),
-        is_escape: true,
-    });
+    all_tokens.push(TokenRun::plain(""));
     // 1: the ONE shared escape, referenced by every authored marker.
-    all_tokens.push(TokenRun {
-        display: TOKEN_MARKER.to_string(),
-        kind: ReadingInlineRunKind::Text,
-        ax_text: None,
-        source: TOKEN_MARKER.to_string(),
-        is_escape: true,
-    });
+    all_tokens.push(TokenRun::plain(TOKEN_MARKER));
     all_tokens.extend(tokens);
 
     let mut probe = String::with_capacity(masked.len() + scaffold.len());
@@ -4573,6 +4607,65 @@ final para
         assert_eq!(only_segment("> quoted\n").content, "quoted");
         let inlines = reading_inline_segments_source("> > deep\n", &[], &[]);
         assert_eq!(inlines[0].segments[0].content, "deep");
+    }
+
+    /// The runs of the one block of `source` that are not plain text.
+    fn link_runs(source: &str) -> Vec<(String, ReadingInlineRunKind)> {
+        let segment = only_segment(source);
+        assert_partitions(&segment);
+        let text = |run: &ReadingInlineRun| {
+            segment.content[run.start as usize..run.end as usize].to_string()
+        };
+        let links = segment
+            .runs
+            .iter()
+            .filter(|run| run.kind != ReadingInlineRunKind::Text);
+        links.map(|run| (text(run), run.kind.clone())).collect()
+    }
+
+    /// #2313: a `%%` in inline code opens no comment, so the link between two
+    /// of them is a link. It was plain text.
+    #[test]
+    fn a_link_between_percent_marks_in_code_is_a_link() {
+        let runs = link_runs("Use `%%` for [[Note]] #lost and `%%` again.\n");
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_eq!(runs[0].0, "Note");
+        assert!(matches!(runs[0].1, ReadingInlineRunKind::Wikilink { .. }));
+        assert_eq!(runs[1].0, "#lost");
+        assert!(matches!(runs[1].1, ReadingInlineRunKind::Tag { .. }));
+    }
+
+    /// Plan 48, NS-3: the index has no link in a formula (#2308), so neither
+    /// has the reading view. It shows what the author wrote.
+    #[test]
+    fn a_markdown_link_in_a_formula_is_plain_text() {
+        for formula in [
+            "$[f](x)$",
+            "$a [f](x) b$",
+            "$![f](i.png)$",
+            "$[f](https://e.org)$",
+            "$[*f*](x)$",
+            "$[f](x) [g](y)$",
+            "$[a$](x)",
+            "a $$[f](x)$$",
+            "$[f](<a b> \"t\")$",
+        ] {
+            for before in ["", "a [k](z) *b*\n", "a [k](z) b\r\n", "\u{FFFC} [k](z) "] {
+                let source = format!("{before}{formula} [real](y)\n");
+                let content = only_segment(&source).content;
+                assert!(content.contains(formula), "{content:?} from {source:?}");
+                let texts: Vec<_> = link_runs(&source).into_iter().map(|r| r.0).collect();
+                let expected: &[&str] = if before.is_empty() {
+                    &["real"]
+                } else {
+                    &["k", "real"]
+                };
+                assert_eq!(texts, expected, "source: {source:?}");
+            }
+        }
+        // A link with a formula in its text stays one.
+        assert_eq!(link_runs("[a $x$](y)\n").len(), 1);
+        assert_eq!(link_runs("$5 [f](x) $6\n").len(), 1);
     }
 
     #[test]

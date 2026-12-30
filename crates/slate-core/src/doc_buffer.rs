@@ -59,7 +59,7 @@ pub struct DocBufferState {
     /// incrementally on each [`apply_edit`](Self::apply_edit) so the windowed
     /// highlight's "window inside a comment whose delimiters are outside it"
     /// fallback test costs O(comments) instead of an O(document)
-    /// `scan_comments`. `Arc`-shared so a highlight snapshot clones it in O(1)
+    /// search for them. `Arc`-shared so a highlight snapshot clones it in O(1)
     /// alongside the two structure snapshots and the rope.
     comment_index: Arc<CommentIndex>,
 }
@@ -263,7 +263,7 @@ impl DocBufferState {
         debug_assert_eq!(
             comment_index,
             CommentIndex::from_source(&self.buffer.to_string()),
-            "#407: comment index diverged from scan_comments (edit_start={start_byte})"
+            "#407: comment index diverged from a new one (edit_start={start_byte})"
         );
         self.comment_index = Arc::new(comment_index);
     }
