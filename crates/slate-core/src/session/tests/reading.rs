@@ -466,6 +466,164 @@ fn reading_blocks_edge_case_shapes_satisfy_invariants() {
 }
 
 // =========================================================================
+// Hidden comments (#2351)
+// =========================================================================
+
+fn without_space(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// With `%%` strewn over a document, the blocks stay in order, each one's
+/// source is the text at its place without the comments, and all that is in no
+/// comment is in a block, but for the marks of a block that a comment emptied.
+#[test]
+fn census_reading_blocks_leave_out_exactly_the_comments() {
+    const DOCUMENTS: u64 = if cfg!(debug_assertions) {
+        3_000
+    } else {
+        100_000
+    };
+    let mut hiding = 0;
+    for seed in 0..DOCUMENTS {
+        let mut rng = SplitMix64::new(seed ^ 0x2351);
+        let mut source = generate_document(&mut rng);
+        for _ in 0..1 + rng.below(6) {
+            let mut at = rng.below(source.len() + 1);
+            while !source.is_char_boundary(at) {
+                at -= 1;
+            }
+            source.insert_str(at, ["%%", "%%", "\n%%\n", " %%"][rng.below(4)]);
+        }
+        let body = crate::frontmatter::body_after_frontmatter(&source);
+        let body_start = source.len() - body.len();
+        let comments = crate::note_syntax::body_without_comments(body)
+            .map(|(ranges, _)| ranges)
+            .unwrap_or_default();
+        hiding += u64::from(!comments.is_empty());
+        let mut left: Vec<Option<char>> = vec![None; source.len()];
+        for (at, c) in body.char_indices() {
+            if !comments.iter().any(|c| c.0 <= at && at < c.1) && !c.is_whitespace() {
+                left[body_start + at] = Some(c);
+            }
+        }
+        let shown = |from: usize, to: usize| left[from..to].iter().flatten().collect::<String>();
+
+        let mut last_end = body_start;
+        let mut outside = String::new();
+        let blocks = reading_blocks_source(&source);
+        for block in &blocks {
+            let (start, end) = (block.byte_start as usize, block.byte_end as usize);
+            assert!(last_end <= start && start < end, "seed {seed}: {source:?}");
+            outside.push_str(&shown(last_end, start));
+            last_end = end;
+            let mut text = without_space(&block.source);
+            let mut expected = shown(start, end);
+            if block.kind == crate::reading::ReadingBlockKind::Table {
+                // An emptied cell keeps its place, and an emptied row goes.
+                text = text.replace(['|', '>'], "");
+                expected = expected.replace(['|', '>'], "");
+            }
+            if text != expected {
+                // An emptied line of a quote goes, with its mark.
+                assert_eq!(
+                    text.replace('>', ""),
+                    expected.replace('>', ""),
+                    "seed {seed}: {block:?}\n{source:?}"
+                );
+            }
+        }
+        outside.push_str(&shown(last_end, source.len()));
+        assert!(
+            outside.chars().all(|c| "#>=-`~*|:".contains(c)),
+            "seed {seed}: {outside:?} is in no block\n{source:?}\n{blocks:#?}"
+        );
+        assert_inline_invariants(seed, &source);
+    }
+    assert!(
+        hiding > DOCUMENTS / 3,
+        "only {hiding} documents have a comment"
+    );
+}
+
+/// A comment put between two words changes nothing but itself.
+#[test]
+fn census_a_comment_between_words_changes_nothing_else() {
+    const DOCUMENTS: u64 = if cfg!(debug_assertions) {
+        3_000
+    } else {
+        100_000
+    };
+    let view = |source: &str| {
+        let blocks = reading_blocks_source(source);
+        let inlines = reading_inline_segments_source(source, &[], &[]);
+        let shown = blocks.iter().zip(&inlines).map(|(block, inline)| {
+            let kind = match &block.kind {
+                // Its end is a place in the note.
+                crate::reading::ReadingBlockKind::Callout { type_name, .. } => type_name.clone(),
+                kind => format!("{kind:?}"),
+            };
+            let runs = inline.segments.iter().flat_map(|segment| {
+                segment.runs.iter().map(|run| {
+                    let text = &segment.content[run.start as usize..run.end as usize];
+                    format!("{} {:?} {:?}", without_space(text), run.styles, run.kind)
+                })
+            });
+            let runs: Vec<String> = runs.collect();
+            (kind, without_space(&block.source), runs)
+        });
+        shown.collect::<Vec<_>>()
+    };
+    let mut hidden = 0;
+    for seed in 0..DOCUMENTS {
+        let mut rng = SplitMix64::new(seed ^ 0x1352);
+        let source = generate_document(&mut rng);
+        let body = crate::frontmatter::body_after_frontmatter(&source);
+        let body_start = source.len() - body.len();
+        let gaps: Vec<usize> = body
+            .as_bytes()
+            .windows(3)
+            .enumerate()
+            .filter(|(_, w)| {
+                w[0].is_ascii_alphanumeric() && w[1] == b' ' && w[2].is_ascii_alphanumeric()
+            })
+            .map(|(at, _)| body_start + at + 2)
+            .collect();
+        if gaps.is_empty() {
+            continue;
+        }
+        let at = gaps[rng.below(gaps.len())];
+        let comment = [
+            "%%hid%% ",
+            "%%a ` b%% ",
+            "%%[x](y%% ",
+            "%%[[N]] #t%% ",
+            "%%$%% ",
+            "%%a | b%% ",
+            "%%<b%% ",
+        ][rng.below(7)];
+        let mut commented = source.clone();
+        commented.insert_str(at, comment);
+        let is_comment = crate::note_syntax::body_without_comments(&commented[body_start..])
+            .is_some_and(|(ranges, _)| {
+                ranges == [(at - body_start, at - body_start + comment.len() - 1)]
+            });
+        // In code, in a formula or in a wikilink it is something else.
+        let in_wikilink = source[..at].rfind("[[") > source[..at].rfind("]]");
+        // A `===` at the end of a quote is read as the line under a heading,
+        // and a tag in a heading has no span.
+        if is_comment && !in_wikilink && !source.contains("\n===") {
+            hidden += 1;
+            assert_eq!(
+                view(&commented),
+                view(&source),
+                "seed {seed}: {commented:?}"
+            );
+        }
+    }
+    assert!(hidden > DOCUMENTS / 4, "only {hidden} comments were tried");
+}
+
+// =========================================================================
 // Inline segments (#967 · specs/w3_inline_runs_spec.md)
 // =========================================================================
 //

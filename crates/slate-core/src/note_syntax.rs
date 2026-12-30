@@ -44,7 +44,7 @@ use pulldown_cmark::Options;
 use crate::citations::{CitationReference, scan_citations_between};
 use crate::comments::Comments;
 use crate::forward_scan::RangeCursor;
-use crate::links::{BodyLinks, ParsedBody, ParsedLink, join_ranges, spans_of};
+use crate::links::{BodyLinks, ParsedBody, ParsedLink, WikilinkScan, join_ranges, spans_of};
 
 /// How the reader's Markdown parser differs from Slate's.
 ///
@@ -255,10 +255,7 @@ pub(crate) struct BodySyntax {
 impl BodySyntax {
     /// `more` are parser options beside Slate's own.
     pub(crate) fn of(body: &str, more: Options) -> Self {
-        let mut parsed = ParsedBody::of(body, more);
-        let mut scan = parsed.scan(body, &parsed.not_text(&[]));
-        let literal = parsed.literal_ranges(&scan.formulas);
-        let comments = Comments::of(body, parsed.code_blocks(), &literal, more);
+        let (mut parsed, mut scan, comments) = parse_with_comments(body, more);
 
         // Tags and citations are looked for in `text`, where a comment is one
         // plain word.
@@ -329,6 +326,29 @@ impl BodySyntax {
             &cited,
         ])
     }
+}
+
+fn parse_with_comments(body: &str, more: Options) -> (ParsedBody, WikilinkScan, Comments) {
+    let parsed = ParsedBody::of(body, more);
+    let scan = parsed.scan(body, &parsed.not_text(&[]));
+    let literal = parsed.literal_ranges(&scan.formulas);
+    let comments = Comments::of(body, parsed.code_blocks(), &literal, more);
+    (parsed, scan, comments)
+}
+
+/// The comments of `body`, for a reader that hides them, and the body as that
+/// reader is to parse it: as long as `body`, with [`FILLER`] for what the
+/// comments say. `None` if it has none.
+pub(crate) fn body_without_comments(body: &str) -> Option<(Vec<(usize, usize)>, String)> {
+    if !body.contains("%%") {
+        return None;
+    }
+    let (parsed, _, Comments { ranges, .. }) = parse_with_comments(body, Options::empty());
+    if ranges.is_empty() {
+        return None;
+    }
+    let plain = plain_comments(body, &ranges, parsed.code_blocks());
+    Some((ranges, plain))
 }
 
 /// Of two links that overlap, the one that begins first counts. It may hold the
