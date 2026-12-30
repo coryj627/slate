@@ -297,8 +297,7 @@ pub(crate) fn highlight_spans_in_range_with(
     // intersects an existing terminated comment. The free oracle scans the
     // whole source for the latter (the stateful buffer maintains an
     // incremental comment index instead — #407 Part 3).
-    let window_intersects_comment =
-        CommentIndex::from_source(source).intersects(win_start, win_end);
+    let comments = CommentIndex::from_source(source);
 
     let window_text = &source[win_start..win_end];
     highlight_window(
@@ -307,7 +306,7 @@ pub(crate) fn highlight_spans_in_range_with(
         fm_end,
         raw_structure,
         body_struct,
-        window_intersects_comment,
+        &comments,
         || {
             win_start >= fm_end
                 && crate::math::display_math_crosses(body, win_start - fm_end, win_end - fm_end)
@@ -319,7 +318,7 @@ pub(crate) fn highlight_spans_in_range_with(
 /// Window-native re-highlight (#407): given ONLY the materialised window text
 /// `source[win_start..win_end]` (already line-snapped + blank-extended by the
 /// caller), the document-space `fm_end` boundary, the cached raw + body block
-/// structures, and whether a cached comment range intersects the window,
+/// structures, and the cached comment ranges,
 /// produce the windowed [`RangedHighlight`] — or `None` when the window can't
 /// be parsed in isolation, in which case the **caller must whole-document
 /// fall back**. None of the work here touches the whole document: it parses
@@ -339,7 +338,7 @@ pub(crate) fn highlight_window(
     fm_end: usize,
     raw_structure: &StructureSnapshot,
     body_structure: &StructureSnapshot,
-    window_intersects_comment: bool,
+    comments: &CommentIndex,
     formula_block_crosses: impl FnOnce() -> bool,
 ) -> Option<RangedHighlight> {
     let win_end = win_start + window_text.len();
@@ -399,9 +398,19 @@ pub(crate) fn highlight_window(
         return None;
     }
     // `%%…%%` comments: a `%%` typed in the window, or a window that
-    // intersects an existing comment (the caller supplies the latter from its
-    // comment index, or a whole-source scan for the oracle).
-    if window_text.contains("%%") || window_intersects_comment {
+    // intersects an existing comment.
+    if window_text.contains("%%") || comments.intersects(win_start, win_end) {
+        return None;
+    }
+    // A comment that hides the start of an HTML block above. The rest of that
+    // block is read anew then, and can open a block that reaches the window,
+    // which the cached structures do not know.
+    let begins_in_html = |&(start, end, kind): &(usize, usize, u8)| {
+        kind == HTML_BLOCK
+            && start + fm_end < win_start
+            && comments.has_marker_in(start + fm_end, end + fm_end)
+    };
+    if body_structure.blocks.iter().any(begins_in_html) {
         return None;
     }
     // A `$$` block can cross blank lines, as a fence can, and nothing in it is
@@ -636,6 +645,9 @@ fn first_nonblank_below_is_col0<T: DocText + ?Sized>(source: &T, blank_start: us
     true
 }
 
+/// What [`opaque_block_kind`] says of an HTML block.
+const HTML_BLOCK: u8 = 2;
+
 /// A discriminant for the **opaque block** kinds whose presence/extent the
 /// window must reproduce: indented code, fenced code, and HTML block. The
 /// kind matters, not just the range: an *empty* fenced block emits a
@@ -649,7 +661,7 @@ fn opaque_block_kind(tag: &Tag) -> Option<u8> {
     match tag {
         Tag::CodeBlock(CodeBlockKind::Indented) => Some(0),
         Tag::CodeBlock(CodeBlockKind::Fenced(_)) => Some(1),
-        Tag::HtmlBlock => Some(2),
+        Tag::HtmlBlock => Some(HTML_BLOCK),
         _ => None,
     }
 }
@@ -1517,6 +1529,15 @@ impl CommentIndex {
         self.ranges
             .iter()
             .any(|&(s, e)| s < win_end && win_start < e)
+    }
+
+    /// True when a `%%` that can bound a comment begins in `start..end`.
+    fn has_marker_in(&self, start: usize, end: usize) -> bool {
+        // Each candidate begins at the marker that ends the one before it.
+        let next = self.ranges.partition_point(|&(s, _)| s < start);
+        let is_in = |marker: usize| (start..end).contains(&marker);
+        self.ranges.get(next).is_some_and(|&(s, _)| is_in(s))
+            || self.ranges.last().is_some_and(|&(_, e)| is_in(e - 2))
     }
 
     /// Maintain the index across one edit, reading the post-edit document
@@ -3371,8 +3392,46 @@ mod range_proptests {
             Just("tags: [a, b]".to_string()),
             Just("".to_string()),
         ];
-        (proptest::collection::vec(fm_line, 0..4), liney_source())
-            .prop_map(|(fm, body)| format!("---\n{}\n---\n{body}", fm.join("\n")))
+        (proptest::collection::vec(fm_line, 0..4), liney_source()).prop_map(|(fm, body)| {
+            match fm.as_slice() {
+                [] => format!("---\n---\n{body}"),
+                lines => format!("---\n{}\n---\n{body}", lines.join("\n")),
+            }
+        })
+    }
+
+    /// A comment can hide the start of an HTML block. What follows in that
+    /// block is then read anew, and can open one that runs to the end.
+    #[test]
+    fn a_comment_that_hides_html_reaches_a_window_far_below() {
+        for (html, opens) in [
+            ("%%\n<div>\n%% a comment %%", "<script>"),
+            ("%%\n<div>\n%%", "<!--"),
+            ("%%\n<div>\n%%", "```"),
+            ("---\ntitle: x\n---\n\n%%\n<div>\n%%", "<pre>"),
+        ] {
+            let src = format!("{html}\n{opens}\n\nprose with [[Link]] here\n");
+            let at = src.find("prose").unwrap();
+            assert_ranged_invariant(&src, at, at).unwrap();
+            let buffer = crate::doc_buffer::DocBufferState::new(&src);
+            let got = buffer.highlight_in_range(at, at);
+            assert_eq!(got, highlight_spans_in_range(&src, at..at), "{src:?}");
+        }
+    }
+
+    /// Other notes with a comment and HTML above keep the fast way.
+    #[test]
+    fn html_beside_a_comment_costs_no_whole_note() {
+        for above in [
+            "%% a %%\n\n<div>\nx\n</div>\n\n%% b %%",
+            "%%\n<!-- x -->\n%%",
+        ] {
+            let src = format!("{above}\n\nprose with [[Link]] here\n");
+            let at = src.find("prose").unwrap();
+            assert_ranged_invariant(&src, at, at).unwrap();
+            let applied = highlight_spans_in_range(&src, at..at).applied_range;
+            assert_ne!(applied, 0..src.len(), "{src:?}");
+        }
     }
 
     proptest! {

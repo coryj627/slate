@@ -306,7 +306,6 @@ impl DocBufferState {
 
         // Materialise ONLY the window.
         let window_text = self.buffer.byte_slice_to_string(win_start..win_end);
-        let window_intersects_comment = self.comment_index.intersects(win_start, win_end);
 
         highlight_window(
             &window_text,
@@ -314,7 +313,7 @@ impl DocBufferState {
             self.fm_end,
             &self.structure,
             &self.body_structure,
-            window_intersects_comment,
+            &self.comment_index,
             || {
                 let body = self
                     .buffer
@@ -746,9 +745,12 @@ mod tests {
             "---\ntitle: x\n--- \n\nbody\n", // trailing-space close → mid-line fm_end
             "--- \na: 1\n---\nbody\n",       // trailing-space OPEN delimiter
             "---\n\n---\nbody\n",            // empty frontmatter with blank line
+            "---\n---\nbody\n\n---\nmore\n", // empty frontmatter (#2299)
+            "---\r\n--- \nbody\n\n---\n",
+            "---\n---",
             "---\nunclosed frontmatter\nbody body body\n", // opener, no close → 0
-            "---xyz not an opener\nbody\n",  // `---` but not a delimiter line → 0
-            "\u{FEFF}---\nbom: 1\n---\nbody\n", // BOM then frontmatter
+            "---xyz not an opener\nbody\n",                // `---` but not a delimiter line → 0
+            "\u{FEFF}---\nbom: 1\n---\nbody\n",            // BOM then frontmatter
         ];
         for src in cases {
             let buf = TextBuffer::from_str(src);

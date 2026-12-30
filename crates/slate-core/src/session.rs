@@ -10893,6 +10893,11 @@ impl VaultSession {
         // touch the connection, so it's safe inside this critical section.
         let contents = self.read_text(path)?;
         let body = crate::split_note(&contents).body;
+        let fm_source = if fm_source.is_empty() {
+            crate::frontmatter::source_of_no_properties(&body)
+        } else {
+            fm_source
+        };
         let composed = crate::compose_note(fm_source, &body);
 
         if composed.len() as u64 > self.config.large_file_refuse_bytes {

@@ -1,6 +1,8 @@
 # 48 — One reading of Slate's syntax: delivery plan
 
-Status: draft, 2026-12-28. The owner approved the comment rule (§3.1) that day.
+Status: delivered. All of §4 is on `main` since 2026-12-30. The owner approved
+the comment rule (§3.1) on 2026-12-28. What follows says how it was planned, and
+under each step what was built.
 Baseline: `main` at 448af042 (#2321).
 
 Covers #2323 and its parts: #2313, #2308, #2309 and #2310. Stylus's slice 2
@@ -24,7 +26,8 @@ comment, and what its metadata cache lists.
 | 9 colors for tags and comments | On hold | NS-4, then specs 2 and 4 |
 | 8 embeds | Waits for spec 4 | NS-4, then spec 4 |
 
-After NS-4, Stylus still has to move its pin, revise specs 2, 4, 8 and 9 and
+The table is from 2026-12-28. Nothing in it waits for Slate any more. Stylus
+still has to move its pin, revise specs 2, 4, 8 and 9 and
 the held parts of 3, 7 and 10, and have them reviewed again.
 
 ## 2. What the check found
@@ -346,7 +349,8 @@ pub struct NoteSyntax {
 
 ### After NS-4: the reading view hides comments (#2351)
 
-The owner's call, 2026-12-30: hide them, as Obsidian does. Until then the
+On `main` since dc24b1d7. The owner's call, 2026-12-30: hide them, as Obsidian
+does. Until then the
 reading view parsed its text with the comments in it, so it showed them, made a
 link of a Markdown link in one, and let a lone backtick in one make code of what
 follows.
@@ -372,7 +376,7 @@ follows.
 
 ### After NS-4: the index follows the same rules
 
-Asked for by the owner on 2026-12-30. `extract_links`, `extract_citations` and
+On `main` since ae7df3fb. Asked for by the owner on 2026-12-30. `extract_links`, `extract_citations` and
 `extract_blocks` take their items from `IndexSyntax` in `note_syntax.rs`. The
 index has every link and citation that the editor shows, and every block id.
 
@@ -405,6 +409,33 @@ index has every link and citation that the editor shows, and every block id.
   to 52 instead of 8 if it is full of comments. A note without an `@` no longer
   costs the 10 ms for its citations.
 
+### After NS-4: empty properties and the outline (closes #2299, #2298)
+
+Asked for by the owner on 2026-12-30, on a branch of its own.
+
+- **#2299.** `---` on the first two lines is an empty properties block, as in
+  Obsidian, and all below it is the note's text. A new property goes into the
+  block. The apps take a note without properties text for one without a block,
+  so an empty block has a blank line as its text (`EMPTY_BLOCK_SOURCE`).
+  Otherwise the next save of the note's text would drop the two lines.
+- **#2298.** The outline has the headings that the reading view shows. A table
+  with `---` under it is none. What is in a comment is none either, and a
+  heading's text leaves its comments out. Obsidian's outline shows them.
+- **Reindex:** migration 047, as 046.
+- **Checked and left:** tasks, block ids, citations and embeds also parse without
+  tables. Of 200,000 random notes, one had other code or HTML blocks with tables
+  on: four spaces before the line after a table.
+- **Deferred:** the editor still colors a table with `---` under it as a level 2
+  heading (`highlight_spans` parses without tables). A fix changes what a screen
+  reader says in the editor, so it needs its own pass.
+- **Fixed with it:**
+  - When the last property goes, and the text below begins like a properties
+    block, an empty block stays. That text became the properties before.
+  - A heading over two lines ran its words together: `Researchmethods`.
+  - The editor colored a link that is none after a comment that hides `<div>`,
+    if `<script>` or the like follows (since NS-4). A random test on `main`
+    found it.
+
 ## 5. Order
 
 ```
@@ -427,9 +458,8 @@ Stylus's specs 1, 5 and 6, and the first parts of 3, 7 and 10, do not wait.
 
 ## 7. Not in this plan
 
-- #2299, a note that begins with two `---` lines. `body_start` keeps it away
-  from Stylus, but Slate can still lose text there. It deserves its own fix.
-- #2298, headings from tables, and #2155, the WebAssembly lane.
+- #2155, the WebAssembly lane: on `main` since PR #2334. #2299 and #2298 stood
+  here too and are done since (§4).
 - `[[#Part]]` as a working link in Slate's own reading view.
 - Places where Obsidian and Slate still differ, found on the way:
   - A tag in a comment is listed by Obsidian, not by Slate.

@@ -12,6 +12,8 @@
 //!
 //! Per the spec: a `---` line at byte 0, content until the next `---`
 //! line at column 0. No leading whitespace allowed on either delimiter.
+//! The next line can be that line: the block is empty then, and all below
+//! it is the note's text, as in Obsidian (#2299).
 //! Files that don't start with `---` get an empty result without any
 //! YAML parsing — fast path for the (very common) plain-Markdown case.
 //!
@@ -141,24 +143,19 @@ pub fn frontmatter_range(source: &str) -> Option<Range<usize>> {
     // Strict: the leading delimiter must be at byte 0.
     let after_first = strip_opening_delimiter(source)?;
     let body_start = source.len() - after_first.len();
-    // Look for the closing `---` at the start of a line.
-    let mut search_from = 0usize;
-    while let Some(rel) = after_first[search_from..].find("\n---") {
-        let line_start = search_from + rel + 1; // past the `\n`
-        let after_delim = &after_first[line_start + 3..];
-        // The closing delimiter line must be exactly `---` followed
-        // by EOL (with optional trailing whitespace).
-        let line_end = after_delim
-            .find('\n')
-            .map(|n| line_start + 3 + n)
-            .unwrap_or(after_first.len());
-        let trailing = &after_first[line_start + 3..line_end];
-        if trailing.trim().is_empty() {
-            return Some(body_start..body_start + line_start);
+    // Look for the closing `---` at the start of a line, the first included.
+    let mut line_start = 0usize;
+    loop {
+        if let Some(after_delim) = after_first[line_start..].strip_prefix("---") {
+            // The closing delimiter line must be exactly `---` followed
+            // by EOL (with optional trailing whitespace).
+            let line_end = after_delim.find('\n').unwrap_or(after_delim.len());
+            if after_delim[..line_end].trim().is_empty() {
+                return Some(body_start..body_start + line_start);
+            }
         }
-        search_from = line_start + 3;
+        line_start += after_first[line_start..].find("\n---")? + 1; // past the `\n`
     }
-    None
 }
 
 /// Return the source slice past a YAML frontmatter block, if any —
@@ -202,7 +199,9 @@ pub fn body_after_frontmatter(source: &str) -> &str {
 ///
 /// `fm_source` is the **exact bytes between the delimiters** (no `---`),
 /// and `""` when the note has no well-formed frontmatter — the public
-/// contract [`split_note`]/[`compose_note`] round-trip against.
+/// contract [`split_note`]/[`compose_note`] round-trip against. An empty
+/// block (`---` on the first two lines) has [`EMPTY_BLOCK_SOURCE`] instead of
+/// no bytes, or a host that saves the body would drop it.
 ///
 /// The two private `open`/`close` fields capture the exact delimiter
 /// bytes [`split_note`] consumed (the opening line incl. any BOM and
@@ -218,7 +217,8 @@ pub fn body_after_frontmatter(source: &str) -> &str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteParts {
     /// Exact bytes between the `---` delimiters (trailing newline of the
-    /// last YAML line included), or `""` when there is no frontmatter.
+    /// last YAML line included), or `""` when there is no frontmatter, or
+    /// [`EMPTY_BLOCK_SOURCE`] when there is nothing between them.
     pub fm_source: String,
     /// The Markdown body — everything after the closing delimiter line,
     /// or the whole file when there is no frontmatter.
@@ -229,7 +229,12 @@ pub struct NoteParts {
     /// Closing-delimiter bytes (`---` + `\r\n`/`\n`/nothing-at-EOF), or
     /// `""` when there is no frontmatter. Private: reconstruction only.
     close: String,
+    /// Nothing stands between the delimiters. Private: reconstruction only.
+    is_empty_block: bool,
 }
+
+/// The `fm_source` of a note whose frontmatter block is empty: a blank line.
+const EMPTY_BLOCK_SOURCE: &str = "\n";
 
 impl NoteParts {
     /// Reconstruct the source this `NoteParts` was split from, byte for
@@ -242,7 +247,9 @@ impl NoteParts {
             self.open.len() + self.fm_source.len() + self.close.len() + self.body.len(),
         );
         out.push_str(&self.open);
-        out.push_str(&self.fm_source);
+        if !self.is_empty_block {
+            out.push_str(&self.fm_source);
+        }
         out.push_str(&self.close);
         out.push_str(&self.body);
         out
@@ -273,6 +280,7 @@ pub fn split_note(source: &str) -> NoteParts {
             body: source.to_string(),
             open: String::new(),
             close: String::new(),
+            is_empty_block: false,
         };
     };
     // `range` is `body_start..closing_line_start`. Byte 0..body_start is
@@ -281,7 +289,12 @@ pub fn split_note(source: &str) -> NoteParts {
     // line ending, computed exactly as `body_after_frontmatter` strips
     // it, so `open ⊕ fm_source ⊕ close ⊕ body == source`.
     let open = source[..range.start].to_string();
-    let fm_source = source[range.clone()].to_string();
+    let is_empty_block = range.is_empty();
+    let fm_source = if is_empty_block {
+        EMPTY_BLOCK_SOURCE.to_string()
+    } else {
+        source[range.clone()].to_string()
+    };
     let after_body = &source[range.end..];
     // `after_body` starts with `---` by construction (that's what
     // `frontmatter_range` located). Consume it plus one CRLF or LF, or
@@ -300,6 +313,7 @@ pub fn split_note(source: &str) -> NoteParts {
         body: body.to_string(),
         open,
         close: source[range.end..range.end + close_len].to_string(),
+        is_empty_block,
     }
 }
 
@@ -346,7 +360,8 @@ pub fn split_note_with_offsets(source: &str) -> NoteSplit {
 ///   `fm_source` with any trailing newlines collapsed (the closing
 ///   delimiter owns the newline that ends the block). CRLF authored
 ///   *inside* the frontmatter is preserved per-line — only the trailing
-///   run at the very end is trimmed.
+///   run at the very end is trimmed. If nothing else is in it, the block
+///   is empty: `---\n---\n{body}`.
 ///
 /// This is the path a caller takes when the frontmatter text **changed**
 /// relative to the loaded [`NoteParts`] (e.g. the properties widget wrote
@@ -369,11 +384,23 @@ pub fn compose_note(fm_source: &str, body: &str) -> String {
     let fm_trimmed = fm_source.trim_end_matches(['\n', '\r']);
     let mut out = String::with_capacity(fm_trimmed.len() + body.len() + 9);
     out.push_str("---\n");
-    out.push_str(fm_trimmed);
-    out.push('\n');
+    if !fm_trimmed.is_empty() {
+        out.push_str(fm_trimmed);
+        out.push('\n');
+    }
     out.push_str("---\n");
     out.push_str(body);
     out
+}
+
+/// The `fm_source` that leaves `body` without a property: none, or an empty
+/// block if `body` starts like a block itself. It would be read as one.
+pub(crate) fn source_of_no_properties(body: &str) -> &'static str {
+    if frontmatter_range(body).is_some() {
+        EMPTY_BLOCK_SOURCE
+    } else {
+        ""
+    }
 }
 
 /// Validate that `fm_source` is acceptable frontmatter to store: either
@@ -1028,7 +1055,8 @@ fn set_property_with_key(
 /// key (or the whole block) isn't present.
 ///
 /// If removing `key` empties the frontmatter, the entire `---`-bracketed
-/// block is removed too — no empty frontmatter shell left behind.
+/// block is removed too — no empty frontmatter shell left behind, unless the
+/// text below it would become the frontmatter then.
 ///
 /// As with `set_property_in_source`, a malformed YAML block returns
 /// `MalformedFrontmatter`. Comments inside the block are not preserved
@@ -1081,9 +1109,9 @@ fn delete_property_with_key(
         if source.as_bytes().get(block_end) == Some(&b'\n') {
             block_end += 1;
         }
-        let mut out = String::with_capacity(source.len() - block_end);
-        out.push_str(&source[block_end..]);
-        return Ok(FrontmatterEdit::Changed(out));
+        let body = &source[block_end..];
+        let without_block = compose_note(source_of_no_properties(body), body);
+        return Ok(FrontmatterEdit::Changed(without_block));
     }
     let new_yaml = emit_hash_body(&hash);
     Ok(FrontmatterEdit::Changed(replace_range(
@@ -2336,7 +2364,6 @@ mod tests {
         // lines and visibly broken Markdown — refuse instead.
         for src in [
             "---\nfoo bar\n",         // missing close
-            "---\n---\nbody\n",       // empty-block-no-close shape
             "\u{FEFF}---\nfoo bar\n", // same with BOM
         ] {
             let err =
@@ -2523,6 +2550,90 @@ mod tests {
         );
     }
 
+    // --- an empty block (#2299) ---------------------------------------
+
+    /// `---` on the first two lines, and what stands below them.
+    const EMPTY_BLOCKS: [(&str, &str); 6] = [
+        ("---\n---\n", "# Intro\nNote: keep\n\n---\n# Next\n"),
+        (
+            "---\r\n---\r\n",
+            "# Intro\r\nNote: keep\r\n\r\n---\r\n# Next\r\n",
+        ),
+        ("\u{FEFF}---\n---\n", "# Intro\nNote: keep\n\n---\n# Next\n"),
+        ("---\n---\n", "a: b\n---\n# Next\n"),
+        ("---\n---\n", "# Intro\n"),
+        ("---\n---\n", ""),
+    ];
+
+    #[test]
+    fn two_delimiter_lines_are_an_empty_block() {
+        for (block, body) in EMPTY_BLOCKS {
+            let note = format!("{block}{body}");
+            assert_eq!(body_after_frontmatter(&note), body, "{note:?}");
+            assert_eq!(extract_frontmatter(&note), (vec![], vec![]), "{note:?}");
+            assert!(frontmatter_top_level_keys(&note).is_empty(), "{note:?}");
+        }
+        assert_eq!(body_after_frontmatter("---\n---"), "");
+        for space in [" ", "\t"] {
+            let note = format!("---\n---{space}\n# Intro\nNote: keep\n\n---\n# Next\n");
+            let body = body_after_frontmatter(&note);
+            assert!(body.contains("# Intro\nNote: keep"), "{note:?} {body:?}");
+        }
+        // These are no `---` line.
+        for note in ["---\n----\na: b\n---\nt\n", "---\n---a: b\n---\nt\n"] {
+            assert_eq!(body_after_frontmatter(note), "t\n", "{note:?}");
+        }
+    }
+
+    #[test]
+    fn a_property_goes_into_an_empty_block_and_the_text_stays() {
+        let title = PropertyValue::Text("X".into());
+        for (block, body) in EMPTY_BLOCKS {
+            let note = format!("{block}{body}");
+            let with_title = set_property_in_source(&note, "title", &title).unwrap();
+            assert_eq!(body_after_frontmatter(&with_title), body, "{note:?}");
+            assert_eq!(frontmatter_top_level_keys(&with_title), ["title"]);
+            assert_eq!(
+                delete_property_in_source(&note, "Note").unwrap(),
+                FrontmatterEdit::Unchanged,
+                "{note:?}"
+            );
+        }
+        assert_eq!(
+            set_property_in_source("---\n--- \ntext\n\n---\n", "title", &title).unwrap(),
+            "---\ntitle: X\n--- \ntext\n\n---\n"
+        );
+    }
+
+    /// A host keeps the text of the block and the body, and joins them again.
+    #[test]
+    fn an_empty_block_survives_a_save_of_the_body() {
+        for (block, body) in EMPTY_BLOCKS {
+            let parts = split_note(&format!("{block}{body}"));
+            assert_eq!(parts.body, body);
+            let saved = compose_note(&parts.fm_source, &parts.body);
+            assert_eq!(saved, format!("---\n---\n{body}"));
+            assert_eq!(split_note(&saved).body, body);
+            validate_frontmatter_source(&parts.fm_source).unwrap();
+        }
+    }
+
+    #[test]
+    fn deleting_the_last_property_makes_no_property_of_the_text() {
+        let body = "---\na: b\n---\n# Next\n";
+        let note = format!("---\ntitle: X\n---\n{body}");
+        let FrontmatterEdit::Changed(left) = delete_property_in_source(&note, "title").unwrap()
+        else {
+            panic!("the note has the property");
+        };
+        assert_eq!(body_after_frontmatter(&left), body, "{left:?}");
+        // Nothing is left behind where the text needs no block above it.
+        assert_eq!(
+            delete_property_in_source("---\ntitle: X\n---\n---\ntext\n", "title").unwrap(),
+            FrontmatterEdit::Changed("---\ntext\n".into())
+        );
+    }
+
     // --- split_note / compose_note (#469, U3-5) ----------------------
 
     /// The load-bearing invariant: `split_note(s).compose() == s` for
@@ -2589,6 +2700,11 @@ mod tests {
             "---\nstill writing\nno close yet\n",
             // Blank frontmatter body line.
             "---\n\n---\nbody\n",
+            // An empty block, with a third `---` further down (#2299).
+            "---\n---\n# Intro\ntext\n\n---\n# Next\n",
+            "---\r\n---\r\ntext\r\n\r\n---\r\n",
+            "\u{FEFF}---\n--- \ntext\n\n---\n",
+            "---\n---",
             // Unicode inside frontmatter and body.
             "---\nプロジェクト: 値\n---\n本文テキスト\n",
         ];
