@@ -71,7 +71,7 @@ public sealed class BasesErrorDetailCensus
         {
             Assert.True(found.Contains(required), $"premise: {required} is among the Bases sources ({string.Join(", ", found)}).");
         }
-        string[] errors = [.. trees.SelectMany(source => ShellCompilation.Compilation.GetSemanticModel(source.Tree)
+        string[] errors = [.. trees.SelectMany(source => ShellCompilation.ModelOf(ShellCompilation.Compilation, source.Tree)
             .GetDiagnostics()
             .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
             .Select(diagnostic => $"{source.Relative}: {diagnostic}"))];
@@ -84,7 +84,7 @@ public sealed class BasesErrorDetailCensus
         (string Relative, SyntaxTree Tree)[] trees = BasesTrees();
         HashSet<SyntaxTree> censused = [.. trees.Select(source => source.Tree)];
         string[] failures = [.. trees.SelectMany(source =>
-            Violations(ShellCompilation.Compilation.GetSemanticModel(source.Tree), Path.GetFileName(source.Relative), censused))];
+            Violations(ShellCompilation.ModelOf(ShellCompilation.Compilation, source.Tree), Path.GetFileName(source.Relative), censused))];
         Assert.True(failures.Length == 0, string.Join("\n", failures));
     }
 

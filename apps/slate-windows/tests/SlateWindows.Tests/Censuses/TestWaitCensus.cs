@@ -706,7 +706,7 @@ public sealed class TestWaitCensus
         {
             if (!_models.TryGetValue(node.SyntaxTree, out SemanticModel? model))
             {
-                model = compilation.GetSemanticModel(node.SyntaxTree);
+                model = ShellCompilation.ModelOf(compilation, node.SyntaxTree);
                 _models[node.SyntaxTree] = model;
             }
             return model;
@@ -3108,7 +3108,7 @@ public sealed class TestWaitCensus
                 {
                     continue;
                 }
-                model ??= compilation.GetSemanticModel(tree);
+                model ??= ShellCompilation.ModelOf(compilation, tree);
                 DelayKind? kind = name switch
                 {
                     "Sleep" => ClockSyntax.IsMemberOf(call, model, "Thread", "System.Threading") ? DelayKind.Sleep : null,
@@ -3488,7 +3488,7 @@ public sealed class TestWaitCensus
                 {
                     continue;
                 }
-                model ??= compilation.GetSemanticModel(tree);
+                model ??= ShellCompilation.ModelOf(compilation, tree);
                 var readings = new Readings(member, model);
                 if (readings.IsABenchmark())
                 {
@@ -4846,7 +4846,7 @@ public sealed class TestWaitCensus
             SemanticModel? model = null;
             foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
-                if (ClockSyntax.NameCalled(call.Expression) == TheHold && IsOnGateFile(call, model ??= compilation.GetSemanticModel(tree)))
+                if (ClockSyntax.NameCalled(call.Expression) == TheHold && IsOnGateFile(call, model ??= ShellCompilation.ModelOf(compilation, tree)))
                 {
                     holding.Add((fileOf(tree), ClockSyntax.MemberOf(call)));
                 }
@@ -5056,7 +5056,7 @@ public sealed class TestWaitCensus
         private Dictionary<string, List<SimpleNameSyntax>>? _named;
 
         public SemanticModel ModelOf(SyntaxTree tree) =>
-            _models.TryGetValue(tree, out SemanticModel? model) ? model : _models[tree] = compilation.GetSemanticModel(tree);
+            _models.TryGetValue(tree, out SemanticModel? model) ? model : _models[tree] = ShellCompilation.ModelOf(compilation, tree);
 
         /// <summary>Whether a spinning wait runs <paramref name="call"/>.</summary>
         public bool Run(SyntaxNode call)
@@ -5155,7 +5155,7 @@ public sealed class TestWaitCensus
             return tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>().Count(call =>
                 ClockSyntax.NameCalled(call.Expression) is { } name
                 && GateFileMethods.Contains(name)
-                && IsOnGateFile(call, model ??= compilation.GetSemanticModel(tree)));
+                && IsOnGateFile(call, model ??= ShellCompilation.ModelOf(compilation, tree)));
         });
 
     // ---- Rule 5 (#2150): a park outlasts its fact, and every path releases it ----
@@ -6229,7 +6229,7 @@ public sealed class TestWaitCensus
         public SemanticModel ModelOf(SyntaxNode node) =>
             _models.TryGetValue(node.SyntaxTree, out SemanticModel? model)
                 ? model
-                : _models[node.SyntaxTree] = compilation.GetSemanticModel(node.SyntaxTree);
+                : _models[node.SyntaxTree] = ShellCompilation.ModelOf(compilation, node.SyntaxTree);
 
         // ---- What a wait is ----
 

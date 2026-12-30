@@ -73,7 +73,8 @@ public sealed class GraphNavigatorCensus
         foreach ((string relative, CSharpSource source) in ShellCompilation.Sources)
         {
             SemanticModel model = ShellCompilation.ModelFor(source);
-            foreach (InvocationExpressionSyntax invocation in source.Root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            foreach (InvocationExpressionSyntax invocation in source.Root.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Where(invocation => ShellCompilation.CanName(invocation, name)))
             {
                 if (Candidates(model.GetSymbolInfo(invocation)).Any(s => IsMethodOf(s, type, name)))
                 {
@@ -84,7 +85,8 @@ public sealed class GraphNavigatorCensus
                     callers.Add($"{relative}:{OwnerOf(invocation)}");
                 }
             }
-            foreach (ExpressionSyntax reference in source.Root.DescendantNodes().OfType<ExpressionSyntax>().Where(GraphAnnouncerCensus.IsAMethodGroupReference))
+            foreach (ExpressionSyntax reference in source.Root.DescendantNodes().OfType<ExpressionSyntax>()
+                .Where(reference => GraphAnnouncerCensus.IsAMethodGroupReference(reference) && ShellCompilation.CanName(reference, name)))
             {
                 // `x?.Name(...)`: the name inside the member binding is the
                 // conditional invocation's callee, not a method group.

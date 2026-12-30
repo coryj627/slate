@@ -307,7 +307,7 @@ public sealed class AnnouncementSeamCensus
     /// bind nothing and fail for the wrong reason; the anchors load each
     /// assembly by type and add any the compilation lacks.</summary>
     private static SemanticModel UiaModel(CSharpSource source) =>
-        UiaCompilation.Value.GetSemanticModel(source.Root.SyntaxTree);
+        ShellCompilation.ModelOf(UiaCompilation.Value, source.Root.SyntaxTree);
 
     private static readonly Lazy<CSharpCompilation> UiaCompilation = new(() =>
     {

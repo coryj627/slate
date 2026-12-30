@@ -173,11 +173,7 @@ public sealed class EditorLandingEntryCensus
     [InlineData("request-in-a-container")]
     public void EachLandingDetectorCatchesItsBypass(string bypass)
     {
-        CSharpCompilation compilation = ShellCompilation.Compilation;
-        List<(string Relative, SyntaxTree Tree)> units = CompilationUnits();
-        Assert.Empty(RequestOffenders(compilation, units));
-        Assert.Empty(Ar42CallOffenders(compilation, units));
-        Assert.Empty(CallerOffenders(ShellUnits()));
+        Assert.Empty(UnplantedOffenders.Value);
 
         (List<string> found, string planted) = bypass switch
         {
@@ -220,6 +216,16 @@ public sealed class EditorLandingEntryCensus
             found.Any(offender => offender.Contains(planted, StringComparison.Ordinal)),
             $"the census missed a planted {bypass} bypass ({planted}); it reported:\n  " + string.Join("\n  ", found));
     }
+
+    /// <summary>What the three detectors report of the shell as it ships, read
+    /// once for every row above: a row's find is its plant's only when this is
+    /// empty.</summary>
+    private static readonly Lazy<string[]> UnplantedOffenders = new(() =>
+    [
+        .. RequestOffenders(ShellCompilation.Compilation, CompilationUnits()),
+        .. Ar42CallOffenders(ShellCompilation.Compilation, CompilationUnits()),
+        .. CallerOffenders(ShellUnits()),
+    ]);
 
     /// <summary>The kept caller check (W7-7 PR 8): every
     /// <c>RequestFocusLanding</c> call sits in a <see cref="Permitted"/>
@@ -264,7 +270,7 @@ public sealed class EditorLandingEntryCensus
         var writers = new HashSet<string>(StringComparer.Ordinal);
         foreach ((string relative, SyntaxTree tree) in units)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             SyntaxNode root = tree.GetRoot();
 
             // A store that holds a request: a field, or a property with a
@@ -420,8 +426,9 @@ public sealed class EditorLandingEntryCensus
         var called = new HashSet<string>(StringComparer.Ordinal);
         foreach ((string relative, SyntaxTree tree) in units)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
-            foreach (SimpleNameSyntax name in tree.GetRoot().DescendantNodes().OfType<SimpleNameSyntax>())
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
+            foreach (SimpleNameSyntax name in tree.GetRoot().DescendantNodes().OfType<SimpleNameSyntax>()
+                .Where(name => Ar42Methods.Any(restoration => ShellCompilation.CanName(name, restoration.Method))))
             {
                 if (model.GetSymbolInfo(name).Symbol is not IMethodSymbol method)
                 {

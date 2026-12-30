@@ -276,7 +276,7 @@ public sealed class ShellPromptOwnerCensus
         int choices = 0;
         foreach (SyntaxTree tree in compilation.SyntaxTrees)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (InvocationExpressionSyntax invocation in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 if (model.GetOperation(invocation) is not IInvocationOperation call || !IsABox(model, invocation, call))
@@ -390,7 +390,7 @@ public sealed class ShellPromptOwnerCensus
         int boxes = 0;
         foreach (SyntaxTree tree in compilation.SyntaxTrees)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             SyntaxNode root = tree.GetRoot();
             foreach (MethodDeclarationSyntax declaration in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
             {

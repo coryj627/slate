@@ -369,7 +369,7 @@ public sealed class SelectorLandingCensus
 
         foreach (SyntaxTree tree in scanned)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 string name = InvokedName(call);
@@ -485,7 +485,7 @@ public sealed class SelectorLandingCensus
         int judged = 0;
         foreach (SyntaxTree tree in scanned)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 if (!names.Contains(InvokedName(call)))
@@ -556,7 +556,7 @@ public sealed class SelectorLandingCensus
             HashSet<string> names = answering.Select(method => method.Name).ToHashSet(StringComparer.Ordinal);
             foreach (SyntaxTree tree in trees)
             {
-                SemanticModel model = compilation.GetSemanticModel(tree);
+                SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
                 foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
                 {
                     if (names.Contains(InvokedName(call))
@@ -684,7 +684,7 @@ public sealed class SelectorLandingCensus
         var funnels = new Dictionary<IMethodSymbol, int>(SymbolEqualityComparer.Default);
         foreach (SyntaxTree tree in trees)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (MethodDeclarationSyntax declaration in tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
             {
                 if (model.GetDeclaredSymbol(declaration) is not IMethodSymbol method

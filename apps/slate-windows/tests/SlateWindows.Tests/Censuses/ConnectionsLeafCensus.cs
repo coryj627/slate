@@ -76,7 +76,8 @@ public sealed class ConnectionsLeafCensus
         foreach ((string relative, CSharpSource source) in ShellCompilation.Sources)
         {
             SemanticModel model = ShellCompilation.ModelFor(source);
-            foreach (InvocationExpressionSyntax call in source.Root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            foreach (InvocationExpressionSyntax call in source.Root.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Where(call => ShellCompilation.CanName(call, member)))
             {
                 SymbolInfo info = model.GetSymbolInfo(call);
                 IEnumerable<ISymbol> candidates = info.Symbol is { } bound ? [bound] : info.CandidateSymbols;
@@ -160,7 +161,8 @@ public sealed class ConnectionsLeafCensus
             SemanticModel model = ShellCompilation.ModelFor(source);
             foreach (ExpressionSyntax reference in source.Root.DescendantNodes().OfType<ExpressionSyntax>())
             {
-                if (!GraphAnnouncerCensus.IsAMethodGroupReference(reference))
+                if (!GraphAnnouncerCensus.IsAMethodGroupReference(reference)
+                    || !members.Any(member => ShellCompilation.CanName(reference, member)))
                 {
                     continue;
                 }
