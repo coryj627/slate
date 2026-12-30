@@ -6,7 +6,7 @@
 # picks it up). If you hit "cargo: command not found", source
 # the rustup env once: `. "$HOME/.cargo/env"`.
 
-.PHONY: help check test test-fast fmt fmt-check clippy bench-check check-license-headers ci regenerate-bindings regenerate-bindings-windows swift-cli mac-app mac-app-run mac-app-launch bench clean
+.PHONY: help check test test-fast fmt fmt-check clippy bench-check check-license-headers check-note-syntax-links ci regenerate-bindings regenerate-bindings-windows swift-cli mac-app mac-app-run mac-app-launch bench clean
 
 help:
 	@echo "Slate — common commands"
@@ -18,7 +18,8 @@ help:
 	@echo "  make clippy        cargo clippy --all-targets --workspace -- -D warnings"
 	@echo "  make bench-check   cargo bench --no-run (compile benches without executing)"
 	@echo "  make check-license-headers   verify every tracked .rs/.swift/.cs carries the repository's SPDX line"
-	@echo "  make ci            fmt-check + clippy + test + bench-check + check-license-headers"
+	@echo "  make check-note-syntax-links   verify that note_syntax links no tree-sitter grammar"
+	@echo "  make ci            fmt-check + clippy + test + bench-check + check-license-headers + check-note-syntax-links"
 	@echo "  make regenerate-bindings   rebuild slate-uniffi + regenerate/stage Swift FFI bindings"
 	@echo "  make regenerate-bindings-windows   rebuild slate-uniffi + regenerate the C# FFI bindings"
 	@echo "  make swift-cli     build + run the Swift command-line smoke test"
@@ -78,7 +79,10 @@ bench-check:
 check-license-headers:
 	./scripts/check-license-headers.sh
 
-ci: fmt-check clippy test bench-check check-license-headers
+check-note-syntax-links:
+	./scripts/check-note-syntax-links.sh
+
+ci: fmt-check clippy test bench-check check-license-headers check-note-syntax-links
 
 # Regenerate the uniffi Swift bindings and stage them into apps/slate-mac.
 # The bindings (slate_uniffi.swift, slate_uniffiFFI.h) are generated from the

@@ -26,7 +26,8 @@ tests) disagree, the tests and the code win.
 ## Commands
 
 - `make ci`: fmt-check, clippy with warnings as errors, tests, bench compile,
-  license headers. Run before every push that touches `crates/`.
+  license headers, and that `note_syntax` links no grammar. Run before every
+  push that touches `crates/`.
 - `make test-fast`: the CI-shaped nextest sweep, about 5x faster than
   `make test`. Needs `cargo-nextest`.
 - Mac tests: `./scripts/build-mac-app.sh --skip-a11y-check`, then from

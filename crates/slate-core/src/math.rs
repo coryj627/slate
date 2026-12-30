@@ -381,23 +381,25 @@ pub fn interaction_display_math_ranges(source: &str) -> Vec<std::ops::Range<usiz
 /// [`interaction_display_math_ranges`] has it. A digit right after an inline
 /// one means money (`$a or b$5`), as in Obsidian, where the parser sees none.
 ///
+/// `more` are parser options that the caller adds to Slate's.
+///
 /// A `$` in the name or the address of a link can still begin one of these.
 /// [`crate::links::BodyLinks`] turns those down.
-pub(crate) fn formula_ranges(body: &str) -> Vec<(usize, usize)> {
+pub(crate) fn formula_ranges(body: &str, more: pulldown_cmark::Options) -> Vec<(usize, usize)> {
     use pulldown_cmark::{Event, Options, Parser};
 
     if memchr::memchr_iter(b'$', body.as_bytes()).nth(1).is_none() {
         return Vec::new();
     }
-    let options = crate::reading::READING_PARSE_OPTIONS | Options::ENABLE_MATH;
-    let mut parsed = Parser::new_ext(body, options)
+    let options = crate::reading::READING_PARSE_OPTIONS | more;
+    let mut parsed = Parser::new_ext(body, options | Options::ENABLE_MATH)
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
             Event::InlineMath(_) | Event::DisplayMath(_) => Some(range),
             _ => None,
         })
         .peekable();
-    let context = crate::reading::editor_display_math_context(body);
+    let context = crate::reading::display_math_context(body, options);
     let mut openers = context.openers.iter().copied().peekable();
     let mut out = Vec::new();
     scan_math_blocks(body, &context.code_ranges, |block| {

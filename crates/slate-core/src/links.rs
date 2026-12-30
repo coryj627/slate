@@ -44,6 +44,7 @@
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::forward_scan::{NextMatch, RangeCursor, add_steps};
+use crate::note_syntax::{FILLER, without_filler};
 
 /// Categorical kind of a parsed link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +108,27 @@ pub struct ParsedLink {
     /// `mailto:`, etc.) rather than a vault-relative path. Set only
     /// for Markdown links — wikilinks are always vault-internal.
     pub is_external: bool,
+}
+
+impl ParsedLink {
+    /// For a Markdown link: read its parts again without the filler.
+    fn leave_out_filler(&mut self, body: &str) {
+        let clean = without_filler(&body[self.span_start..self.span_end]);
+        let anchor = match &self.anchor {
+            None => String::new(),
+            Some(LinkAnchor::Heading(name)) => format!("#{}", clean(name)),
+            Some(LinkAnchor::Block(id)) => format!("#^{}", clean(id)),
+        };
+        let address = clean(&self.target_raw) + &anchor;
+        let text = self.display_text.take().map(|text| clean(&text));
+        self.display_text = text.filter(|text| !text.is_empty() && *text != address);
+        self.is_external = looks_external(&address);
+        (self.target_raw, self.anchor) = if self.is_external {
+            (address, None)
+        } else {
+            split_markdown_target(&address)
+        };
+    }
 }
 
 /// Internal observer for callers that can reuse the authoritative Markdown
@@ -192,7 +214,7 @@ fn extract_links_impl<S: MarkdownEventSink>(
         // Metadata still consumes this same links-owned parser, but it may stop
         // once its bounded projection is complete. No link/code-range result is
         // needed because the opener proof makes the link set exactly empty.
-        let _ = walk_markdown(body, sink, true);
+        let _ = walk_markdown(body, PARSE_OPTIONS, sink, true);
         return Vec::new();
     }
 
@@ -226,10 +248,14 @@ fn extract_links_impl<S: MarkdownEventSink>(
 /// The body is parsed once, and twice more only if it can hold a formula.
 pub(crate) struct BodyLinks {
     /// Markdown links and images, the outermost ones only.
-    markdown: Vec<ParsedLink>,
+    pub(crate) markdown: Vec<ParsedLink>,
     pub(crate) wikilinks: Vec<ParsedLink>,
+    /// `[[#Part]]`: the links with a place but no note, unless a wikilink
+    /// begins in one. The index has no use for them.
+    pub(crate) links_to_a_part: Vec<(usize, usize)>,
     /// Code blocks and inline code.
     code: Vec<(usize, usize)>,
+    #[cfg(test)]
     pub(crate) code_blocks: Vec<(usize, usize)>,
     /// What [`crate::math::formula_ranges`] gives, without the formulas that
     /// begin inside a link and end after it.
@@ -242,26 +268,107 @@ pub(crate) struct BodyLinks {
     addresses: Vec<(usize, usize)>,
 }
 
+/// One parse of a body: what the wikilink scan needs to know.
+pub(crate) struct ParsedBody {
+    walk: MarkdownWalk,
+    /// Formulas, unless a link turns them down.
+    candidates: Vec<(usize, usize)>,
+}
+
+impl ParsedBody {
+    /// `more` parser options than Slate's own (`Options::empty()` for none).
+    pub(crate) fn of(body: &str, more: Options) -> Self {
+        Self::read(body, more, &mut NoopMarkdownEventSink)
+    }
+
+    /// The same for a body in which [`crate::note_syntax`] has put a filler for
+    /// what the comments say. The strings of the links leave the filler out.
+    pub(crate) fn of_filled(body: &str, more: Options) -> Self {
+        let mut parsed = Self::of(body, more);
+        for link in &mut parsed.walk.links {
+            if body[link.span_start..link.span_end].contains(FILLER) {
+                link.leave_out_filler(body);
+            }
+        }
+        parsed
+    }
+
+    fn read<S: MarkdownEventSink>(body: &str, more: Options, sink: &mut S) -> Self {
+        Self {
+            walk: walk_markdown(body, PARSE_OPTIONS | more, sink, false),
+            candidates: crate::math::formula_ranges(body, more),
+        }
+    }
+
+    pub(crate) fn code_blocks(&self) -> &[(usize, usize)] {
+        &self.walk.code_blocks
+    }
+
+    pub(crate) fn inline_code(&self) -> Vec<(usize, usize)> {
+        let mut blocks = RangeCursor::new(&self.walk.code_blocks);
+        let code = self.walk.code.iter().copied();
+        code.filter(|range| !blocks.contains(range.0)).collect()
+    }
+
+    /// Inline code and code blocks, with the `formulas` of a scan.
+    pub(crate) fn literal_ranges(&self, formulas: &[(usize, usize)]) -> Vec<(usize, usize)> {
+        join_ranges([&self.walk.code, formulas])
+    }
+
+    /// Whether a Markdown link holds a part of one of the `ranges`.
+    pub(crate) fn has_link_over(&self, ranges: &[(usize, usize)]) -> bool {
+        let mut ranges = RangeCursor::new(ranges);
+        self.walk.links.iter().any(|link| {
+            ranges
+                .next_after(link.span_start)
+                .is_some_and(|r| r.0 < link.span_end)
+        })
+    }
+
+    /// Where no wikilink begins: code, the addresses and titles of links, and
+    /// HTML, with `more` such ranges. Sorted and disjoint.
+    pub(crate) fn not_text(&self, more: &[(usize, usize)]) -> Vec<(usize, usize)> {
+        join_ranges([&self.walk.code, &self.walk.addresses.found, more])
+    }
+
+    /// The wikilinks of `text`, which is the parsed body or as long as it.
+    /// None begins in `not_text`.
+    pub(crate) fn scan(&self, text: &str, not_text: &[(usize, usize)]) -> WikilinkScan {
+        scan_wikilinks_and_formulas(
+            text,
+            not_text,
+            &self.candidates,
+            &spans_of(&self.walk.links),
+        )
+    }
+}
+
 impl BodyLinks {
     pub(crate) fn of(body: &str) -> Self {
         Self::read(body, &mut NoopMarkdownEventSink)
     }
 
     fn read<S: MarkdownEventSink>(body: &str, sink: &mut S) -> Self {
+        let parsed = ParsedBody::read(body, Options::empty(), sink);
+        let scan = parsed.scan(body, &parsed.walk.code);
+        Self::new(parsed, scan)
+    }
+
+    pub(crate) fn new(parsed: ParsedBody, scan: WikilinkScan) -> Self {
         let MarkdownWalk {
             links: mut markdown,
             code,
+            #[cfg(test)]
             code_blocks,
             mut addresses,
-        } = walk_markdown(body, sink, false);
-        let candidates = crate::math::formula_ranges(body);
-        let spans = spans_of(&markdown);
+            ..
+        } = parsed.walk;
         let WikilinkScan {
             links: wikilinks,
             links_to_a_part,
             formulas,
-        } = scan_wikilinks_and_formulas(body, &code, &candidates, &spans);
-        addresses.found.extend(links_to_a_part);
+        } = scan;
+        addresses.found.extend_from_slice(&links_to_a_part);
         let mut in_formula = RangeCursor::new(&formulas);
         let mut no_links = Vec::new();
         markdown.retain(|link| {
@@ -274,7 +381,9 @@ impl BodyLinks {
         Self {
             markdown,
             wikilinks,
+            links_to_a_part,
             code,
+            #[cfg(test)]
             code_blocks,
             formulas,
             no_links,
@@ -282,11 +391,10 @@ impl BodyLinks {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn comments(&self, body: &str) -> crate::comments::Comments {
-        // A `%%` in a code block is told by the block, so it does no harm that
-        // `code` holds the blocks too.
         let inline = self.literal_ranges();
-        crate::comments::Comments::of(body, &self.code_blocks, &inline)
+        crate::comments::Comments::of(body, &self.code_blocks, &inline, Options::empty())
     }
 
     /// Where no tag can begin, code aside: formulas, the addresses and titles
@@ -300,6 +408,12 @@ impl BodyLinks {
         join_ranges([&self.code, &self.formulas])
     }
 
+    /// Where no item but a comment begins: [`Self::literal_ranges`] and
+    /// [`Self::ranges_without_tags`]. Sorted and disjoint.
+    pub(crate) fn not_text(&self) -> Vec<(usize, usize)> {
+        join_ranges([&self.code, &self.formulas, &self.addresses])
+    }
+
     /// Where no citation can stand: code, formulas, and Markdown links and
     /// images as a whole. Sorted and disjoint.
     pub(crate) fn ranges_without_citations(&self) -> Vec<(usize, usize)> {
@@ -307,15 +421,19 @@ impl BodyLinks {
     }
 }
 
-fn spans_of(links: &[ParsedLink]) -> Vec<(usize, usize)> {
+pub(crate) fn spans_of(links: &[ParsedLink]) -> Vec<(usize, usize)> {
     links.iter().map(|l| (l.span_start, l.span_end)).collect()
 }
 
-fn join_ranges<const N: usize>(lists: [&[(usize, usize)]; N]) -> Vec<(usize, usize)> {
+pub(crate) fn join_ranges<const N: usize>(lists: [&[(usize, usize)]; N]) -> Vec<(usize, usize)> {
     let mut ranges = lists.concat();
     ranges.sort_unstable();
     crate::tasks::coalesce_ranges(ranges)
 }
+
+/// How the links of a note are parsed. The guard in `extract_links_impl`
+/// depends on it.
+const PARSE_OPTIONS: Options = Options::ENABLE_STRIKETHROUGH;
 
 /// What one pass over the Markdown events gives.
 #[derive(Default)]
@@ -384,12 +502,13 @@ impl Addresses {
 ///   scanner can skip them, and those that hold no tag.
 fn walk_markdown<S: MarkdownEventSink>(
     source: &str,
+    options: Options,
     sink: &mut S,
     stop_when_sink_satisfied: bool,
 ) -> MarkdownWalk {
     let mut walk = MarkdownWalk::default();
 
-    let mut parser = Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH).into_offset_iter();
+    let mut parser = Parser::new_ext(source, options).into_offset_iter();
     // `[label]: address "title"` gives no event.
     let definitions = parser.reference_definitions().iter();
     let definitions = definitions.map(|(_, definition)| &definition.span);
@@ -589,7 +708,8 @@ fn looks_external(url: &str) -> bool {
 }
 
 /// Scan the raw source for `[[…]]` wikilinks, skipping any whose
-/// opening `[[` falls inside a code range or a formula. Returns the formulas
+/// opening `[[` falls inside `code_ranges` (or whatever else the caller has
+/// put there) or a formula. Returns the formulas
 /// too, because the two depend on each other: whichever begins first wins.
 ///
 /// `formulas` are candidates and `markdown` the spans of the Markdown links,
@@ -644,10 +764,10 @@ fn scan_wikilinks_and_formulas(
     }
 }
 
-struct WikilinkScan {
+pub(crate) struct WikilinkScan {
     links: Vec<ParsedLink>,
     links_to_a_part: Vec<(usize, usize)>,
-    formulas: Vec<(usize, usize)>,
+    pub(crate) formulas: Vec<(usize, usize)>,
 }
 
 /// Decides which candidates are formulas, in the order of the text. A link
@@ -810,6 +930,24 @@ fn try_parse_wikilink(
         anchor,
         span_start,
         span_end: body_end + 2,
+        is_embed,
+        is_external: false,
+    })
+}
+
+/// A link without a note, whose `[[` is at `start` and which ends at `end`.
+/// `None` if it names no place either (`[[#]]`).
+pub(crate) fn parse_link_to_a_part(source: &str, start: usize, end: usize) -> Option<ParsedLink> {
+    let bytes = source.as_bytes();
+    let is_embed = start > 0 && bytes[start - 1] == b'!' && !is_escaped_at(bytes, start - 1);
+    let (target_raw, display_text, anchor) = split_wikilink_body(&source[start + 2..end - 2]);
+    anchor.is_some().then_some(ParsedLink {
+        kind: LinkKind::Wikilink,
+        target_raw,
+        display_text,
+        anchor,
+        span_start: start - usize::from(is_embed),
+        span_end: end,
         is_embed,
         is_external: false,
     })
@@ -1709,10 +1847,10 @@ mod tests {
         ]);
         proptest!(|(parts in prop::collection::vec(part, 0..60))| {
             let body = parts.concat();
-            let walk = walk_markdown(&body, &mut NoopMarkdownEventSink, false);
+            let walk = walk_markdown(&body, PARSE_OPTIONS, &mut NoopMarkdownEventSink, false);
             let code = walk.code;
             let spans = spans_of(&walk.links);
-            let candidates = crate::math::formula_ranges(&body);
+            let candidates = crate::math::formula_ranges(&body, Options::empty());
             let scan = scan_wikilinks_and_formulas(&body, &code, &candidates, &spans);
             prop_assert_eq!(
                 (scan.links, scan.formulas),

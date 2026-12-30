@@ -169,6 +169,20 @@ pub(crate) fn collect_code_ranges(source: &str) -> Vec<(usize, usize)> {
 /// O(n × ranges) — the latter was quadratic on notes with normal inline-code
 /// density and took ~12 s on a 2 MB note (#383).
 pub(crate) fn scan_citations(source: &str, literal: &[(usize, usize)]) -> Vec<CitationReference> {
+    scan_citations_between(source, literal, &[])
+}
+
+/// The same, but no citation runs into one of the `walls`. Of a `[` whose
+/// citation would, the scan goes on behind it.
+///
+/// The walls are sorted by their start. One can be empty, for the place between
+/// two blocks, and one can lie in another.
+pub(crate) fn scan_citations_between(
+    source: &str,
+    literal: &[(usize, usize)],
+    walls: &[(usize, usize)],
+) -> Vec<CitationReference> {
+    let mut walls = walls.iter().peekable();
     let bytes = source.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -187,7 +201,10 @@ pub(crate) fn scan_citations(source: &str, literal: &[(usize, usize)]) -> Vec<Ci
         }
         let b = bytes[i];
         if b == b'[' {
+            while walls.next_if(|wall| wall.1 <= i).is_some() {}
+            let wall = walls.peek().map_or(bytes.len(), |wall| wall.0);
             if let Some(close) = ahead.citation_close(bytes, i)
+                && close < wall
                 && let Some(parsed) = try_parse_bracketed(source, i, close, &mut in_literal)
             {
                 let end = parsed.byte_offset as usize + parsed.raw.len();
@@ -597,7 +614,7 @@ fn trim_trailing_sentence_dots(bytes: &[u8], start: usize, mut end: usize) -> us
 
 /// Pre-compute the byte offset of each line's start so `line_for` is
 /// O(log n) per call.
-fn line_starts(source: &str) -> Vec<usize> {
+pub(crate) fn line_starts(source: &str) -> Vec<usize> {
     let mut starts = vec![0];
     for (idx, &b) in source.as_bytes().iter().enumerate() {
         if b == b'\n' {
@@ -607,7 +624,7 @@ fn line_starts(source: &str) -> Vec<usize> {
     starts
 }
 
-fn line_for(starts: &[usize], offset: usize) -> u32 {
+pub(crate) fn line_for(starts: &[usize], offset: usize) -> u32 {
     let pos = match starts.binary_search(&offset) {
         Ok(idx) => idx,
         Err(idx) => idx.saturating_sub(1),

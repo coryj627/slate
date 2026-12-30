@@ -21,10 +21,10 @@
 //! ## Reuse, never re-derive
 //!
 //! The inline set comes from `editor_spans::inline_tags` — NOT from the
-//! raw tag scanner. `inline_tags` runs the overlap sweep that suppresses
-//! `#tag` tokens inside code fences, inline code, `%%comments%%`, and
-//! frontmatter, and keeps those in headings, which the editor paints over. Calling the scanner directly would reintroduce a
-//! second classifier that skips that suppression, so a `#tag` written
+//! raw tag scanner. `inline_tags` asks [`crate::note_syntax`], which leaves
+//! out `#tag` tokens in code, formulas, `%%comments%%`, links and citations,
+//! and it keeps those in headings, which the editor paints over. Calling the
+//! scanner directly would reintroduce a second classifier that skips that suppression, so a `#tag` written
 //! inside a code block would leak into search. The frontmatter set
 //! comes from [`crate::frontmatter::extract_frontmatter`], the same
 //! extraction `properties_db` uses.
@@ -137,7 +137,7 @@ struct TagProjections {
     dql_raw: Vec<String>,
 }
 
-/// Derive both tag projections with one editor-span pass and one frontmatter
+/// Derive both tag projections with one pass for the inline tags and one frontmatter
 /// parse. Native behavior remains byte-for-byte equivalent to migration 019;
 /// the DQL projection follows Dataview's separate ordered Set contract.
 fn collect_tag_projections(source: &str) -> TagProjections {
@@ -296,6 +296,15 @@ mod tests {
         // ASCII-only lower), so a frontmatter `PROJET` and inline
         // `#Projet` collapse to one row.
         assert_eq!(normalize_tag("#CAFÉ").as_deref(), Some("café"));
+    }
+
+    /// #2323: the tags are those that `note_syntax` gives.
+    #[test]
+    fn a_tag_goes_by_the_reading_of_the_whole_note() {
+        // The `$$` in the comment pairs with nothing after it.
+        assert_eq!(tags_for("%% the $$ %% #real costs $$ now"), ["real"]);
+        // A citation owns its text, whatever code it holds.
+        assert_eq!(tags_for("[see `x` #none @key] #real"), ["real"]);
     }
 
     #[test]

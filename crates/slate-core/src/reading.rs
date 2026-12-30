@@ -598,10 +598,15 @@ pub(crate) struct EditorDisplayMathContext {
 /// prevents mid-line, list, blockquote, table, and code occurrences from being
 /// promoted to interactive display-math regions.
 pub(crate) fn editor_display_math_context(source: &str) -> EditorDisplayMathContext {
+    display_math_context(source, READING_PARSE_OPTIONS)
+}
+
+/// [`editor_display_math_context`] for a reader with other parser options.
+pub(crate) fn display_math_context(source: &str, options: Options) -> EditorDisplayMathContext {
     let mut stack: Vec<Container> = Vec::new();
     let mut openers = Vec::new();
     let mut code_ranges = Vec::new();
-    for (event, range) in Parser::new_ext(source, READING_PARSE_OPTIONS).into_offset_iter() {
+    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
         match event {
             Event::Code(_) | Event::Start(Tag::CodeBlock(_)) => {
                 code_ranges.push(range);

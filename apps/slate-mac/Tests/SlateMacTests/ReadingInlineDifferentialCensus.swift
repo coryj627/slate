@@ -637,28 +637,42 @@ final class ReadingInlineDifferentialCensus: XCTestCase {
 
     /// `spliceLeak` fires only when the retired pipeline splices
     /// `[basic](slate-wiki://basic)` into a construct that renders it as
-    /// literal text rather than re-parsing it as a link. An HTML *comment*
-    /// is the reachable case (a code span is excluded from splicing; raw
-    /// HTML like `<span>` re-parses the splice back into a proper link, so
-    /// neither leaks). Core never splices, so `[[basic]]` stays verbatim
-    /// inside the comment and the routing URL never reaches the text.
-    func testSpliceLeakRowClassifiesHtmlCommentSplice() {
+    /// literal text rather than re-parsing it as a link. The reachable case
+    /// is a code span that forms late: a blank line keeps the two backticks
+    /// apart when tokens are chosen, and the list item's flattened text joins
+    /// them. Core never splices, so `[[basic]]` stays verbatim inside the code
+    /// and the routing URL never reaches the text.
+    func testSpliceLeakRowClassifiesLateCodeSpanSplice() {
         var catalogue = Catalogue()
         Self.compare(
-            source: "text <!-- [[basic]] --> end", citations: Self.citations,
+            source: "- `a\n\n  [[basic]]`\n", citations: Self.citations,
             records: Self.records, strictText: true, into: &catalogue)
 
         XCTAssertEqual(
             catalogue.counts[.spliceLeak], 1,
-            "the comment splice must be classified as spliceLeak")
+            "the code span splice must be classified as spliceLeak")
         XCTAssertEqual(
             catalogue.findingCount, 0,
             "the splice must classify, not surface as an unclassified finding")
         for delta in Delta.allCases where delta != .spliceLeak {
             XCTAssertEqual(
                 catalogue.counts[delta] ?? 0, 0,
-                "\(delta.rawValue) must not also claim the comment splice")
+                "\(delta.rawValue) must not also claim the code span splice")
         }
+    }
+
+    /// An HTML comment was the first leak found (#1045). Core gives no token
+    /// in HTML any more (#2323), so the retired pipeline has nothing to splice
+    /// there, and the two agree on what can be activated.
+    func testATokenInAnHtmlCommentLeaksNoSplice() {
+        var catalogue = Catalogue()
+        Self.compare(
+            source: "text <!-- [[basic]] --> end", citations: Self.citations,
+            records: Self.records, strictText: false, into: &catalogue)
+
+        XCTAssertEqual(catalogue.comparedBlocks, 1)
+        XCTAssertTrue(catalogue.counts.isEmpty, "\(catalogue.counts)")
+        XCTAssertTrue(catalogue.findings.isEmpty, "\(catalogue.findings)")
     }
 
     /// The retired pipeline and core agree on EVERY empty wikilink / embed
@@ -778,9 +792,9 @@ final class ReadingInlineDifferentialCensus: XCTestCase {
             // record could never match and the run styled unresolved.
             return ("See [m](note^block) here.\n", records)
         case .spliceLeak:
-            // Pinned by `testSpliceLeakRowClassifiesHtmlCommentSplice`
-            // (#1045) — the reachable shape is an HTML-comment splice, not
-            // anything this generic helper would guess.
+            // Pinned by `testSpliceLeakRowClassifiesLateCodeSpanSplice`
+            // (#1045, #2323) — the reachable shape is a code span that forms
+            // late, not anything this generic helper would guess.
             return nil
         }
     }
