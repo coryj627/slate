@@ -133,8 +133,9 @@ impl MarkdownEventSink for FileMetaPreviewObserver {
         }
     }
 
-    fn observe_wikilinks(&mut self, links: &[ParsedLink]) {
-        self.wikilink_rewrites.extend(links.iter().map(|link| {
+    fn observe_links(&mut self, links: &[ParsedLink]) {
+        let wikilinks = links.iter().filter(|link| link.kind == LinkKind::Wikilink);
+        self.wikilink_rewrites.extend(wikilinks.map(|link| {
             WikilinkRewrite {
                 span_start: link.span_start,
                 span_end: link.span_end,

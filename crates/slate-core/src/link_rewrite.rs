@@ -366,7 +366,7 @@ fn pinned_target_text(
 /// just those bytes (padding survives).
 ///
 /// Markdown span: `!?[text](dest ...)` — the destination starts after the
-/// `](` (skipping leading whitespace) and runs to the closing `)` or the
+/// `](` that ends the text (skipping leading whitespace) and runs to the closing `)` or the
 /// first whitespace (title separator), honoring `<...>` wrapping.
 fn target_segment(span: &str, link: &ParsedLink) -> Option<(usize, usize)> {
     match link.kind {
@@ -393,7 +393,7 @@ fn target_segment(span: &str, link: &ParsedLink) -> Option<(usize, usize)> {
             Some((open + inner_start, open + inner_start + inner_len))
         }
         LinkKind::Markdown => {
-            let paren = span.find("](")? + 2;
+            let paren = crate::note_syntax::address_mark(span)? + 2;
             let rest = &span[paren..];
             let lead_ws = rest.len() - rest.trim_start().len();
             let body = &rest[lead_ws..];
@@ -559,6 +559,24 @@ mod tests {
             &["index.md", "elsewhere/target.md"],
         );
         assert_eq!(apply_edits(text, &edits), "See [t](elsewhere/target.md).\n");
+    }
+
+    /// The text of a link can hold a `](` of its own.
+    #[test]
+    fn a_markdown_link_changes_its_own_address_not_one_in_its_text() {
+        for (before, after) in [
+            ("[![a](i.png)](Old/N.md)", "[![a](i.png)](New/N.md)"),
+            ("[`a](b`](Old/N.md)", "[`a](b`](New/N.md)"),
+            ("[t %%[a](b)%% u](Old/N.md)", "[t %%[a](b)%% u](New/N.md)"),
+            ("[t %%[a](Old/N.md)%% u](b)", "[t %%[a](New/N.md)%% u](b)"),
+            ("[](Old/N.md)", "[](New/N.md)"),
+            ("[t %%u](Old/N.md) b%%", "[t %%u](New/N.md) b%%"),
+            ("![[a](b)](Old/N.md)", "![[a](b)](New/N.md)"),
+        ] {
+            let paths = ["i.png", "New/N.md", "s.md"];
+            let edits = plan("s.md", before, &moved(&[("Old/N.md", "New/N.md")]), &paths);
+            assert_eq!(apply_edits(before, &edits), after);
+        }
     }
 
     #[test]
@@ -1042,6 +1060,17 @@ mod tests {
         let text = "Cost is $$ here.\n\n[[a/Kept]]\n\nAnd $$ there.\n";
         let edits = plan_rewrites_for_source("n.md", text, &mapping, &index);
         assert_eq!(apply_edits(text, &edits), text.replace("a/Kept", "b/Kept"));
+
+        // Likewise for one after a comment with a backtick of its own, for one in
+        // a comment, and for one that holds a comment.
+        for text in [
+            "a %%b ` c%% [[a/Kept]] and `code`",
+            "a %%b ` c%% %%[[a/Kept]] `%%",
+            "a [[a/Kept|t %%b%%]]",
+        ] {
+            let edits = plan_rewrites_for_source("n.md", text, &mapping, &index);
+            assert_eq!(apply_edits(text, &edits), text.replace("a/Kept", "b/Kept"));
+        }
 
         let formula = "$[[a/Kept]]$\n\n$$\n[[a/Kept]]\n\n$$\n";
         assert!(plan_rewrites_for_source("n.md", formula, &mapping, &index).is_empty());
