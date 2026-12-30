@@ -15,7 +15,7 @@
 //! 1. Frontmatter: key-level compare of the two parsed property sets →
 //!    `PropertySet` / `PropertyRemoved` operations.
 //! 2. Body: segment both sides with
-//!    [`crate::reading::reading_blocks_source`] (the pure walker),
+//!    `reading::blocks_with_comments` (the pure walker),
 //!    align by LCS over `(coarse kind, content)`.
 //! 3. Deterministic pairing for unmatched runs: between consecutive
 //!    LCS anchors, the i-th removed block pairs with the i-th added
@@ -29,7 +29,7 @@
 //!    side-by-side text dump).
 
 use crate::frontmatter::{PropertyValue, extract_frontmatter};
-use crate::reading::{ReadingBlock, ReadingBlockKind, reading_blocks_source};
+use crate::reading::{ReadingBlock, ReadingBlockKind, blocks_with_comments};
 
 /// One version-to-version structured diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,8 +409,8 @@ pub fn structured_diff(
     }
 
     // --- 2. Body: segment + LCS align -------------------------------
-    let from_blocks = reading_blocks_source(from);
-    let to_blocks = reading_blocks_source(to);
+    let from_blocks = blocks_with_comments(from);
+    let to_blocks = blocks_with_comments(to);
     let from_index = LineIndex::new(from);
     let to_index = LineIndex::new(to);
 
@@ -906,6 +906,18 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// The reading view hides a comment, but an edit in one is an edit (#2351).
+    #[test]
+    fn an_edit_in_a_comment_is_reported() {
+        let from = "one\n\n%%\nhid\n%%\n\ntwo %%old%%\n";
+        let to = "one\n\n%%\nhid\n%%\n\ntwo %%new%%\n";
+        let edited = diff(from, to);
+        assert_eq!(edited.operations.len(), 1);
+        assert_eq!(edited.operations[0].line, 7);
+        let added = diff("one\n", "one\n\n%%hid%%\n");
+        assert_eq!(added.operations[0].kind, DiffOpClass::ParagraphAdded);
     }
 
     #[test]

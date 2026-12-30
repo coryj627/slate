@@ -8247,7 +8247,8 @@ impl From<core::reading::ReadingBlockKind> for ReadingBlockKind {
 }
 
 /// One ordered reading block. `byte_start`/`byte_end` index the **whole
-/// source** (frontmatter offset included); `source` is the exact slice.
+/// source** (frontmatter offset included); `source` is that slice without the
+/// comments in it (#2351), so show `source`, never the slice.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ReadingBlock {
     pub kind: ReadingBlockKind,

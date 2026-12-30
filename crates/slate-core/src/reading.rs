@@ -20,8 +20,19 @@
 //! but every returned [`ReadingBlock::byte_start`]/[`ReadingBlock::byte_end`]
 //! is rebased onto the **whole source** (frontmatter offset added back)
 //! so an editor can map a block back to a caret position. `source` on
-//! each block is the exact `full_source[byte_start..byte_end]` slice —
-//! the census pins that equality.
+//! each block is the `full_source[byte_start..byte_end]` slice without the
+//! comments in it — the census pins that.
+//!
+//! ## Comments are hidden (#2351)
+//!
+//! What is a comment follows plan 48 §3.1, as in the editor. The blocks are
+//! those of the note with each comment read as a plain word:
+//!
+//! - A block that holds only a comment is left out. A list item stays, since
+//!   its bullet, number or checkbox shows.
+//! - A block begins and ends with something that shows. If a comment hides its
+//!   mark (`- `, `# `), what is left is plain text.
+//! - The text on both sides of a comment never joins into a new link or tag.
 //!
 //! ## Flattening (the linear-reading rationale)
 //!
@@ -150,9 +161,9 @@ pub enum ReadingBlockKind {
 ///
 /// `byte_start`/`byte_end` are UTF-8 byte offsets into the **whole
 /// source** (frontmatter offset included), half-open (`byte_end`
-/// exclusive). `source` equals `full_source[byte_start..byte_end]`
-/// exactly — the census guarantees it, so a consumer that already has
-/// the block never has to re-slice the file.
+/// exclusive). `source` is `full_source[byte_start..byte_end]` without its
+/// comments (#2351) — the census guarantees it. To show a block, use `source`,
+/// never the slice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadingBlock {
     pub kind: ReadingBlockKind,
@@ -172,17 +183,41 @@ pub struct ReadingBlock {
 /// This is the U3-2 live-buffer entry point: reading mode renders the
 /// editor's in-memory body directly, with no disk round-trip.
 pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
-    reading_blocks_walk(source)
-        .into_iter()
-        .map(|(block, _)| block)
-        .collect()
+    let walked = reading_blocks_walk(source, true);
+    walked.into_iter().map(|walked| walked.block).collect()
 }
 
-/// The block walk, each block paired with the quote depth it sits at (0
-/// outside any quote). The content step reads the depth to strip a quoted
-/// list item's chrome (plan 47 CB-26, F2), which its kind does not carry.
-fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
-    let body = crate::frontmatter::body_after_frontmatter(source);
+/// [`reading_blocks_source`] with the comments left in, for a reader that
+/// compares what is written and not what shows.
+pub(crate) fn blocks_with_comments(source: &str) -> Vec<ReadingBlock> {
+    let walked = reading_blocks_walk(source, false);
+    walked.into_iter().map(|walked| walked.block).collect()
+}
+
+/// A block, with what its inline text is made from.
+struct WalkedBlock {
+    block: ReadingBlock,
+    /// The quote depth the block sits at, 0 outside any quote. The content
+    /// step reads it to strip a quoted list item's chrome (plan 47 CB-26,
+    /// F2), which its kind does not carry.
+    quote_depth: u8,
+    /// For a block that holds comments: its source with [`HIDDEN_COMMENT`] in
+    /// place of each.
+    marked: Option<String>,
+}
+
+fn reading_blocks_walk(source: &str, hide_comments: bool) -> Vec<WalkedBlock> {
+    let note = crate::frontmatter::body_after_frontmatter(source);
+    // What the parser is given has the note's blocks at the note's places,
+    // but knows nothing of what the comments say.
+    let hidden = hide_comments
+        .then(|| crate::note_syntax::body_without_comments(note))
+        .flatten();
+    let (comments, body) = match &hidden {
+        Some((ranges, plain)) => (ranges.as_slice(), plain.as_str()),
+        None => (&[][..], note),
+    };
+    let comments = HiddenComments { note, comments };
     // Frontmatter offset: the body slice is a suffix of `source`, so the
     // number of bytes ahead of it is exactly the rebase amount. Every
     // pulldown offset (into `body`) gets this added back so the returned
@@ -304,7 +339,7 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
             // --- Leaves -----------------------------------------------
             Event::Start(Tag::Heading { level, .. }) => {
                 let cut = pending_container_start.take().unwrap_or(range.start);
-                push_cut(
+                let index = push_cut(
                     &mut cuts,
                     cut,
                     ReadingBlockKind::Heading {
@@ -312,6 +347,12 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                     },
                     quote_depth(&stack).unwrap_or(0),
                 );
+                let heading = body[range.clone()].trim_end();
+                if !heading.starts_with('#')
+                    && let Some(underline) = heading.rfind('\n')
+                {
+                    cuts[index].underlined = Some((range.start, range.start + underline));
+                }
             }
             Event::Start(Tag::Paragraph) => {
                 // Inside a list item, the paragraph is the item's own
@@ -336,7 +377,8 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                 let cut = pending_container_start.take().unwrap_or(range.start);
                 if let ReadingBlockKind::BlockQuote { depth } = kind
                     && let Some(frame) = quotes.last()
-                    && let Some((marker, second_line)) = callout_opening(body, &range, frame)
+                    && let Some((marker, second_line)) =
+                        callout_opening(body, &range, frame, &comments)
                 {
                     // Plan 47 CB-26: the quote's first leaf opens with a
                     // callout marker on the quote's first line, so the
@@ -424,7 +466,12 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                 // Only meaningful inside a code block; elsewhere `code_accum`
                 // is None and the payload is inline prose we ignore here.
                 if let Some((_, interior)) = code_accum.as_mut() {
-                    interior.push_str(&text);
+                    if comments.in_range(range.start, range.end).is_empty() {
+                        interior.push_str(&text);
+                    } else {
+                        let shape = HiddenShape::default();
+                        interior.push_str(&comments.leave_out(range.start, range.end, shape));
+                    }
                 }
             }
             Event::Start(Tag::Table(_)) => {
@@ -465,7 +512,7 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
     // pending container start is always >= the previous cut). Defensive
     // dedup: if two cuts share a start (shouldn't happen), keep the first
     // so a zero-width block never ships.
-    let mut out: Vec<(ReadingBlock, u8)> = Vec::with_capacity(cuts.len());
+    let mut out: Vec<WalkedBlock> = Vec::with_capacity(cuts.len());
     for (i, cut) in cuts.iter().enumerate() {
         let next = cuts.get(i + 1).map(|c| c.start).unwrap_or(body.len());
         let start = cut.start;
@@ -476,26 +523,268 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
         }
         // Trim trailing ASCII whitespace so inter-block blank lines become
         // gaps (the census allows blank gaps); the block's `source` stays
-        // exactly `full_source[byte_start..byte_end]`.
-        let mut end = next;
-        while end > start && body.as_bytes()[end - 1].is_ascii_whitespace() {
-            end -= 1;
-        }
+        // exactly `full_source[byte_start..byte_end]`, comments aside.
+        let end = start + trim_ascii_end(&note[start..next]).len();
         if end <= start {
             continue;
         }
-        out.push((
-            ReadingBlock {
+        let shown = if comments.in_range(start, end).is_empty() {
+            Some(ShownBlock {
                 kind: cut.kind.clone(),
-                byte_start: (start + fm_offset) as u64,
-                byte_end: (end + fm_offset) as u64,
-                source: body[start..end].to_string(),
+                start,
+                end,
+                source: note[start..end].to_string(),
+                marked: None,
+            })
+        } else {
+            comments.show(cut, start, end)
+        };
+        let Some(shown) = shown else {
+            continue;
+        };
+        out.push(WalkedBlock {
+            block: ReadingBlock {
+                kind: shown.kind,
+                byte_start: (shown.start + fm_offset) as u64,
+                byte_end: (shown.end + fm_offset) as u64,
+                source: shown.source,
             },
-            cut.quote_depth,
-        ));
+            quote_depth: cut.quote_depth,
+            marked: shown.marked,
+        });
     }
 
     out
+}
+
+fn trim_ascii_end(text: &str) -> &str {
+    text.trim_end_matches(|c: char| c.is_ascii_whitespace())
+}
+
+// --- Hidden comments (#2351) -------------------------------------------
+
+/// Stands for a hidden comment in a block's text until its inlines are parsed,
+/// so that the text on both sides of it is not read as one word. It is the
+/// parser's filler, which means nothing in Markdown and shows as nothing.
+const HIDDEN_COMMENT: &str = "\u{7f}\u{7f}\u{7f}\u{7f}";
+
+/// What [`crate::editor_spans`] is given for it, so that no wikilink or tag
+/// goes across it.
+const EMPTY_COMMENT: &str = "%%%%";
+const _: () = assert!(HIDDEN_COMMENT.len() == EMPTY_COMMENT.len());
+
+/// The comments of a note that the reading view hides.
+struct HiddenComments<'a> {
+    note: &'a str,
+    /// Sorted and disjoint.
+    comments: &'a [(usize, usize)],
+}
+
+/// How [`HiddenComments::leave_out`] writes a block's text.
+#[derive(Clone, Copy, Default)]
+struct HiddenShape {
+    /// Leave [`HIDDEN_COMMENT`] where a comment was.
+    marked: bool,
+    /// Each line begins with `>`.
+    quoted: bool,
+    /// Keep a cell that held only a comment.
+    table: bool,
+}
+
+/// What shows of a block that holds comments.
+struct ShownBlock {
+    kind: ReadingBlockKind,
+    start: usize,
+    end: usize,
+    source: String,
+    marked: Option<String>,
+}
+
+impl HiddenComments<'_> {
+    /// The comments that share a byte with `start..end`.
+    fn in_range(&self, start: usize, end: usize) -> &[(usize, usize)] {
+        let rest = &self.comments[self.comments.partition_point(|c| c.1 <= start)..];
+        &rest[..rest.partition_point(|c| c.0 < end)]
+    }
+
+    /// What shows of the block `cut` at `start..end`. `None` if only the marks
+    /// of the block are left. A list item stays: its bullet, number or
+    /// checkbox shows, as it does in Obsidian.
+    fn show(&self, cut: &Cut, start: usize, end: usize) -> Option<ShownBlock> {
+        let is_table = cut.kind == ReadingBlockKind::Table;
+        let mark_is_hidden = self.in_range(start, end)[0].0 < start;
+        let kind = match &cut.kind {
+            // What is left of a block whose mark is hidden is plain text.
+            ReadingBlockKind::ListItem { .. } | ReadingBlockKind::Heading { .. }
+                if mark_is_hidden && cut.underlined.is_none() =>
+            {
+                match cut.quote_depth {
+                    0 => ReadingBlockKind::Paragraph,
+                    depth => ReadingBlockKind::BlockQuote { depth },
+                }
+            }
+            kind => kind.clone(),
+        };
+
+        // The block begins and ends with something that shows. The first cell
+        // of a table stays, though.
+        let (mut start, mut end) = (start, end);
+        for &(from, to) in self.in_range(start, end) {
+            if from > start || (is_table && !mark_is_hidden) {
+                break;
+            }
+            let rest = &self.note[to.min(end)..end];
+            start = end - rest.trim_ascii_start().len();
+        }
+        for &(from, to) in self.in_range(start, end).iter().rev() {
+            if to < end {
+                break;
+            }
+            end = start + trim_ascii_end(&self.note[start..from.max(start)]).len();
+        }
+        if start >= end {
+            return None;
+        }
+
+        let shape = HiddenShape {
+            quoted: cut.quote_depth > 0,
+            table: is_table,
+            marked: false,
+        };
+        let marked = HiddenShape {
+            marked: true,
+            ..shape
+        };
+        let source = self.leave_out(start, end, shape);
+        let is_mark = |c: char| {
+            c.is_ascii_whitespace()
+                || (c == '>' && shape.quoted)
+                || (c == '#' && matches!(kind, ReadingBlockKind::Heading { .. }))
+        };
+        let (is_empty, marked) = match (&kind, cut.underlined) {
+            (ReadingBlockKind::ListItem { .. }, _) => (false, self.leave_out(start, end, marked)),
+            (
+                ReadingBlockKind::CodeFence { interior, .. }
+                | ReadingBlockKind::Diagram { interior, .. },
+                _,
+            ) => (mark_is_hidden && interior.trim().is_empty(), String::new()),
+            (_, Some((from, to))) => {
+                let is_empty = self
+                    .leave_out(from, to, shape)
+                    .trim_matches(is_mark)
+                    .is_empty();
+                (is_empty, self.leave_out(from, to, marked))
+            }
+            _ => (
+                source.trim_matches(is_mark).is_empty(),
+                self.leave_out(start, end, marked),
+            ),
+        };
+        (!is_empty).then_some(ShownBlock {
+            kind,
+            start,
+            end,
+            source,
+            marked: Some(marked),
+        })
+    }
+
+    /// The note's text at `start..end` without its comments. A line that held
+    /// nothing else goes too, and so does one of two spaces that would meet.
+    fn leave_out(&self, start: usize, end: usize, shape: HiddenShape) -> String {
+        let mut text = ShownText {
+            shape,
+            out: String::with_capacity(end - start),
+            line: 0,
+            line_had_comment: false,
+            follows_comment: false,
+        };
+        let mut at = start;
+        for &(from, to) in self.in_range(start, end) {
+            if from > at {
+                text.push(&self.note[at..from]);
+            }
+            text.push_comment();
+            at = to.min(end);
+        }
+        text.push(&self.note[at..end]);
+        text.end_line();
+        text.out
+    }
+}
+
+/// The text of a block, built up without its comments.
+struct ShownText {
+    shape: HiddenShape,
+    out: String,
+    /// Where the last line of `out` begins.
+    line: usize,
+    line_had_comment: bool,
+    /// Nothing but space has come after the last comment.
+    follows_comment: bool,
+}
+
+impl ShownText {
+    fn push_comment(&mut self) {
+        if self.shape.marked {
+            self.out.push_str(HIDDEN_COMMENT);
+        }
+        self.line_had_comment = true;
+        self.follows_comment = true;
+    }
+
+    fn push(&mut self, text: &str) {
+        for piece in text.split_inclusive('\n') {
+            let mut piece = piece;
+            if self.follows_comment && !self.shape.marked {
+                let line = &self.out[self.line..];
+                let words = piece.trim_start_matches([' ', '\t']);
+                if self.shape.table && words.starts_with('|') && self.is_blank(line) {
+                    self.out.push_str("| ");
+                } else if line.is_empty() || line.ends_with([' ', '\t']) {
+                    piece = words;
+                }
+            }
+            self.follows_comment &= piece.trim_ascii().is_empty();
+            let ends_line = piece.ends_with('\n');
+            self.out.push_str(piece);
+            if ends_line {
+                self.end_line();
+            }
+        }
+    }
+
+    fn end_line(&mut self) {
+        let line = &self.out[self.line..];
+        if self.line_had_comment && self.is_blank(line) {
+            if self.shape.table && self.line == 0 {
+                // The head of a table must stay.
+                let at = trim_ascii_end(line).len();
+                self.out.insert_str(at, "| |");
+            } else {
+                let is_last = !line.ends_with('\n');
+                self.out.truncate(self.line);
+                if is_last {
+                    let shown = trim_ascii_end(&self.out).len();
+                    self.out.truncate(shown);
+                }
+            }
+        } else if self.shape.table && self.follows_comment {
+            let at = self.line + trim_ascii_end(line).len();
+            if self.out[..at].ends_with('|') {
+                self.out.insert_str(at, " |");
+            }
+        }
+        self.line = self.out.len();
+        self.line_had_comment = false;
+        self.follows_comment = false;
+    }
+
+    fn is_blank(&self, line: &str) -> bool {
+        line.replace(HIDDEN_COMMENT, "")
+            .chars()
+            .all(|c| c.is_ascii_whitespace() || (c == '>' && self.shape.quoted))
+    }
 }
 
 /// One recorded block boundary: where the block starts (byte offset into
@@ -505,6 +794,8 @@ struct Cut {
     start: usize,
     kind: ReadingBlockKind,
     quote_depth: u8,
+    /// Where the text of a heading is whose mark is the line under it.
+    underlined: Option<(usize, usize)>,
 }
 
 /// One open quote during the walk (plan 47 CB-26).
@@ -521,6 +812,7 @@ fn push_cut(cuts: &mut Vec<Cut>, start: usize, kind: ReadingBlockKind, quote_dep
         start,
         kind,
         quote_depth,
+        underlined: None,
     });
     cuts.len() - 1
 }
@@ -542,6 +834,7 @@ fn callout_opening(
     body: &str,
     range: &std::ops::Range<usize>,
     frame: &QuoteFrame,
+    comments: &HiddenComments<'_>,
 ) -> Option<(crate::callout::CalloutMarker, Option<usize>)> {
     if body[frame.start..range.start].contains('\n') {
         return None;
@@ -549,7 +842,14 @@ fn callout_opening(
     let paragraph = &body[range.clone()];
     let first_end = paragraph.find('\n');
     let first = &paragraph[..first_end.unwrap_or(paragraph.len())];
-    let marker = crate::callout::parse_callout_marker(crate::callout::callout_marker_line(first))?;
+    let parse =
+        |line| crate::callout::parse_callout_marker(crate::callout::callout_marker_line(line));
+    let mut marker = parse(first)?;
+    let first_end_in_body = range.start + first.len();
+    if !comments.in_range(range.start, first_end_in_body).is_empty() {
+        let shape = HiddenShape::default();
+        marker = parse(&comments.leave_out(range.start, first_end_in_body, shape))?;
+    }
     let second_line = first_end
         .map(|newline| range.start + newline + 1)
         .filter(|&start| {
@@ -700,7 +1000,12 @@ fn paragraph_is_display_math(
     range: &std::ops::Range<usize>,
     math_block_starts: &[usize],
 ) -> bool {
-    if !body[range.clone()].trim_start().starts_with("$$") {
+    // A hidden comment can come first.
+    let is_space = |c: char| c.is_whitespace() || c == crate::note_syntax::FILLER;
+    if !body[range.clone()]
+        .trim_start_matches(is_space)
+        .starts_with("$$")
+    {
         return false;
     }
     math_block_starts
@@ -1019,9 +1324,9 @@ pub fn reading_inline_segments_source(
 ) -> Vec<ReadingBlockInlines> {
     let sets = RecordSets::from_records(records);
     let citations = citation_index(citations);
-    reading_blocks_walk(source)
+    reading_blocks_walk(source, true)
         .iter()
-        .map(|(block, quote_depth)| block_inlines(block, *quote_depth, &citations, &sets))
+        .map(|walked| block_inlines(walked, &citations, &sets))
         .collect()
 }
 
@@ -1087,31 +1392,34 @@ fn citation_index(citations: &[crate::RenderedCitation]) -> CitationIndex<'_> {
 // --- Block dispatch ----------------------------------------------------
 
 fn block_inlines(
-    block: &ReadingBlock,
-    quote_depth: u8,
+    walked: &WalkedBlock,
     citations: &CitationIndex<'_>,
     sets: &RecordSets,
 ) -> ReadingBlockInlines {
+    let WalkedBlock {
+        block, quote_depth, ..
+    } = walked;
+    let source = walked.marked.as_ref().unwrap_or(&block.source);
     // §5: block-level embed detection runs on the block's RAW source
     // (the mac `blockEmbedTarget(inSlice:)` contract), Paragraph only.
     let block_embed_key = match block.kind {
-        ReadingBlockKind::Paragraph => block_embed_key(&block.source),
+        ReadingBlockKind::Paragraph => block_embed_key(source),
         _ => None,
     };
 
     let (content, task_completed, list_marker) = match &block.kind {
-        ReadingBlockKind::Heading { .. } => (heading_text(&block.source), None, None),
-        ReadingBlockKind::Paragraph => (block.source.clone(), None, None),
+        ReadingBlockKind::Heading { .. } => (heading_text(source), None, None),
+        ReadingBlockKind::Paragraph => (source.clone(), None, None),
         ReadingBlockKind::ListItem { task, .. } => {
             // Plan 47 CB-26, F2: an item inside a quote sheds the quote
             // chrome of every line (its own `> - ` when the list is the
             // quote's first leaf, a continuation line's `>`, the next line's
             // lone `>`) before the marker split, so it reads as its top-level
             // twin does.
-            let source = if quote_depth > 0 {
-                drop_trailing_empty_lines(quote_content(&block.source, quote_depth))
+            let source = if *quote_depth > 0 {
+                drop_trailing_empty_lines(quote_content(source, *quote_depth))
             } else {
-                block.source.clone()
+                source.clone()
             };
             let parts = list_item_parts(&source, task.is_some());
             let completed = task.map(|c| c == 'x' || c == 'X');
@@ -1124,7 +1432,7 @@ fn block_inlines(
         // Plan 47 CB-26, F3: the separator `>` line of a paragraph break
         // (and the next leaf's chrome) is no trailing empty line.
         ReadingBlockKind::BlockQuote { depth } => (
-            drop_trailing_empty_lines(quote_content(&block.source, *depth)),
+            drop_trailing_empty_lines(quote_content(source, *depth)),
             None,
             None,
         ),
@@ -1139,10 +1447,8 @@ fn block_inlines(
             let title = if *title_is_default {
                 None
             } else {
-                crate::callout::parse_callout_marker(crate::callout::callout_marker_line(
-                    &block.source,
-                ))
-                .and_then(|marker| marker.title)
+                crate::callout::parse_callout_marker(crate::callout::callout_marker_line(source))
+                    .and_then(|marker| marker.title)
             }
             .unwrap_or_else(|| crate::callout::callout_default_title(type_name));
             (title, None, None)
@@ -1229,15 +1535,16 @@ fn heading_text(source: &str) -> String {
 }
 
 fn setext_or_verbatim(lines: &[&str], source: &str) -> String {
-    if lines.len() >= 2 {
-        let underline = trim_inline_space(lines[1]);
-        if !underline.is_empty()
-            && (underline.chars().all(|c| c == '=') || underline.chars().all(|c| c == '-'))
-        {
-            return trim_inline_space(lines[0]).to_string();
-        }
-    }
-    source.trim_matches(is_inline_space_or_newline).to_string()
+    let is_underline = |line: &str| {
+        let line = line.trim_matches(is_inline_space_or_newline);
+        !line.is_empty() && (line.chars().all(|c| c == '=') || line.chars().all(|c| c == '-'))
+    };
+    let text = match lines {
+        [first, second, ..] if is_underline(second) => return trim_inline_space(first).to_string(),
+        [_, _, .., last] if is_underline(last) => &source[..source.len() - last.len()],
+        _ => source,
+    };
+    text.trim_matches(is_inline_space_or_newline).to_string()
 }
 
 struct ListItemParts {
@@ -1420,6 +1727,9 @@ fn mappable_spans(
 /// spans itself — one raw parse per block, not a second one whose
 /// duplicates `mappable_spans` would only merge away.
 fn inline_spans(text: &str) -> Vec<crate::editor_spans::EditorSpan> {
+    if text.contains(HIDDEN_COMMENT) {
+        return crate::editor_spans::highlight_spans(&text.replace(HIDDEN_COMMENT, EMPTY_COMMENT));
+    }
     crate::editor_spans::highlight_spans(text)
 }
 
@@ -1864,14 +2174,20 @@ fn render_inlines(
             .get(next)
             .is_none_or(|&(start, _)| span.end_byte as usize <= start)
     });
-    let mut masks: Vec<(usize, usize, Option<&crate::editor_spans::EditorSpanKind>)> = mappable
+    let mut masks: Vec<(usize, usize, MaskKind<'_>)> = mappable
         .iter()
         .map(|span| {
             let (start, end) = (span.start_byte as usize, span.end_byte as usize);
-            (start, end, Some(&span.kind))
+            (start, end, MaskKind::Token(&span.kind))
         })
-        .chain(no_links.iter().map(|&(start, end)| (start, end, None)))
+        .chain(
+            no_links
+                .iter()
+                .map(|&(start, end)| (start, end, MaskKind::Plain)),
+        )
         .collect();
+    let hidden = source.match_indices(HIDDEN_COMMENT);
+    masks.extend(hidden.map(|(at, mark)| (at, at + mark.len(), MaskKind::Comment)));
     masks.sort_unstable_by_key(|&(start, _, _)| start);
 
     // Mask each selected token with ONE sentinel scalar. Masking is what
@@ -1906,12 +2222,17 @@ fn render_inlines(
         push_escaped(&mut masked, &source[cursor..start]);
         let text = &source[start..end];
         let token = match kind {
-            Some(kind) => map_token(kind, text, citations, sets),
-            None => Some(TokenRun::plain(text)),
+            MaskKind::Token(kind) => map_token(kind, text, citations, sets),
+            MaskKind::Plain => Some(TokenRun::plain(&text.replace(HIDDEN_COMMENT, ""))),
+            MaskKind::Comment => {
+                masked.push_str(&mark_for(COMMENT_TOKEN_INDEX));
+                cursor = end;
+                continue;
+            }
         };
         match token {
             Some(token) => {
-                // 0 is the scaffold, 1 the shared escape.
+                // The first ones are the scaffold, the escape and the comment.
                 masked.push_str(&mark_for(tokens.len() + FIRST_TOKEN_INDEX));
                 tokens.push(token);
             }
@@ -1955,6 +2276,8 @@ fn render_inlines(
     all_tokens.push(TokenRun::plain(""));
     // 1: the ONE shared escape, referenced by every authored marker.
     all_tokens.push(TokenRun::plain(TOKEN_MARKER));
+    // 2: every hidden comment, which renders as nothing.
+    all_tokens.push(TokenRun::plain(""));
     all_tokens.extend(tokens);
 
     let mut probe = String::with_capacity(masked.len() + scaffold.len());
@@ -1990,7 +2313,16 @@ fn render_inlines(
 
     let mut walker = InlineWalker::new(&probe, &masked, prefix_len, &collapses, &all_tokens, sets);
     walker.run();
-    (walker.out.content, walker.out.runs)
+    walker.out.finish()
+}
+
+/// What a mask in a block's text stands for.
+enum MaskKind<'a> {
+    Token(&'a crate::editor_spans::EditorSpanKind),
+    /// Text that only must not be parsed.
+    Plain,
+    /// A comment that does not show.
+    Comment,
 }
 
 /// A scalar that cannot be Markdown syntax and is absent from `text`, so
@@ -2089,8 +2421,11 @@ const TOKEN_MARKER: &str = "\u{FFFC}";
 /// record is not just cheaper, it is the honest model.
 const ESCAPE_TOKEN_INDEX: usize = 1;
 
+/// Index of the token that every hidden comment shares.
+const COMMENT_TOKEN_INDEX: usize = 2;
+
 /// The first index available to a real selected token.
-const FIRST_TOKEN_INDEX: usize = 2;
+const FIRST_TOKEN_INDEX: usize = 3;
 
 /// Append `text` to `masked`, escaping every authored [`TOKEN_MARKER`]
 /// scalar into a literal mask so it can never be mistaken for a
@@ -2168,6 +2503,8 @@ struct RunBuilder {
     runs: Vec<ReadingInlineRun>,
     /// The construct id of the last pushed run — see [`RunBuilder::push`].
     last_construct: u32,
+    /// Nothing has come after a hidden comment yet.
+    follows_comment: bool,
 }
 
 impl RunBuilder {
@@ -2192,9 +2529,19 @@ impl RunBuilder {
         ax_text: &Option<String>,
         construct: u32,
     ) {
+        let mut text = text;
+        if self.follows_comment {
+            // Of the spaces around a hidden comment, those before it stay.
+            if self.content.is_empty() {
+                text = text.trim_start_matches(is_inline_space_or_newline);
+            } else if self.content.ends_with(is_inline_space_or_newline) {
+                text = text.trim_start_matches(is_inline_space);
+            }
+        }
         if text.is_empty() {
             return;
         }
+        self.follows_comment = false;
         let start = self.content.len();
         self.content.push_str(text);
         let end = self.content.len();
@@ -2240,6 +2587,25 @@ impl RunBuilder {
             ax_text: ax_text.clone(),
         });
         self.last_construct = construct;
+    }
+}
+
+impl RunBuilder {
+    /// The text and its runs, without the space before a hidden comment that
+    /// ends the text.
+    fn finish(mut self) -> (String, Vec<ReadingInlineRun>) {
+        if self.follows_comment {
+            let len = self
+                .content
+                .trim_end_matches(is_inline_space_or_newline)
+                .len();
+            self.content.truncate(len);
+            self.runs.retain(|run| (run.start as usize) < len);
+            if let Some(last) = self.runs.last_mut() {
+                last.end = last.end.min(len as u32);
+            }
+        }
+        (self.content, self.runs)
     }
 }
 
@@ -2488,10 +2854,30 @@ impl<'a> InlineWalker<'a> {
         out.push(text, styles, kind, ax, construct);
     }
 
+    /// `address` as written, but without the comments in it.
+    fn unmasked<'t>(&self, address: &'t str) -> std::borrow::Cow<'t, str> {
+        let mut out = String::new();
+        let mut rest = address;
+        while let Some((open, end, index)) = find_mask(rest, self.tokens.len()) {
+            out.push_str(&rest[..open]);
+            out.push_str(&self.tokens[index].source);
+            rest = &rest[end..];
+        }
+        if rest.len() == address.len() {
+            return std::borrow::Cow::Borrowed(address);
+        }
+        out.push_str(rest);
+        std::borrow::Cow::Owned(out)
+    }
+
     fn expand_token(&mut self, index: usize, styles: &[ReadingInlineStyle], mode: TokenMode) {
         let Some(token) = self.tokens.get(index) else {
             return;
         };
+        if index == COMMENT_TOKEN_INDEX {
+            self.out.follows_comment = true;
+            return;
+        }
         // An escaped authored scalar is not a construct: it renders as
         // itself in the CURRENT context, with no construct break, so the
         // text either side of it still coalesces into one run.
@@ -2594,7 +2980,8 @@ impl<'a> InlineWalker<'a> {
                     self.advance_inline(range.end);
                 }
                 Event::Start(Tag::Link { dest_url, .. }) => {
-                    let classified = markdown_destination_kind(&dest_url, self.sets);
+                    let classified =
+                        markdown_destination_kind(&self.unmasked(&dest_url), self.sets);
                     // Each link is its own construct: `[a](x)[a](x)` must
                     // stay two activatable runs, not one fused run.
                     self.enter_link(classified);
@@ -5812,5 +6199,278 @@ final para
             reading_blocks_source(source).len(),
             reading_inline_segments_source(source, &[], &[]).len()
         );
+    }
+
+    // --- Comments are hidden (#2351) -----------------------------------
+
+    /// What the reading view shows for each block: the inline text, or the
+    /// source where a block has none.
+    fn shown(source: &str) -> Vec<String> {
+        let blocks = reading_blocks_source(source);
+        let inlines = reading_inline_segments_source(source, &[], &[]);
+        assert_eq!(blocks.len(), inlines.len(), "{source:?}");
+        blocks
+            .into_iter()
+            .zip(inlines)
+            .map(|(block, inline)| match inline.segments.into_iter().next() {
+                Some(segment) => segment.content,
+                None => block.source,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_comment_does_not_show() {
+        let cases: &[(&str, &[&str])] = &[
+            ("one %%h%% two\n", &["one two"]),
+            ("one%%h%%two\n", &["onetwo"]),
+            ("%%h%% two\n\none %%h%%\n", &["two", "one"]),
+            ("one %%h%% %%i%% two\n", &["one two"]),
+            ("one\n\n%%h%%\n\ntwo\n", &["one", "two"]),
+            ("one\n%%h%%\ntwo\n", &["one\ntwo"]),
+            ("one\r\n%%h%%\r\ntwo\r\n", &["one\r\ntwo"]),
+            ("one\n%%h%% %%i%%\ntwo\n", &["one\ntwo"]),
+            ("one\n%%h\ni%% two\n", &["one\ntwo"]),
+            ("%%%%\n\none\n", &["one"]),
+            ("a **b %%h%%** c\n", &["a b c"]),
+            ("---\nt: x\n---\none %%h%% two\n", &["one two"]),
+            // Cut out of its item, this line looks like code.
+            ("- a\n\n    b %%h%% c\n", &["a\n\n    b c"]),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(shown(source), *expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_over_several_blocks_hides_all_of_them() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "one\n\n%%\nhid\n\n- hid\n\n# hid\n\n---\n\n| h |\n|---|\n| i |\n%%\n\ntwo\n",
+                &["one", "two"],
+            ),
+            ("one\n\n%%\n```\nhid\n```\n%%\n\ntwo\n", &["one", "two"]),
+            ("one\n\n%%\n$$\nhid\n$$\n%%\n\ntwo\n", &["one", "two"]),
+            // HTML that begins in a comment does not swallow what follows it.
+            ("one\n\n%%\n<!-- hid\n%%\n\ntwo\n", &["one", "two"]),
+            // It ends within a block: the rest of that block shows.
+            ("one %%hid\n\nhid\n\nhid%% two\n", &["one", "two"]),
+            ("- a %%hid\n- hid\n- hid%% c\n- d\n", &["a", "c", "d"]),
+            ("%%hid\n\n## hid%% two\n", &["two"]),
+            ("%%hid\n\n> [!note] hid%% two\n> three\n", &["two\nthree"]),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(shown(source), *expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_whose_mark_is_in_a_comment_is_plain_text() {
+        let found = kinds("- a %%hid\n- hid\n- [ ] hid%% c\n- [ ] d\n");
+        let item = |task| ReadingBlockKind::ListItem {
+            depth: 0,
+            ordered: false,
+            task,
+        };
+        assert_eq!(
+            found,
+            [item(None), ReadingBlockKind::Paragraph, item(Some(' '))]
+        );
+        assert_eq!(
+            kinds("%%hid\n\n# hid%% two\n"),
+            [ReadingBlockKind::Paragraph]
+        );
+        assert_eq!(
+            kinds("%%hid\n\n> - hid%% two\n"),
+            [ReadingBlockKind::BlockQuote { depth: 1 }]
+        );
+        // The mark of this heading is its underline.
+        assert_eq!(
+            kinds("%%hid\n\nhid%% two\n===\n"),
+            [ReadingBlockKind::Heading { level: 1 }]
+        );
+        assert_eq!(shown("%%hid\n\nhid%% two\n===\n"), ["two"]);
+    }
+
+    #[test]
+    fn a_block_with_only_a_comment_is_left_out_but_a_list_item_stays() {
+        let cases: &[(&str, &[&str])] = &[
+            ("# A %%h%%\n\nx\n\n# %%h%%\n\ny\n", &["A", "x", "y"]),
+            ("Head %%h%%\n===\n\n%%h%%\n===\n\nx\n", &["Head", "x"]),
+            ("Head\n%%h%%\n===\n", &["Head"]),
+            ("- a\n- %%h%%\n- b %%h%%\n- c\n", &["a", "", "b", "c"]),
+            ("- a\n%%h%%\n- b\n", &["a", "b"]),
+            ("- [ ] do %%h%%\n- [x] %%h%%\n", &["do", ""]),
+            ("> one %%h%%\n> two\n\n> %%h%%\n\nx\n", &["one \ntwo", "x"]),
+            ("> one\n> %%h%%\n> two\n", &["one\ntwo"]),
+            // An empty heading that holds no comment stays as it was.
+            ("#\n\nx\n", &["", "x"]),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(shown(source), *expected, "{source:?}");
+        }
+        let done = reading_inline_segments_source("- [x] %%h%%\n", &[], &[]);
+        assert_eq!(done[0].segments[0].task_completed, Some(true));
+    }
+
+    #[test]
+    fn the_line_under_a_heading_of_several_lines_does_not_show() {
+        assert_eq!(shown("one\ntwo\n---\n\nx\n"), ["one\ntwo", "x"]);
+        assert_eq!(shown("one\r\ntwo\r\n===\r\n"), ["one\r\ntwo"]);
+    }
+
+    #[test]
+    fn a_callout_whose_title_is_a_comment_shows_its_default_title() {
+        let source = "> [!note] Title %%h%%\n> body %%h%%\n\n> [!tip] %%h%%\n> body\n";
+        assert_eq!(shown(source), ["Title", "body", "Tip", "body"]);
+        let defaults: Vec<bool> = kinds(source)
+            .into_iter()
+            .filter_map(|kind| match kind {
+                ReadingBlockKind::Callout {
+                    title_is_default, ..
+                } => Some(title_is_default),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(defaults, [false, true]);
+    }
+
+    #[test]
+    fn a_comment_in_a_table_leaves_its_cells_in_place() {
+        let rows = |source: &str| {
+            let blocks = reading_blocks_source(source);
+            assert_eq!(blocks[0].kind, ReadingBlockKind::Table, "{source:?}");
+            let cells = reading_table_cells(&blocks[0].source).expect("a table");
+            [vec![cells.header], cells.rows].concat()
+        };
+        let cases: &[(&str, &[&[&str]])] = &[
+            (
+                "| a | b |\n|---|---|\n| x %%h%% | y |\n| %%h%% | z |\n",
+                &[&["a", "b"], &["x", "y"], &["", "z"]],
+            ),
+            // A `|` in a comment divides nothing.
+            (
+                "| a | b |\n|---|---|\n| x %%h | i%% | y |\n",
+                &[&["a", "b"], &["x", "y"]],
+            ),
+            (
+                "a | b\n---|---\n%%h%% | y\nx | %%h%%\n",
+                &[&["a", "b"], &["", "y"], &["x", ""]],
+            ),
+            ("%%h%% | b\n---|---\nx | y\n", &[&["", "b"], &["x", "y"]]),
+            ("a | %%h%%\n---|---\nx | y\n", &[&["a", ""], &["x", "y"]]),
+            ("| a |\n|---|\n%%h%%\n| x |\n", &[&["a"], &["x"]]),
+            ("> | a |\n> |---|\n> %%h%%\n> | x |\n", &[&["a"], &["x"]]),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(rows(source), *expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_comment_holds_changes_nothing_after_it() {
+        let runs = |source: &str| {
+            let segment = reading_inline_segments_source(source, &[], &[])
+                .remove(0)
+                .segments
+                .remove(0);
+            let content = segment.content;
+            segment
+                .runs
+                .into_iter()
+                .map(|run| {
+                    let text = content[run.start as usize..run.end as usize].to_string();
+                    let target = match run.kind {
+                        ReadingInlineRunKind::Wikilink { target, .. } => target,
+                        ReadingInlineRunKind::ExternalLink { url } => url,
+                        ReadingInlineRunKind::Tag { name } => name,
+                        _ => String::new(),
+                    };
+                    (text, target, run.styles)
+                })
+                .collect::<Vec<_>>()
+        };
+        let run = |text: &str, target: &str| (text.to_string(), target.to_string(), vec![]);
+        let code = |text: &str| {
+            let styles = vec![ReadingInlineStyle::InlineCode];
+            (text.to_string(), String::new(), styles)
+        };
+        assert_eq!(
+            runs("Start %%a ` b%% then [[Note]] and `code` end.\n"),
+            [
+                run("Start then ", ""),
+                run("Note", "Note"),
+                run(" and ", ""),
+                code("code"),
+                run(" end.", "")
+            ]
+        );
+        // No link in a comment, and none that begins in one.
+        assert_eq!(runs("a %%[x](y) [[N]] #t%% b\n"), [run("a b", "")]);
+        assert_eq!(runs("a %%[x%% y](N.md) b\n"), [run("a y](N.md) b", "")]);
+        // A comment in a link leaves its text and its address.
+        assert_eq!(
+            runs("[one %%h%% two](https://e.org/a%%h%%b)\n"),
+            [run("one two", "https://e.org/ab")]
+        );
+        // The halves around a comment make nothing new.
+        assert_eq!(runs("[[No%%h%%te]]\n"), [run("[[Note]]", "")]);
+        assert_eq!(runs("*%%h%%*b**\n")[0].2, []);
+        assert_eq!(runs("#ta%%h%%g\n"), [run("#ta", "ta"), run("g", "")]);
+    }
+
+    #[test]
+    fn what_is_no_comment_still_shows() {
+        for source in [
+            "one %%two\n",
+            "`a %%b%% c`\n",
+            "```\na %%b%% c\n```\n",
+            "$a %%b%% c$\n",
+        ] {
+            let with_marks: String = shown(source).concat();
+            assert!(with_marks.contains("%%"), "{source:?}: {with_marks:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_that_ends_in_a_code_block_hides_only_its_own_part() {
+        let blocks = reading_blocks_source("%%hid\n\n```rust\nhid %% a\nb\n```\n\nc\n");
+        let ReadingBlockKind::CodeFence { interior, .. } = &blocks[0].kind else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(interior, "a\nb");
+        assert_eq!(blocks[1].source, "c");
+        // Only the closing fence is left.
+        assert_eq!(shown("%%hid\n\n```\nhid %%\n```\n\nc\n"), ["c"]);
+    }
+
+    #[test]
+    fn an_embed_or_formula_beside_a_comment_is_still_one_block() {
+        for source in ["![[N]] %%h%%\n", "%%h%% ![[N]]\n", "%%h%%\n![[N]]\n"] {
+            let inlines = reading_inline_segments_source(source, &[], &[]);
+            assert_eq!(
+                inlines[0].block_embed_key.as_deref(),
+                Some("N"),
+                "{source:?}"
+            );
+        }
+        for source in ["$$x$$ %%h%%\n", "%%h%%\n$$x$$\n"] {
+            let blocks = reading_blocks_source(source);
+            assert_eq!(blocks[0].kind, ReadingBlockKind::MathBlock, "{source:?}");
+            assert_eq!(blocks[0].source, "$$x$$", "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_begins_and_ends_where_it_shows() {
+        let source = "---\nt: x\n---\n%%h%% one %%h%% two %%h%%\n\n%%h\n\n- h%% three\n";
+        let blocks = reading_blocks_source(source);
+        let places: Vec<&str> = blocks
+            .iter()
+            .map(|b| &source[b.byte_start as usize..b.byte_end as usize])
+            .collect();
+        assert_eq!(places, ["one %%h%% two", "three"]);
+        let sources: Vec<&str> = blocks.iter().map(|b| b.source.as_str()).collect();
+        assert_eq!(sources, ["one two", "three"]);
     }
 }
