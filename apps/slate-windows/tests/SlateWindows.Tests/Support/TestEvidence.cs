@@ -41,7 +41,7 @@ internal sealed class TestEvidence
         INamedTypeSymbol fact = _xunit.GetTypeByMetadataName("Xunit.FactAttribute")!;
         _tests = [.. compilation.SyntaxTrees.SelectMany(tree => tree.GetRoot().DescendantNodes()
                 .OfType<MethodDeclarationSyntax>())
-            .Select(method => compilation.GetSemanticModel(method.SyntaxTree).GetDeclaredSymbol(method))
+            .Select(method => ShellCompilation.ModelOf(compilation, method.SyntaxTree).GetDeclaredSymbol(method))
             .OfType<IMethodSymbol>().Where(method => IsTest(method, fact))];
         _names = new(() => _tests.SelectMany(Names).ToHashSet(StringComparer.Ordinal));
         _axeLabels = new(FindAxeLabels);
@@ -278,7 +278,7 @@ internal sealed class TestEvidence
     private void VisitBody(SyntaxNode body, Context context, HashSet<ISymbol> active,
         IMethodSymbol? axe, HashSet<string> labels)
     {
-        SemanticModel model = _compilation.GetSemanticModel(body.SyntaxTree);
+        SemanticModel model = ShellCompilation.ModelOf(_compilation, body.SyntaxTree);
         // A passed constant/delegate is useful evidence only while this body
         // does not replace it (including ref/out writes). Otherwise fail
         // closed instead of interpreting subsequent assignments as a runtime.

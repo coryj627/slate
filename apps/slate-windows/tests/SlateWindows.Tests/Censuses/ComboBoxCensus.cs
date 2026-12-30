@@ -654,7 +654,7 @@ public sealed class ComboBoxCensus
         var scan = new CodeScan([], [], []);
         foreach ((string relative, SyntaxTree tree) in trees)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             string file = relative.Replace('\\', '/');
             bool theTracker = Path.GetFileName(file) == TheTracker;
             foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
@@ -763,7 +763,7 @@ public sealed class ComboBoxCensus
                 continue;
             }
 
-            SemanticModel declared = compilation.GetSemanticModel(declaration.SyntaxTree);
+            SemanticModel declared = ShellCompilation.ModelOf(compilation, declaration.SyntaxTree);
             ExpressionSyntax[] returned = declaration.ExpressionBody is { } arrow
                 ? [arrow.Expression]
                 : [.. declaration.Body?.DescendantNodes().OfType<ReturnStatementSyntax>().Select(statement => statement.Expression).OfType<ExpressionSyntax>() ?? []];

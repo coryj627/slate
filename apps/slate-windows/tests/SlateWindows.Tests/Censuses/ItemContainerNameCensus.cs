@@ -915,7 +915,7 @@ public sealed class ItemContainerNameCensus
         int named = 0;
         foreach ((string file, CSharpSource source) in sources)
         {
-            SemanticModel model = compilation.GetSemanticModel(source.Root.SyntaxTree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, source.Root.SyntaxTree);
             foreach (InvocationExpressionSyntax invocation in source.Root
                 .DescendantNodes()
                 .OfType<InvocationExpressionSyntax>()
@@ -1977,7 +1977,7 @@ public sealed class ItemContainerNameCensus
         {
             return $"its ItemContainerStyle (`{styleExpression}`) is not a style-building method the census can read";
         }
-        SemanticModel methodModel = ShellCompilation.Compilation.GetSemanticModel(declaration.SyntaxTree);
+        SemanticModel methodModel = ShellCompilation.ModelOf(ShellCompilation.Compilation, declaration.SyntaxTree);
         ObjectCreationExpressionSyntax[] nameSetters = declaration.DescendantNodes()
             .OfType<ObjectCreationExpressionSyntax>()
             .Where(setter => setter.Type.ToString() == "Setter"
@@ -2090,7 +2090,7 @@ public sealed class ItemContainerNameCensus
         {
             return $"its ItemContainerStyle (`{styleExpression}`) is not a style-building method the census can read";
         }
-        SemanticModel methodModel = ShellCompilation.Compilation.GetSemanticModel(declaration.SyntaxTree);
+        SemanticModel methodModel = ShellCompilation.ModelOf(ShellCompilation.Compilation, declaration.SyntaxTree);
         ExpressionSyntax[] values =
         [
             .. declaration.DescendantNodes()

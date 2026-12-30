@@ -68,7 +68,7 @@ internal sealed class GraphConfigMutationCensus
     {
         foreach (SyntaxTree tree in _trees)
         {
-            SemanticModel model = _compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(_compilation, tree);
             foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
             {
                 // References to FileName are allowed. A second literal (also
@@ -186,7 +186,7 @@ internal sealed class GraphConfigMutationCensus
             _contexts = 0;
             foreach (SyntaxTree tree in _trees)
             {
-                SemanticModel model = _compilation.GetSemanticModel(tree);
+                SemanticModel model = ShellCompilation.ModelOf(_compilation, tree);
                 foreach (VariableDeclaratorSyntax variable in tree.GetRoot().DescendantNodes().OfType<VariableDeclaratorSyntax>())
                 {
                     if (model.GetDeclaredSymbol(variable) is IFieldSymbol field && variable.Initializer is { } initializer)
@@ -201,7 +201,7 @@ internal sealed class GraphConfigMutationCensus
             }
             foreach (SyntaxTree tree in _trees)
             {
-                SemanticModel model = _compilation.GetSemanticModel(tree);
+                SemanticModel model = ShellCompilation.ModelOf(_compilation, tree);
                 foreach (PropertyDeclarationSyntax property in tree.GetRoot().DescendantNodes().OfType<PropertyDeclarationSyntax>())
                 {
                     if (property.Initializer is { } initializer && model.GetDeclaredSymbol(property) is { } symbol

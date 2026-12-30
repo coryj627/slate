@@ -661,7 +661,7 @@ public sealed class ShellSealAdmissionCensus
                 : unit)),
             "hwnd-hook-second" => HwndHookOffenders(ShellUnits().Append(new Unit("Other.cs", Parse(source)))),
             "input-override-key" or "input-override-pointer" or "input-override-drop" or "input-override-aliased-drop" or "input-override-aliased-touch" =>
-                PlantedOnly(InputOverrideOffenders(WithPlanted(source))),
+                PlantedOnly(WithPlanted(source), static (planted, trees) => InputOverrideOffenders(planted, trees)),
             "owned-window-route-missing" => OwnedWindowOffenders(PlantInto(OwnedWindowGuardFile, source, string.Empty)),
             "owned-window-unadmitted" or "owned-window-admitted-late" or "modal-dialog-admitted"
                 or "owned-window-conditional-show" or "owned-window-shown-elsewhere" or "owned-window-show-method-group" =>
@@ -674,11 +674,11 @@ public sealed class ShellSealAdmissionCensus
                 or "stylus-conditional-registration" or "stylus-event-variable" or "stylus-unresolved-event" or "stylus-code-setter"
                 or "stylus-mutable-field" or "stylus-readonly-field-set-in-constructor" or "stylus-method-group"
                 or "stylus-static-import-method-group" or "registration-method-group" =>
-                PlantedOnly(StylusOffenders(WithPlanted(source), [])),
+                PlantedOnly(WithPlanted(source), static (planted, trees) => StylusOffenders(planted, [], trees)),
             "stylus-xaml" or "stylus-xaml-setter" or "stylus-xaml-qualified-setter" or "stylus-xaml-prefixed" =>
                 PlantedOnly(StylusOffenders(NoShellCode, [("Planted.xaml", XElement.Parse(source))])),
             "past-handled-code-setter" or "past-handled-setter-retargeted-touch" or "past-handled-setter-retargeted-drop" =>
-                PlantedOnly(PastHandledSetterOffenders(WithPlanted(source), [])),
+                PlantedOnly(WithPlanted(source), static (planted, trees) => PastHandledSetterOffenders(planted, [], trees)),
             "past-handled-xaml-setter-touch" or "past-handled-xaml-setter-drop" =>
                 PlantedOnly(PastHandledSetterOffenders(NoShellCode, [("Planted.xaml", XElement.Parse(source))])),
             "input-manager-allowed-shadowed" or "input-manager-allowed-twice" => InputManagerHookBindingOffenders(
@@ -1111,7 +1111,7 @@ public sealed class ShellSealAdmissionCensus
         SyntaxTree tree = compilation.SyntaxTrees.Single(candidate => Path.GetFileName(candidate.FilePath) == file);
         int start = tree.GetText().ToString().IndexOf(plant, StringComparison.Ordinal);
         Assert.True(start >= 0, $"the plant is not in {file}");
-        Diagnostic[] errors = [.. compilation.GetSemanticModel(tree)
+        Diagnostic[] errors = [.. ShellCompilation.ModelOf(compilation, tree)
             .GetDiagnostics(new Microsoft.CodeAnalysis.Text.TextSpan(start, plant.Length))
             .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
         Assert.True(errors.Length == 0, $"the planted line in {file} does not bind:\n  " + string.Join("\n  ", errors.Select(error => error.ToString())));
@@ -1177,16 +1177,16 @@ public sealed class ShellSealAdmissionCensus
     [InlineData("a key event or a stylus event", "class PlantedEither { void M(UIElement u, bool pen) { u.AddHandler(pen ? Stylus.StylusUpEvent : Keyboard.KeyUpEvent, new RoutedEventHandler(X)); } void X(object sender, RoutedEventArgs e) { } }", true)]
     public void TheStylusRuleJudgesAnEventByItsValueAndOtherwiseByItsHandler(string form, string source, bool refused)
     {
-        List<string> found = PlantedOnly(StylusOffenders(WithPlanted(source), []));
+        List<string> found = PlantedOnly(WithPlanted(source), static (planted, trees) => StylusOffenders(planted, [], trees));
         Assert.True((found.Count > 0) == refused, $"{form}: {(refused ? "not refused" : "refused: " + string.Join("; ", found))}");
     }
 
     [Fact]
     public void ASetterPastHandledForAnEventThatCarriesNoInputPasses()
     {
-        Assert.Empty(PlantedOnly(PastHandledSetterOffenders(
+        Assert.Empty(PlantedOnly(
             WithPlanted("class PlantedLoaded { Style M() { var style = new Style(typeof(Border)); style.Setters.Add(new EventSetter(FrameworkElement.LoadedEvent, new RoutedEventHandler(X)) { HandledEventsToo = true }); return style; } void X(object sender, RoutedEventArgs e) { } }"),
-            [])));
+            static (planted, trees) => PastHandledSetterOffenders(planted, [], trees)));
         Assert.Empty(PlantedOnly(PastHandledSetterOffenders(
             NoShellCode,
             [("Planted.xaml", XElement.Parse("<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><Window.Resources><Style TargetType=\"Border\"><EventSetter Event=\"Loaded\" Handler=\"X\" HandledEventsToo=\"True\" /></Style></Window.Resources></Window>"))])));
@@ -1367,7 +1367,7 @@ public sealed class ShellSealAdmissionCensus
         (string Name, XElement Root)[] files = xaml is null ? [] : [("Planted.xaml", XElement.Parse(xaml))];
         string plantedIn = bypass.Contains("the hold's", StringComparison.Ordinal) ? $"{InputManagerHookFile}:" : "Planted.";
 
-        List<string> found = [.. PointerHandlerOffenders(compilation, files).Offenders.Where(offender => offender.StartsWith(plantedIn, StringComparison.Ordinal))];
+        List<string> found = [.. PointerHandlerOffenders(compilation, files, TreesNamed(compilation, plantedIn.TrimEnd(':', '.'))).Offenders.Where(offender => offender.StartsWith(plantedIn, StringComparison.Ordinal))];
         Assert.True(found.Count > 0, $"the census admitted {bypass} in a pointer handler");
     }
 
@@ -1377,10 +1377,9 @@ public sealed class ShellSealAdmissionCensus
     [Fact]
     public void APointerHandlerThatOnlyRecordsPasses()
     {
-        (List<string> offenders, List<string> listed) = PointerHandlerOffenders(
-            WithPlanted("class PlantedHover { bool _over; void M(UIElement u) { u.MouseEnter += (_, _) => _over = true; u.MouseMove += Moved; } "
-                + "void Moved(object sender, MouseEventArgs e) => _over = e.LeftButton == MouseButtonState.Pressed; }"),
-            []);
+        CSharpCompilation planted = WithPlanted("class PlantedHover { bool _over; void M(UIElement u) { u.MouseEnter += (_, _) => _over = true; u.MouseMove += Moved; } "
+            + "void Moved(object sender, MouseEventArgs e) => _over = e.LeftButton == MouseButtonState.Pressed; }");
+        (List<string> offenders, List<string> listed) = PointerHandlerOffenders(planted, [], TreesNamed(planted, "Planted"));
         Assert.Equal(2, listed.Count(handler => handler.StartsWith("Planted.", StringComparison.Ordinal)));
         Assert.Empty(PlantedOnly(offenders));
     }
@@ -1746,7 +1745,7 @@ public sealed class ShellSealAdmissionCensus
         string hookPath = Path.GetFullPath(Path.Combine(SourceText.ShellSourceRoot(), InputManagerHookFile));
         foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             string file = Path.GetFileName(tree.FilePath);
             bool hookFile = string.Equals(Path.GetFullPath(tree.FilePath), hookPath, StringComparison.OrdinalIgnoreCase);
             SyntaxNode[] pinned = hookFile
@@ -1771,11 +1770,13 @@ public sealed class ShellSealAdmissionCensus
                 }
             }
 
-            foreach (AssignmentExpressionSyntax assignment in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>())
+            // The kind first: only a += subscribes, and reading it binds nothing.
+            foreach (AssignmentExpressionSyntax assignment in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>()
+                .Where(assignment => assignment.IsKind(SyntaxKind.AddAssignmentExpression)))
             {
                 ISymbol? left = model.GetSymbolInfo(assignment.Left) is var target ? target.Symbol ?? target.CandidateSymbols.FirstOrDefault() : null;
 
-                if (left is not IEventSymbol { ContainingType.Name: "InputManager" } || !assignment.IsKind(SyntaxKind.AddAssignmentExpression))
+                if (left is not IEventSymbol { ContainingType.Name: "InputManager" })
                 {
                     continue;
                 }
@@ -2144,9 +2145,10 @@ public sealed class ShellSealAdmissionCensus
         MethodDeclarationSyntax? found = null;
         foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (AssignmentExpressionSyntax add in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>()
-                .Where(assignment => assignment.IsKind(SyntaxKind.AddAssignmentExpression)))
+                .Where(assignment => assignment.IsKind(SyntaxKind.AddAssignmentExpression)
+                    && ShellCompilation.CanName(assignment.Left, eventName)))
             {
                 if (model.GetSymbolInfo(add.Left).Symbol is not IEventSymbol symbol || symbol.Name != eventName || symbol.ContainingType.Name != owner)
                 {
@@ -2172,7 +2174,7 @@ public sealed class ShellSealAdmissionCensus
             return null;
         }
 
-        return (found, compilation.GetSemanticModel(found.SyntaxTree));
+        return (found, ShellCompilation.ModelOf(compilation, found.SyntaxTree));
     }
 
     /// <summary>The subscriber's body, and the bodies of the methods it calls that are
@@ -2189,7 +2191,7 @@ public sealed class ShellSealAdmissionCensus
                     .Select(reference => reference.GetSyntax()).OfType<MethodDeclarationSyntax>()
                     .Where(declaration => Path.GetFileName(declaration.SyntaxTree.FilePath) == KeysMovedSubscriberFile))
                 {
-                    yield return (declaration, compilation.GetSemanticModel(declaration.SyntaxTree));
+                    yield return (declaration, ShellCompilation.ModelOf(compilation, declaration.SyntaxTree));
                 }
             }
         }
@@ -2378,7 +2380,7 @@ public sealed class ShellSealAdmissionCensus
         }
 
         walk.Visited[key] = depth;
-        WalkPresentation(walk, run, walk.Compilation.GetSemanticModel(run.SyntaxTree), depth, path);
+        WalkPresentation(walk, run, ShellCompilation.ModelOf(walk.Compilation, run.SyntaxTree), depth, path);
     }
 
     private static bool HasBody(SyntaxNode run) => run switch
@@ -2421,7 +2423,7 @@ public sealed class ShellSealAdmissionCensus
                 && add.DescendantNodesAndSelf().OfType<AssignmentExpressionSyntax>().Any(assignment =>
                     assignment.IsKind(SyntaxKind.AddAssignmentExpression)
                     && SymbolEqualityComparer.Default.Equals(
-                        compilation.GetSemanticModel(add.SyntaxTree).GetSymbolInfo(assignment.Left).Symbol?.OriginalDefinition, field.OriginalDefinition)))
+                        ShellCompilation.ModelOf(compilation, add.SyntaxTree).GetSymbolInfo(assignment.Left).Symbol?.OriginalDefinition, field.OriginalDefinition)))
                 ?.OriginalDefinition,
             _ => null,
         };
@@ -2434,7 +2436,7 @@ public sealed class ShellSealAdmissionCensus
         var subscriptions = new Dictionary<ISymbol, List<(ExpressionSyntax Handler, SemanticModel Model)>>(SymbolEqualityComparer.Default);
         foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (AssignmentExpressionSyntax add in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>()
                 .Where(assignment => assignment.IsKind(SyntaxKind.AddAssignmentExpression)))
             {
@@ -2578,7 +2580,7 @@ public sealed class ShellSealAdmissionCensus
             };
             if (initial is not null)
             {
-                yield return (initial, compilation.GetSemanticModel(declared.SyntaxTree));
+                yield return (initial, ShellCompilation.ModelOf(compilation, declared.SyntaxTree));
             }
         }
 
@@ -2587,7 +2589,7 @@ public sealed class ShellSealAdmissionCensus
             : compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal));
         foreach (SyntaxTree tree in trees)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (AssignmentExpressionSyntax assignment in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>()
                 .Where(assignment => assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) && RightmostName(assignment.Left) == symbol.Name))
             {
@@ -2605,7 +2607,7 @@ public sealed class ShellSealAdmissionCensus
 
         foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (SyntaxNode call in tree.GetRoot().DescendantNodes().Where(node => node switch
             {
                 InvocationExpressionSyntax invocation => callee.MethodKind == MethodKind.Ordinary && RightmostName(invocation.Expression) == callee.Name,
@@ -2770,7 +2772,7 @@ public sealed class ShellSealAdmissionCensus
     {
         var offenders = new List<string>();
         SyntaxTree tree = compilation.SyntaxTrees.Single(candidate => Path.GetFileName(candidate.FilePath) == FocusObserverFile);
-        SemanticModel model = compilation.GetSemanticModel(tree);
+        SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
         MethodDeclarationSyntax root = tree.GetRoot().DescendantNodes()
             .OfType<MethodDeclarationSyntax>()
             .Single(method => method.Identifier.ValueText == "OnTransition");
@@ -2824,7 +2826,7 @@ public sealed class ShellSealAdmissionCensus
                     if (reference.GetSyntax() is MethodDeclarationSyntax or LocalFunctionStatementSyntax)
                     {
                         WalkTransition(
-                            compilation, reference.GetSyntax(), compilation.GetSemanticModel(reference.SyntaxTree),
+                            compilation, reference.GetSyntax(), ShellCompilation.ModelOf(compilation, reference.SyntaxTree),
                             depth + 1, $"{path} → {callee.Name}", visited, offenders);
                     }
                 }
@@ -2846,7 +2848,7 @@ public sealed class ShellSealAdmissionCensus
     {
         foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (BaseObjectCreationExpressionSyntax creation in tree.GetRoot().DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
             {
                 if (model.GetTypeInfo(creation).Type?.Name != "HeldEditorLanding" || creation.ArgumentList is not { } arguments)
@@ -2876,7 +2878,7 @@ public sealed class ShellSealAdmissionCensus
                         if (reference.GetSyntax() is MethodDeclarationSyntax declaration)
                         {
                             WalkTransition(
-                                compilation, declaration, compilation.GetSemanticModel(reference.SyntaxTree),
+                                compilation, declaration, ShellCompilation.ModelOf(compilation, reference.SyntaxTree),
                                 depth, $"{where} → {group.Name}", visited, offenders);
                         }
                     }
@@ -3036,12 +3038,12 @@ public sealed class ShellSealAdmissionCensus
     /// arguments, a drag's and a mnemonic's included (CB-38), judged by the
     /// bound parameter type's inheritance, so an alias or a qualified name
     /// hides none (codex round 2 on CB-38).</summary>
-    private static List<string> InputOverrideOffenders(CSharpCompilation compilation)
+    private static List<string> InputOverrideOffenders(CSharpCompilation compilation, IEnumerable<SyntaxTree>? scanned = null)
     {
         var offenders = new List<string>();
-        foreach (SyntaxTree tree in SourceTrees(compilation))
+        foreach (SyntaxTree tree in scanned ?? SourceTrees(compilation))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (MethodDeclarationSyntax method in tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
             {
                 if (model.GetDeclaredSymbol(method) is { IsOverride: true } overriding
@@ -3087,13 +3089,13 @@ public sealed class ShellSealAdmissionCensus
     /// attaches a stylus event, or an <c>EventSetter</c> whose event the
     /// census cannot read.
     /// </summary>
-    private static List<string> StylusOffenders(CSharpCompilation compilation, IEnumerable<(string Name, XElement Root)> xaml)
+    private static List<string> StylusOffenders(
+        CSharpCompilation compilation, IEnumerable<(string Name, XElement Root)> xaml, IEnumerable<SyntaxTree>? scanned = null)
     {
         var offenders = new List<string>();
-        foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => tree.FilePath.EndsWith(".cs", StringComparison.Ordinal)
-            && !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
+        foreach (SyntaxTree tree in scanned ?? SourceTrees(compilation))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
             {
                 if (StylusUseAt(compilation, model, node) is { } use)
@@ -3294,7 +3296,7 @@ public sealed class ShellSealAdmissionCensus
                     return field.IsReadOnly
                         && declared.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var initializer }
                         && !WrittenFields(compilation).Contains(field.OriginalDefinition)
-                        ? RoutedEventsOf(compilation, compilation.GetSemanticModel(initializer.SyntaxTree).GetOperation(initializer), depth + 1)
+                        ? RoutedEventsOf(compilation, ShellCompilation.ModelOf(compilation, initializer.SyntaxTree).GetOperation(initializer), depth + 1)
                         : null;
                 }
 
@@ -3318,7 +3320,7 @@ public sealed class ShellSealAdmissionCensus
                         return null;
                     }
 
-                    SemanticModel model = compilation.GetSemanticModel(declarator.SyntaxTree);
+                    SemanticModel model = ShellCompilation.ModelOf(compilation, declarator.SyntaxTree);
                     var values = new List<IOperation?>();
                     if (declarator.Initializer is { Value: var initial })
                     {
@@ -3372,7 +3374,7 @@ public sealed class ShellSealAdmissionCensus
             var written = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             foreach (SyntaxTree tree in SourceTrees(built))
             {
-                SemanticModel model = built.GetSemanticModel(tree);
+                SemanticModel model = ShellCompilation.ModelOf(built, tree);
                 foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
                 {
                     ExpressionSyntax? target = node switch
@@ -3502,13 +3504,13 @@ public sealed class ShellSealAdmissionCensus
     /// not resolve, and any write to a setter's <c>Event</c>, <c>Handler</c>
     /// or <c>HandledEventsToo</c> after its construction (codex round 2).
     /// </summary>
-    private static List<string> PastHandledSetterOffenders(CSharpCompilation compilation, IEnumerable<(string Name, XElement Root)> xaml)
+    private static List<string> PastHandledSetterOffenders(
+        CSharpCompilation compilation, IEnumerable<(string Name, XElement Root)> xaml, IEnumerable<SyntaxTree>? scanned = null)
     {
         var offenders = new List<string>();
-        foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => tree.FilePath.EndsWith(".cs", StringComparison.Ordinal)
-            && !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
+        foreach (SyntaxTree tree in scanned ?? SourceTrees(compilation))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (AssignmentExpressionSyntax assignment in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>())
             {
                 // Codex round 2 on CB-38: a setter's Event, Handler or
@@ -3697,7 +3699,7 @@ public sealed class ShellSealAdmissionCensus
     /// names each handler found.
     /// </summary>
     private static (List<string> Offenders, List<string> Listed) PointerHandlerOffenders(
-        CSharpCompilation compilation, IEnumerable<(string Name, XElement Root)> xaml)
+        CSharpCompilation compilation, IEnumerable<(string Name, XElement Root)> xaml, IEnumerable<SyntaxTree>? scanned = null)
     {
         var offenders = new List<string>();
         var listed = new List<string>();
@@ -3718,9 +3720,9 @@ public sealed class ShellSealAdmissionCensus
             }
         }
 
-        foreach (SyntaxTree tree in SourceTrees(compilation))
+        foreach (SyntaxTree tree in scanned ?? SourceTrees(compilation))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
             {
                 if (PointerHandlerAt(compilation, model, node) is { } found)
@@ -4161,9 +4163,10 @@ public sealed class ShellSealAdmissionCensus
         foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => tree.FilePath.EndsWith(".cs", StringComparison.Ordinal)
             && !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
-            foreach (SyntaxNode node in tree.GetRoot().DescendantNodes().Where(node => node is InvocationExpressionSyntax
-                || (node is MemberAccessExpressionSyntax && node.Parent is not InvocationExpressionSyntax)))
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
+            foreach (ExpressionSyntax node in tree.GetRoot().DescendantNodes().OfType<ExpressionSyntax>().Where(node =>
+                (node is InvocationExpressionSyntax || (node is MemberAccessExpressionSyntax && node.Parent is not InvocationExpressionSyntax))
+                && (ShellCompilation.CanName(node, "Show") || ShellCompilation.CanName(node, "ShowDialog"))))
             {
                 (IMethodSymbol? shown, IOperation? receiver) = model.GetOperation(node) switch
                 {
@@ -4380,7 +4383,7 @@ public sealed class ShellSealAdmissionCensus
             (CSharpParseOptions)ShellCompilation.Compilation.SyntaxTrees.First().Options,
             path: "Planted.cs");
         CSharpCompilation compilation = (into ?? ShellCompilation.Compilation).AddSyntaxTrees(planted);
-        Diagnostic[] errors = [.. compilation.GetSemanticModel(planted).GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
+        Diagnostic[] errors = [.. ShellCompilation.ModelOf(compilation, planted).GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
         Assert.True(errors.Length == 0, "the planted source does not bind:\n  " + string.Join("\n  ", errors.Select(error => error.ToString())));
         return compilation;
     }
@@ -4393,6 +4396,24 @@ public sealed class ShellSealAdmissionCensus
     /// a finding in the shell's own sources.</summary>
     private static List<string> PlantedOnly(List<string> offenders) =>
         [.. offenders.Where(offender => offender.StartsWith("Planted.", StringComparison.Ordinal))];
+
+    /// <summary>The offenders in the planted source alone, bound in the whole
+    /// shell's compilation and read from the planted tree: the detector names
+    /// an offender by the file it stands in, so reading the shell's own trees
+    /// again adds nothing the row keeps.</summary>
+    private static List<string> PlantedOnly(
+        CSharpCompilation planted, Func<CSharpCompilation, IEnumerable<SyntaxTree>, List<string>> offenders) =>
+        PlantedOnly(offenders(planted, TreesNamed(planted, "Planted")));
+
+    /// <summary>The compilation's trees in the file <paramref name="file"/>,
+    /// named with or without its extension; there must be one.</summary>
+    private static SyntaxTree[] TreesNamed(CSharpCompilation compilation, string file)
+    {
+        SyntaxTree[] named = [.. SourceTrees(compilation).Where(tree =>
+            Path.GetFileName(tree.FilePath) == file || Path.GetFileNameWithoutExtension(tree.FilePath) == file)];
+        Assert.True(named.Length == 1, $"the census expected one {file} to read, and found {named.Length}");
+        return named;
+    }
 
     private static IEnumerable<(string Name, XElement Root)> ShellXaml() =>
         Directory.EnumerateFiles(SourceText.ShellSourceRoot(), "*.xaml", SearchOption.AllDirectories)

@@ -2277,7 +2277,7 @@ public sealed partial class FocusIntegrityManifestCensus
         {
             if (!_models.TryGetValue(node.SyntaxTree, out SemanticModel? model))
             {
-                model = compilation.GetSemanticModel(node.SyntaxTree);
+                model = ShellCompilation.ModelOf(compilation, node.SyntaxTree);
                 _models[node.SyntaxTree] = model;
             }
 

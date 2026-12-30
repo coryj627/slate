@@ -123,7 +123,7 @@ public sealed class FocusedRowCensus
         int handlers = 0;
         foreach (SyntaxTree tree in trees)
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel model = ShellCompilation.ModelOf(compilation, tree);
             foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
             {
                 if (HandlerSymbol(node, model) is not { } handler)
@@ -142,7 +142,7 @@ public sealed class FocusedRowCensus
                         return;
                     }
 
-                    SemanticModel bodyModel = compilation.GetSemanticModel(body.SyntaxTree);
+                    SemanticModel bodyModel = ShellCompilation.ModelOf(compilation, body.SyntaxTree);
                     foreach (string read in SelectionReads(body, bodyModel))
                     {
                         offenders.Add($"{read.Split('|')[0]} in {where}{(from is null ? "" : $" (from {from})")}: {read.Split('|')[1]}");
