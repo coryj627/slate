@@ -143,8 +143,8 @@ in Slate itself a stray `%%` still pairs with the next one, as today.
 **After a comment, the text is read afresh** to the end of its paragraph or
 list item, as if the comment were plain. A backtick or `$` in the comment
 pairs with nothing after it. Obsidian's reading view does the same. The editor
-and the new function do this for links and citations too (NS-4). The index does
-not yet.
+and the new function do this for links and citations too (NS-4). The index and
+Slate's own reading view do not yet.
 
 ### 3.2 Taken here unless the owner objects
 
@@ -314,7 +314,7 @@ pub struct NoteSyntax {
 - **Reindex:** migration 045, as 044. Links, citations and block ids in the
   index are what they were. The tags are not, in rare notes: a tag after a
   comment that holds a lone backtick or `$`, or in a citation that holds code.
-- **What changes in the editor and the reading view,** all in rare notes:
+- **What changes in the editor's colors,** all in rare notes:
   - A link, a citation or code after a comment that holds a lone backtick or
     `$` counts now.
   - `[[Note]]` or `@key` in HTML, or in a link's address or title, has no
@@ -322,6 +322,8 @@ pub struct NoteSyntax {
   - Code in a wikilink or citation no longer takes the color of the whole.
   - `[@key [[Note]] …]` and `[@key [text](u) …]`: the key and the link each
     have their color.
+- **In the reading view,** `[[Note|the `code` name]]` is a link now. It was
+  plain text. Nothing else changed in the notes of the VoiceOver pass.
 - **Fixed with it:** after a comment, a pair of `$` that is no formula
   (``$`%%` $``, `$a$5`) hid the inline code in it from the pairing of the marks
   (NS-3). A `%%` in that code opened a comment.
@@ -337,13 +339,16 @@ pub struct NoteSyntax {
   that calls only this function, and fails if it has a tree-sitter symbol. This
   is exact where a size limit is a guess. It runs in `make ci` and the Rust
   lane. It is not a WebAssembly build; that check is #2155.
-- **VoiceOver:** the reading view shows the changes above, so a short pass on
-  such notes, with the phrases in the PR.
+- **VoiceOver:** a pass on six such notes, with the phrases in the PR.
 - **Deferred:** the index does not follow the last rules yet. It takes
   `[[Note]]` in HTML or in a link's address or title for a link, an id there
   for a block id, and misses a link after a comment that holds a lone
   backtick. A citation there can run into a link. Following them means one
   more reindex.
+- **Deferred:** the reading view parses its text itself, with the comments in
+  it. So a lone backtick in a comment still makes code of what follows, up to
+  the next backtick, and a Markdown link in a comment is a link. Both are as
+  before NS-4. The VoiceOver pass found the first.
 
 ## 5. Order
 
