@@ -1032,4 +1032,18 @@ mod tests {
             assert_eq!(looked_up.as_deref(), Some(old), "{shape}");
         }
     }
+
+    /// Two stray `$$` are no formula (#2308): the link between them is a link,
+    /// so a move still updates it.
+    #[test]
+    fn a_link_between_two_stray_dollar_pairs_follows_a_move() {
+        let mapping = MoveMapping::new([("a/Kept.md".to_string(), "b/Kept.md".to_string())]);
+        let index = InMemoryVaultIndex::new(vec!["n.md".to_string(), "b/Kept.md".to_string()]);
+        let text = "Cost is $$ here.\n\n[[a/Kept]]\n\nAnd $$ there.\n";
+        let edits = plan_rewrites_for_source("n.md", text, &mapping, &index);
+        assert_eq!(apply_edits(text, &edits), text.replace("a/Kept", "b/Kept"));
+
+        let formula = "$[[a/Kept]]$\n\n$$\n[[a/Kept]]\n\n$$\n";
+        assert!(plan_rewrites_for_source("n.md", formula, &mapping, &index).is_empty());
+    }
 }

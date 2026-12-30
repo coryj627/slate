@@ -177,6 +177,23 @@ fn scan_math_blocks(
     code_ranges: &[std::ops::Range<usize>],
     mut visit: impl FnMut(ScannedMathBlock),
 ) {
+    scan_math_delimiters(source, code_ranges, |block| {
+        if !source[block.source_start..block.source_end]
+            .trim()
+            .is_empty()
+        {
+            visit(block);
+        }
+    });
+}
+
+/// Visit every pair of delimiters, also one with only space between: that is
+/// no formula, but its delimiters pair with no others.
+fn scan_math_delimiters(
+    source: &str,
+    code_ranges: &[std::ops::Range<usize>],
+    mut visit: impl FnMut(ScannedMathBlock),
+) {
     let bytes = source.as_bytes();
     let mut lines = crate::line_index::LineTracker::new(source);
     let mut code_index = 0usize;
@@ -200,16 +217,14 @@ fn scan_math_blocks(
         {
             let source_start = i + 2;
             let source_end = source_start + end_rel;
-            if !source[source_start..source_end].trim().is_empty() {
-                visit(ScannedMathBlock {
-                    source_start,
-                    source_end,
-                    delimiter_end: source_end + 2,
-                    display_style: MathDisplayStyle::Block,
-                    line: lines.line_at(i),
-                    byte_offset: i,
-                });
-            }
+            visit(ScannedMathBlock {
+                source_start,
+                source_end,
+                delimiter_end: source_end + 2,
+                display_style: MathDisplayStyle::Block,
+                line: lines.line_at(i),
+                byte_offset: i,
+            });
             i = source_end + 2;
             continue;
         }
@@ -224,16 +239,14 @@ fn scan_math_blocks(
                 {
                     let source_start = next_idx;
                     let source_end = source_start + end_rel;
-                    if !source[source_start..source_end].trim().is_empty() {
-                        visit(ScannedMathBlock {
-                            source_start,
-                            source_end,
-                            delimiter_end: source_end + 1,
-                            display_style: MathDisplayStyle::Inline,
-                            line: lines.line_at(i),
-                            byte_offset: i,
-                        });
-                    }
+                    visit(ScannedMathBlock {
+                        source_start,
+                        source_end,
+                        delimiter_end: source_end + 1,
+                        display_style: MathDisplayStyle::Inline,
+                        line: lines.line_at(i),
+                        byte_offset: i,
+                    });
                     i = source_end + 1;
                     continue;
                 }
@@ -356,6 +369,64 @@ pub fn interaction_display_math_ranges(source: &str) -> Vec<std::ops::Range<usiz
         }
     });
     out
+}
+
+/// The formulas of a note's body in which nothing is a link, a citation or a
+/// block id (#2308): sorted, disjoint, delimiters included.
+///
+/// [`extract_math_blocks`] alone takes in too much: it pairs a stray `$$` with
+/// the next one, however far away, and a link between the two would leave the
+/// backlinks. So a formula counts only if the Markdown parser finds the very
+/// same one, or if it is a `$$` block that begins a paragraph, as
+/// [`interaction_display_math_ranges`] has it. A digit right after an inline
+/// one means money (`$a or b$5`), as in Obsidian, where the parser sees none.
+///
+/// A `$` in the name or the address of a link can still begin one of these.
+/// [`crate::links::BodyLinks`] turns those down.
+pub(crate) fn formula_ranges(body: &str) -> Vec<(usize, usize)> {
+    use pulldown_cmark::{Event, Options, Parser};
+
+    if memchr::memchr_iter(b'$', body.as_bytes()).nth(1).is_none() {
+        return Vec::new();
+    }
+    let options = crate::reading::READING_PARSE_OPTIONS | Options::ENABLE_MATH;
+    let mut parsed = Parser::new_ext(body, options)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::InlineMath(_) | Event::DisplayMath(_) => Some(range),
+            _ => None,
+        })
+        .peekable();
+    let context = crate::reading::editor_display_math_context(body);
+    let mut openers = context.openers.iter().copied().peekable();
+    let mut out = Vec::new();
+    scan_math_blocks(body, &context.code_ranges, |block| {
+        let start = block.byte_offset;
+        while openers.next_if(|&opener| opener < start).is_some() {}
+        while parsed.next_if(|range| range.start < start).is_some() {}
+        let begins_a_paragraph =
+            block.display_style == MathDisplayStyle::Block && openers.peek() == Some(&start);
+        let is_money = block.display_style == MathDisplayStyle::Inline
+            && body[block.delimiter_end..].starts_with(|c: char| c.is_ascii_digit());
+        let is_parsed = parsed.peek() == Some(&(start..block.delimiter_end));
+        if begins_a_paragraph || is_parsed && !is_money {
+            out.push((start, block.delimiter_end));
+        }
+    });
+    out
+}
+
+/// Whether a pair of `$$` holds `start` or `end` between its two marks, so
+/// that `body[start..end]` can't be read alone. Unlike `$`, `$$` pairs over
+/// any number of lines.
+pub(crate) fn display_math_crosses(body: &str, start: usize, end: usize) -> bool {
+    let code_ranges = crate::reading::editor_display_math_context(body).code_ranges;
+    let mut crosses = false;
+    scan_math_delimiters(body, &code_ranges, |block| {
+        let holds = |at: usize| block.byte_offset < at && at < block.delimiter_end;
+        crosses |= holds(start) || holds(end);
+    });
+    crosses
 }
 
 fn dollar_is_escaped(bytes: &[u8], index: usize) -> bool {

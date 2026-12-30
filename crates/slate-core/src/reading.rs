@@ -63,7 +63,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 /// to a const so the two entry points can never diverge — a table the walk
 /// classifies as [`ReadingBlockKind::Table`] parses identically when its
 /// source is fed back for cell extraction.
-const READING_PARSE_OPTIONS: Options = Options::ENABLE_TABLES
+pub(crate) const READING_PARSE_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS);
 

@@ -34,7 +34,7 @@ pub mod render;
 
 use pulldown_cmark::{Event, Parser, Tag};
 
-use crate::forward_scan::{NextMatch, add_steps};
+use crate::forward_scan::{NextMatch, RangeCursor, add_steps};
 
 /// One citation site in a source document. A site may contain
 /// multiple cited items (e.g. `[@a; @b]` → one `CitationReference`
@@ -122,8 +122,8 @@ pub fn extract_citations(source: &str) -> Vec<CitationReference> {
     let body = crate::frontmatter::body_after_frontmatter(source);
     let body_offset = source.len() - body.len();
 
-    let code_ranges = collect_code_ranges(body);
-    let mut refs = scan_citations(body, &code_ranges);
+    let literal = crate::links::BodyLinks::of(body).ranges_without_citations();
+    let mut refs = scan_citations(body, &literal);
 
     if body_offset > 0 {
         for r in &mut refs {
@@ -141,16 +141,8 @@ pub fn extract_citations(source: &str) -> Vec<CitationReference> {
     refs
 }
 
-/// Collect inline-code + fenced/indented-code byte ranges so the
-/// citation scanner can skip them. Same pattern as `links::extract_links`.
-///
-/// `pub(crate)` so `editor_spans::highlight_spans` can compute these once
-/// and feed BOTH the wikilink and citation scanners from a single body
-/// pulldown pass (#388) — instead of `extract_links` and `extract_citations`
-/// each parsing the body. Uses default parser options (no strikethrough);
-/// the `links` extractor enables strikethrough, but that only affects inline
-/// `~~text~~`, never `Code`/`CodeBlock` ranges, so the two agree (pinned by
-/// `editor_spans`'s drift-guard test).
+/// Collect inline-code + fenced/indented-code byte ranges. The extractors
+/// take theirs from [`crate::links::BodyLinks`], with the formulas.
 pub(crate) fn collect_code_ranges(source: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let parser = Parser::new(source).into_offset_iter();
@@ -166,46 +158,37 @@ pub(crate) fn collect_code_ranges(source: &str) -> Vec<(usize, usize)> {
 }
 
 /// Top-level scanner: walks bytes once, finding either bracketed or
-/// in-text citations. Skips bytes inside code spans.
+/// in-text citations.
 ///
-/// `code_ranges` arrive in document order and never overlap (they come
-/// from a single pulldown pass in `collect_code_ranges`), so one
-/// monotonic cursor replaces the former per-byte `any()` scan. That
-/// makes the walk O(n + ranges) instead of O(n × ranges) — the latter
-/// was quadratic on notes with normal inline-code density and took
-/// ~12 s on a 2 MB note (#383).
-pub(crate) fn scan_citations(
-    source: &str,
-    code_ranges: &[(usize, usize)],
-) -> Vec<CitationReference> {
-    // The cursor below assumes `code_ranges` are sorted by start and
-    // disjoint — guaranteed because `collect_code_ranges` emits them from a
-    // single in-order pulldown pass (inline-code and code-block ranges can't
-    // overlap or nest). Defend the invariant so a future change to the
-    // producer trips here in tests rather than silently mis-skipping.
-    debug_assert!(
-        code_ranges.windows(2).all(|w| w[0].1 <= w[1].0),
-        "scan_citations requires sorted, disjoint code_ranges"
-    );
+/// `literal` holds the ranges in which no `[` or `@` counts: code, formulas,
+/// and Markdown links and images. An `@` in one of them gives a bracket no key
+/// either, but its text stays part of the citation: `[see $x$ in @a]`.
+///
+/// The ranges are sorted and disjoint, so one monotonic cursor replaces the
+/// former per-byte `any()` scan. That makes the walk O(n + ranges) instead of
+/// O(n × ranges) — the latter was quadratic on notes with normal inline-code
+/// density and took ~12 s on a 2 MB note (#383).
+pub(crate) fn scan_citations(source: &str, literal: &[(usize, usize)]) -> Vec<CitationReference> {
     let bytes = source.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
-    let mut ci = 0; // cursor into the sorted, disjoint code ranges
-    let mut ahead = BracketLookahead::default();
+    let mut ci = 0; // cursor into the sorted, disjoint literal ranges
+    let mut ahead = BracketLookahead::new(literal);
+    let mut in_literal = RangeCursor::new(literal);
     while i < bytes.len() {
-        // Drop code ranges that end at or before `i`.
-        while ci < code_ranges.len() && code_ranges[ci].1 <= i {
+        // Drop the ranges that end at or before `i`.
+        while ci < literal.len() && literal[ci].1 <= i {
             ci += 1;
         }
-        // Inside a code range? Jump past the whole range, not byte-by-byte.
-        if ci < code_ranges.len() && i >= code_ranges[ci].0 {
-            i = code_ranges[ci].1;
+        // Inside a range? Jump past the whole range, not byte-by-byte.
+        if ci < literal.len() && i >= literal[ci].0 {
+            i = literal[ci].1;
             continue;
         }
         let b = bytes[i];
         if b == b'[' {
             if let Some(close) = ahead.citation_close(bytes, i)
-                && let Some(parsed) = try_parse_bracketed(source, i, close)
+                && let Some(parsed) = try_parse_bracketed(source, i, close, &mut in_literal)
             {
                 let end = parsed.byte_offset as usize + parsed.raw.len();
                 out.push(parsed);
@@ -254,22 +237,39 @@ fn is_key_byte(b: u8) -> bool {
 /// What lies ahead of a `[`, so that most brackets are turned down without
 /// reading their body (#2310). Each search keeps its answer until the scan has
 /// passed it, so a run of brackets that share one `]` costs one search.
-#[derive(Default)]
-struct BracketLookahead {
+///
+/// An `@` in a literal range is never one of these.
+struct BracketLookahead<'a> {
     /// The next `]`.
     close: NextMatch,
     /// The next line end that completes a blank line.
     blank_line: NextMatch,
     /// The next `@` that can start a key: no word character before it.
     at: NextMatch,
+    at_literal: RangeCursor<'a>,
     /// The next such `@` that a key follows.
     keyed_at: NextMatch,
+    keyed_at_literal: RangeCursor<'a>,
     /// The next such `@`, key and all, that is the first of a segment begun
     /// by a `;`. A segment takes its key from its first `@` only.
     keyed_at_after_semicolon: NextMatch,
+    after_semicolon_literal: RangeCursor<'a>,
 }
 
-impl BracketLookahead {
+impl<'a> BracketLookahead<'a> {
+    fn new(literal: &'a [(usize, usize)]) -> Self {
+        Self {
+            close: NextMatch::default(),
+            blank_line: NextMatch::default(),
+            at: NextMatch::default(),
+            at_literal: RangeCursor::new(literal),
+            keyed_at: NextMatch::default(),
+            keyed_at_literal: RangeCursor::new(literal),
+            keyed_at_after_semicolon: NextMatch::default(),
+            after_semicolon_literal: RangeCursor::new(literal),
+        }
+    }
+
     /// The `]` that closes the `[` at `open`, if the bracket holds a citation.
     ///
     /// Citations don't nest in Pandoc, so the first `]` wins. A blank line
@@ -290,14 +290,16 @@ impl BracketLookahead {
         }
 
         // The bracket's first segment: its first `@` has to carry a key.
-        let at = self
-            .at
-            .at_or_after(from, len, |&p| is_intext_start(bytes, p));
+        let at = self.at.at_or_after(from, len, |&p| {
+            is_intext_start(bytes, p) && !self.at_literal.contains(p)
+        });
         if !before_close(at) {
             return None;
         }
         let keyed_at = self.keyed_at.at_or_after(from, len, |&p| {
-            is_intext_start(bytes, p) && has_bracketed_key(bytes, p)
+            is_intext_start(bytes, p)
+                && !self.keyed_at_literal.contains(p)
+                && has_bracketed_key(bytes, p)
         });
         if keyed_at == at {
             return Some(close);
@@ -313,7 +315,7 @@ impl BracketLookahead {
                     segment_is_new = true;
                     false
                 }
-                b'@' if is_intext_start(bytes, p) => {
+                b'@' if is_intext_start(bytes, p) && !self.after_semicolon_literal.contains(p) => {
                     std::mem::take(&mut segment_is_new) && has_bracketed_key(bytes, p)
                 }
                 _ => false,
@@ -355,15 +357,23 @@ fn has_bracketed_key(bytes: &[u8], p: usize) -> bool {
 /// Returns `None` if no `CitedItem` can be extracted.
 /// [`BracketLookahead::citation_close`] has ruled that out, so each body is
 /// read here once: the scan goes on after it.
-fn try_parse_bracketed(source: &str, open: usize, close: usize) -> Option<CitationReference> {
+fn try_parse_bracketed(
+    source: &str,
+    open: usize,
+    close: usize,
+    literal: &mut RangeCursor<'_>,
+) -> Option<CitationReference> {
     let inner = &source[open + 1..close];
     add_steps(inner.len());
 
     let mut items: Vec<CitedItem> = Vec::new();
+    let mut segment_start = open + 1;
     for segment in inner.split(';') {
-        if let Some(item) = parse_segment(segment) {
+        let is_literal = |at: usize| literal.contains(segment_start + at);
+        if let Some(item) = parse_segment(segment, is_literal) {
             items.push(item);
         }
+        segment_start += segment.len() + 1;
     }
     if items.is_empty() {
         return None;
@@ -382,7 +392,10 @@ fn try_parse_bracketed(source: &str, open: usize, close: usize) -> Option<Citati
 /// `None` if no `@key` is present in the segment.
 ///
 /// Segment shape: `<prefix>? <-?> @<key> <, locator>? <suffix>?`
-fn parse_segment(segment: &str) -> Option<CitedItem> {
+///
+/// `is_literal` tells if a position in the segment is in code, a formula or a
+/// link: an `@` there starts no key. It is asked in order.
+fn parse_segment(segment: &str, mut is_literal: impl FnMut(usize) -> bool) -> Option<CitedItem> {
     let bytes = segment.as_bytes();
 
     // Locate the `@` that starts the key — must not be preceded by an
@@ -392,7 +405,7 @@ fn parse_segment(segment: &str) -> Option<CitedItem> {
         if b == b'@' {
             let prev_word =
                 idx > 0 && (bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
-            if !prev_word {
+            if !prev_word && !is_literal(idx) {
                 at_pos = Some(idx);
                 break;
             }
@@ -603,7 +616,8 @@ fn line_for(starts: &[usize], offset: usize) -> u32 {
 }
 
 /// The scanner as it was before #2310: it searches again from every `[`.
-/// Slow, and the reference for what the scan must find.
+/// Slow, and the reference for what the scan must find. An `@` in a literal
+/// range starts no key here either (#2308).
 #[cfg(test)]
 mod oracle {
     use super::*;
@@ -637,7 +651,7 @@ mod oracle {
             }
             let b = bytes[i];
             if b == b'[' {
-                if let Some(parsed) = try_parse_bracketed(source, bytes, i) {
+                if let Some(parsed) = try_parse_bracketed(source, bytes, i, code_ranges) {
                     let end = parsed.byte_offset as usize + parsed.raw.len();
                     out.push(parsed);
                     i = end;
@@ -657,7 +671,12 @@ mod oracle {
         out
     }
 
-    fn try_parse_bracketed(source: &str, bytes: &[u8], i: usize) -> Option<CitationReference> {
+    fn try_parse_bracketed(
+        source: &str,
+        bytes: &[u8],
+        i: usize,
+        literal: &[(usize, usize)],
+    ) -> Option<CitationReference> {
         debug_assert!(bytes[i] == b'[');
         let close = find_close_bracket(bytes, i)?;
         let inner_start = i + 1;
@@ -670,10 +689,16 @@ mod oracle {
         }
 
         let mut items: Vec<CitedItem> = Vec::new();
+        let mut segment_start = inner_start;
         for segment in inner.split(';') {
-            if let Some(item) = parse_segment(segment) {
+            let is_literal = |at: usize| {
+                let at = segment_start + at;
+                literal.iter().any(|&(start, end)| start <= at && at < end)
+            };
+            if let Some(item) = parse_segment(segment, is_literal) {
                 items.push(item);
             }
+            segment_start += segment.len() + 1;
         }
         if items.is_empty() {
             return None;
@@ -1138,5 +1163,70 @@ mod tests {
             let code = collect_code_ranges(&text);
             prop_assert_eq!(scan_citations(&text, &code), oracle::scan_citations(&text, &code));
         });
+    }
+
+    fn raws(source: &str) -> Vec<String> {
+        extract_citations(source)
+            .into_iter()
+            .map(|r| r.raw)
+            .collect()
+    }
+
+    /// #2308: each is followed by a real citation, which has to stay.
+    #[test]
+    fn nothing_in_a_formula_or_code_is_a_citation() {
+        for text in [
+            "$\\text{[@no]}$",
+            "$$\\text{[@no]}$$",
+            "$@no$",
+            "$$\n@no\n\n[@no]\n$$",
+            "[$@no$]",
+            "[see $@no$ here]",
+            "[`@no`]",
+            "[a; `@no`]",
+        ] {
+            for real in ["[@real]", "@real"] {
+                assert_eq!(raws(&format!("{text}\n\n{real}")), [real], "{text:?}");
+                assert_eq!(raws(&format!("{text} {real}")), [real], "{text:?}");
+            }
+        }
+    }
+
+    /// A key in code or a formula is passed over, and the bracket's own key
+    /// counts. The citation keeps its text as written.
+    #[test]
+    fn a_bracket_with_a_formula_and_a_key_is_a_citation() {
+        let refs = extract_citations("[see $@no$ in @real, eq. $x$; `@no` @b]");
+        assert_eq!(refs.len(), 1);
+        let items = &refs[0].citations;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].key, "real");
+        assert_eq!(items[0].prefix.as_deref(), Some("see $@no$ in"));
+        assert_eq!(items[0].locator.as_ref().unwrap().locator, "$x$");
+        assert_eq!(items[1].key, "b");
+        assert_eq!(items[1].prefix.as_deref(), Some("`@no`"));
+    }
+
+    /// #2308: the text and the address of a link or image hold no citation.
+    #[test]
+    fn nothing_in_a_markdown_link_is_a_citation() {
+        for link in [
+            "[@no](https://example.org)",
+            "[see @no](https://example.org)",
+            "[[@no]](https://example.org)",
+            "![@no](i.png)",
+            "[a](https://example.org/@no)",
+            "<https://example.org/@no>",
+            "[@no][r]",
+            "[@no][]",
+        ] {
+            let source = format!("{link} [@real]\n\n[r]: u\n[@no]: u");
+            let found: Vec<_> = raws(&source)
+                .into_iter()
+                .filter(|raw| raw == "[@real]" || !source.ends_with(&format!("{raw}: u")))
+                .collect();
+            assert_eq!(found, ["[@real]"], "{link:?}");
+        }
+        assert_eq!(raws("see [@a] (u) and [@b]"), ["[@a]", "[@b]"]);
     }
 }

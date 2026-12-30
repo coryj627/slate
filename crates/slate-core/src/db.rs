@@ -253,6 +253,10 @@ const MIGRATIONS: &[Migration] = &[
         description: "fold: the tree key folds the final sigma; rebuild its seven indexes (#1705)",
         sql: include_str!("../migrations/042_tree_key_folds_final_sigma.sql"),
     },
+    Migration {
+        description: "blocks: headings hold ids; reindex without the syntax in code and formulas (#2308, #2309)",
+        sql: include_str!("../migrations/043_heading_blocks_and_literal_text.sql"),
+    },
 ];
 
 /// Open or create a SQLite database at `path` with Slate's standard PRAGMAs.
@@ -1393,7 +1397,7 @@ mod tests {
                  SELECT id, 1, 'Κόσμος', 'wikilink', 0, 0, '', 0, 1 FROM files WHERE path = 'src.md';",
         )
         .expect("rows under the old fold");
-        assert_eq!(migrate(&mut conn).expect("migrate"), 42);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 43);
 
         let integrity: String = conn
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -1636,6 +1640,56 @@ mod tests {
             )
             .unwrap();
         assert_eq!(size, -1);
+    }
+
+    /// Migration 043 (#2308, #2309): an id can stand on a heading, and every
+    /// note is read again. The old rows stay readable until then.
+    #[test]
+    fn migration_043_takes_heading_blocks_and_forces_a_reindex() {
+        let mut conn = fresh_db();
+        migrate_up_to(&mut conn, 42).expect("freeze at schema 42");
+        let insert = |conn: &Connection, ordinal: u32, id: &str, kind: &str| {
+            conn.execute(
+                "INSERT INTO blocks (file_id, ordinal, block_id, kind, line_start, line_end,
+                     byte_start, byte_end, text_preview)
+                 SELECT id, ?1, ?2, ?3, 1, 1, 0, 4, 'text' FROM files",
+                rusqlite::params![ordinal, id, kind],
+            )
+        };
+        conn.execute(
+            "INSERT INTO files (path, name, extension, size_bytes, mtime_ms, content_hash,
+                 parser_version, indexed_at_ms, is_markdown)
+             VALUES ('n.md', 'n.md', 'md', 17, 1, 'hash', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        insert(&conn, 0, "old", "paragraph").unwrap();
+        assert!(insert(&conn, 1, "head", "heading").is_err());
+
+        migrate_up_to(&mut conn, 43).unwrap();
+        insert(&conn, 1, "head", "heading").expect("a heading holds an id");
+        assert!(
+            insert(&conn, 2, "head", "paragraph").is_err(),
+            "an id is unique"
+        );
+        assert!(insert(&conn, 3, "other", "table").is_err());
+        let ids: Vec<String> = conn
+            .prepare("SELECT block_id FROM blocks ORDER BY ordinal")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(ids, ["old", "head"]);
+        let size: i64 = conn
+            .query_row("SELECT size_bytes FROM files", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(size, -1);
+        conn.execute("DELETE FROM files", []).unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM blocks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "a file's rows go with it");
     }
 
     #[test]
@@ -2616,11 +2670,11 @@ mod tests {
     /// #1426: migration 041 adds the two partial indexes over the folded
     /// targets of dangling links — an exact target by its path, a bare
     /// name by its name. Migration 042 (#1705) rebuilds both from the same
-    /// text, so the text holds at the latest schema, 42.
+    /// text, so the text holds at the latest schema, 43.
     #[test]
     fn migration_041_adds_the_folded_target_indexes() {
         let mut conn = fresh_db();
-        assert_eq!(migrate(&mut conn).expect("migrate"), 42);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 43);
         for (index, function) in [
             ("idx_links_target_path_fold", "slate_link_target_path"),
             ("idx_links_target_name_fold", "slate_link_target_name"),

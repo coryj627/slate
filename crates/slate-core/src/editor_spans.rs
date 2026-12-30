@@ -32,6 +32,7 @@
 //! already performs byte↔UTF-16 conversion for cursor placement).
 
 use crate::code::{RawCodeBlock, TokenKind, highlight_code};
+#[cfg(test)]
 use crate::links::LinkKind;
 // extract_links / extract_citations are used only by the #[cfg(test)]
 // differential oracles (wikilink_spans / citation_spans); production fuses
@@ -150,14 +151,18 @@ pub fn highlight_spans(source: &str) -> Vec<EditorSpan> {
             kind: EditorSpanKind::Frontmatter,
         });
     }
-    let (wikilinks, citations) = body_link_citation_spans(source);
+    let BodySpans {
+        wikilinks,
+        citations,
+        formulas,
+    } = BodySpans::of(source);
     spans.extend(wikilinks);
     spans.extend(citations);
     spans.extend(scan_tags(source));
     let comments = scan_comments(source, &spans);
     spans.extend(comments.iter().cloned());
     let mut resolved = resolve_overlaps(source, spans);
-    let opaque = SemanticOpaqueRanges::new(&resolved, &comments);
+    let opaque = SemanticOpaqueRanges::new(&resolved, &comments, &formulas);
     // Slice 3: overlay per-token code-block internals. Added *after* the
     // sweep so the CodeFence span still masks markdown/tags elsewhere in
     // the block, while the tokens themselves nest inside it for the apply layer to stamp
@@ -284,6 +289,10 @@ pub(crate) fn highlight_spans_in_range_with(
         raw_structure,
         body_struct,
         window_intersects_comment,
+        || {
+            win_start >= fm_end
+                && crate::math::display_math_crosses(body, win_start - fm_end, win_end - fm_end)
+        },
     )
     .unwrap_or_else(whole)
 }
@@ -301,6 +310,10 @@ pub(crate) fn highlight_spans_in_range_with(
 ///
 /// `body_structure` MUST be `StructureSnapshot::from_source(&source[fm_end..])`
 /// (body-local offsets), exactly as [`highlight_spans_in_range_with`] requires.
+///
+/// `formula_block_crosses` tells if a `$$` pair of the body crosses an end of
+/// the window ([`crate::math::display_math_crosses`]). It reads the whole body,
+/// so it is called only if the answer can matter.
 pub(crate) fn highlight_window(
     window_text: &str,
     win_start: usize,
@@ -308,6 +321,7 @@ pub(crate) fn highlight_window(
     raw_structure: &StructureSnapshot,
     body_structure: &StructureSnapshot,
     window_intersects_comment: bool,
+    formula_block_crosses: impl FnOnce() -> bool,
 ) -> Option<RangedHighlight> {
     let win_end = win_start + window_text.len();
 
@@ -369,6 +383,17 @@ pub(crate) fn highlight_window(
     // intersects an existing comment (the caller supplies the latter from its
     // comment index, or a whole-source scan for the oracle).
     if window_text.contains("%%") || window_intersects_comment {
+        return None;
+    }
+    // A `$$` block can cross blank lines, as a fence can, and nothing in it is
+    // a link or a citation (#2308). That matters to a window that has one of
+    // their openers, and to one with a `$$`, which can hide the links far below.
+    let can_matter = window_text.contains("$$") || window_text.contains(['[', '<', '@']);
+    if can_matter
+        && (raw_structure.formula_marker_on_both_sides(win_start)
+            || raw_structure.formula_marker_on_both_sides(win_end))
+        && formula_block_crosses()
+    {
         return None;
     }
 
@@ -660,6 +685,9 @@ pub(crate) struct StructureSnapshot {
     /// Every `]:` pair: a conservative signal for globally scoped Markdown
     /// reference definitions. The index itself does not classify a link.
     reference_markers: Vec<usize>,
+    /// Every `$$`: a conservative signal for formula blocks, kept in the same
+    /// way. `$$$` counts twice.
+    formula_markers: Vec<usize>,
 }
 
 impl StructureSnapshot {
@@ -692,13 +720,29 @@ impl StructureSnapshot {
             .filter(|(_, pair)| *pair == b"]:")
             .map(|(index, _)| index)
             .collect();
+        let formula_markers = bytes
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| *pair == b"$$")
+            .map(|(index, _)| index)
+            .collect();
         Self {
             blocks,
             containers,
             len: source.len(),
             lone_crs,
             reference_markers,
+            formula_markers,
         }
+    }
+
+    /// Whether a `$$` begins before `at`, a line start, and another one at or
+    /// after it. Without both, no pair of them crosses `at`.
+    fn formula_marker_on_both_sides(&self, at: usize) -> bool {
+        self.formula_markers
+            .first()
+            .is_some_and(|&first| first < at)
+            && self.formula_markers.last().is_some_and(|&last| last >= at)
     }
 
     /// The lone-CR positions of the post-edit source, derived from the
@@ -886,6 +930,14 @@ impl StructureSnapshot {
             new_text_len,
             |first, next| first == b']' && next == Some(b':'),
         );
+        let formula_markers = Self::adjacent_positions_updated(
+            &self.formula_markers,
+            new_source,
+            edit_start,
+            edit_old_end,
+            new_text_len,
+            |first, next| first == b'$' && next == Some(b'$'),
+        );
         if !lone_crs.is_empty() {
             *self = Self::from_source(&new_source.slice_to_string(0, new_source.len()));
             return;
@@ -922,6 +974,7 @@ impl StructureSnapshot {
             ) {
                 self.splice_in_place(chunk_struct, r, p, delta, new_source.len());
                 self.reference_markers = reference_markers;
+                self.formula_markers = formula_markers;
                 return;
             }
 
@@ -931,6 +984,7 @@ impl StructureSnapshot {
                 // shifted suffix), no extra parse.
                 self.splice_suffix_in_place(chunk_struct, r, new_source.len());
                 self.reference_markers = reference_markers;
+                self.formula_markers = formula_markers;
                 return;
             }
             chunk = chunk.saturating_mul(2);
@@ -1279,45 +1333,61 @@ fn raw_structure_and_code(source: &str) -> (Vec<EditorSpan>, Vec<EditorSpan>) {
     (structure, code)
 }
 
-/// One body pulldown pass feeding BOTH the wikilink and citation scanners —
-/// fusing what `wikilink_spans` (via `extract_links`) and `citation_spans`
-/// (via `extract_citations`) did in two separate body passes (#388). The
-/// shared `collect_code_ranges` suppresses tokens inside code identically
-/// for both. Output is byte-identical to those two functions, pinned by the
+/// What the extractors find in the body, in whole-source coordinates. One
+/// [`BodyLinks`](crate::links::BodyLinks) feeds both scanners (#388), so code
+/// and formulas suppress wikilinks and citations alike. Same output as
+/// `extract_links` and `extract_citations`, pinned by the
 /// `consolidated_matches_reference` proptest.
-fn body_link_citation_spans(source: &str) -> (Vec<EditorSpan>, Vec<EditorSpan>) {
-    let body = crate::frontmatter::body_after_frontmatter(source);
-    let body_offset = (source.len() - body.len()) as u32;
-    let code_ranges = crate::citations::collect_code_ranges(body);
-    let wikilinks = crate::links::scan_wikilinks(body, &code_ranges)
-        .into_iter()
-        .filter(|l| l.kind == LinkKind::Wikilink)
-        .map(|l| EditorSpan {
-            start_byte: l.span_start as u32 + body_offset,
-            end_byte: l.span_end as u32 + body_offset,
-            kind: if l.is_embed {
-                EditorSpanKind::Embed
-            } else {
-                EditorSpanKind::Wikilink
-            },
-        })
-        .collect();
-    let citations = crate::citations::scan_citations(body, &code_ranges)
-        .into_iter()
-        .map(|c| EditorSpan {
-            start_byte: c.byte_offset + body_offset,
-            end_byte: c.byte_offset + body_offset + c.raw.len() as u32,
-            kind: EditorSpanKind::Citation,
-        })
-        .collect();
-    (wikilinks, citations)
+struct BodySpans {
+    wikilinks: Vec<EditorSpan>,
+    citations: Vec<EditorSpan>,
+    formulas: Vec<(u32, u32)>,
+}
+
+impl BodySpans {
+    fn of(source: &str) -> Self {
+        let body = crate::frontmatter::body_after_frontmatter(source);
+        let shift = |at: usize| (at + source.len() - body.len()) as u32;
+        let links = crate::links::BodyLinks::of(body);
+        let citations = crate::citations::scan_citations(body, &links.ranges_without_citations())
+            .into_iter()
+            .map(|c| EditorSpan {
+                start_byte: shift(c.byte_offset as usize),
+                end_byte: shift(c.byte_offset as usize + c.raw.len()),
+                kind: EditorSpanKind::Citation,
+            })
+            .collect();
+        let formulas = links
+            .formulas
+            .iter()
+            .map(|&(start, end)| (shift(start), shift(end)))
+            .collect();
+        let wikilinks = links
+            .wikilinks
+            .into_iter()
+            .map(|l| EditorSpan {
+                start_byte: shift(l.span_start),
+                end_byte: shift(l.span_end),
+                kind: if l.is_embed {
+                    EditorSpanKind::Embed
+                } else {
+                    EditorSpanKind::Wikilink
+                },
+            })
+            .collect();
+        Self {
+            wikilinks,
+            citations,
+            formulas,
+        }
+    }
 }
 
 /// Wikilink / embed spans, reused from the canonical link extractor
 /// (which already spans the full `[[` … `]]` syntax and suppresses
 /// matches inside code spans). Markdown links/images are skipped here.
 ///
-/// #388: superseded in production by [`body_link_citation_spans`] (which
+/// #388: superseded in production by [`BodySpans`] (which
 /// shares one body pass with citations); kept as the differential oracle
 /// for `consolidated_matches_reference`.
 #[cfg(test)]
@@ -1340,7 +1410,7 @@ fn wikilink_spans(source: &str) -> Vec<EditorSpan> {
 /// Citation spans, reused from the canonical citation extractor (which
 /// skips code spans). The span covers the verbatim `raw` slice.
 ///
-/// #388: superseded in production by [`body_link_citation_spans`]; kept as
+/// #388: superseded in production by [`BodySpans`]; kept as
 /// the differential oracle for `consolidated_matches_reference`.
 #[cfg(test)]
 fn citation_spans(source: &str) -> Vec<EditorSpan> {
@@ -1655,10 +1725,11 @@ fn highlight_spans_reference(source: &str) -> Vec<EditorSpan> {
     spans.extend(wikilink_spans(source));
     spans.extend(citation_spans(source));
     spans.extend(scan_tags(source));
+    let formulas = BodySpans::of(source).formulas;
     let comments = scan_comments(source, &spans);
     spans.extend(comments.iter().cloned());
     let mut resolved = resolve_overlaps(source, spans);
-    let opaque = SemanticOpaqueRanges::new(&resolved, &comments);
+    let opaque = SemanticOpaqueRanges::new(&resolved, &comments, &formulas);
     append_semantic_overlays(&mut resolved, semantic, &opaque);
     append_code_overlays(&mut resolved, code_internal_spans(source));
     resolved.sort_by_key(|s| s.start_byte);
@@ -1676,15 +1747,23 @@ fn is_semantic_overlay(span: &EditorSpan) -> bool {
 /// Retained code supplies code coverage, while full canonical comments retain
 /// their coverage across paint fragmentation. Discarded raw structure cannot
 /// influence semantic overlays after higher-priority paint rejected it.
-struct SemanticOpaqueRanges {
+///
+/// A formula suppresses the links and images that begin in it (#2308), but it
+/// is prose otherwise: a quote can hold one.
+struct SemanticOpaqueRanges<'a> {
+    formulas: &'a [(u32, u32)],
     all: Vec<(u32, u32)>,
     prose: Vec<(u32, u32)>,
 }
 
-impl SemanticOpaqueRanges {
+impl<'a> SemanticOpaqueRanges<'a> {
     // Paint may fragment comments, but their full canonical ranges must
     // still mask overlays. Only code coverage comes from retained paint.
-    fn new(retained: &[EditorSpan], full_comments: &[EditorSpan]) -> Self {
+    fn new(
+        retained: &[EditorSpan],
+        full_comments: &[EditorSpan],
+        formulas: &'a [(u32, u32)],
+    ) -> Self {
         let code = Self::merge(retained.iter().filter_map(|span| {
             matches!(
                 span.kind,
@@ -1700,7 +1779,11 @@ impl SemanticOpaqueRanges {
                 .map(|span| (span.start_byte, span.end_byte)),
         );
         let all = Self::merge(code.into_iter().chain(prose.iter().copied()));
-        Self { all, prose }
+        Self {
+            formulas,
+            all,
+            prose,
+        }
     }
 
     fn merge(ranges: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
@@ -1731,20 +1814,21 @@ impl SemanticOpaqueRanges {
         // additionally mask links whose ranges cross into them.
         Self::contains(&self.all, span.start_byte)
             || !matches!(span.kind, EditorSpanKind::BlockQuote)
-                && self
-                    .prose
-                    .get(
-                        self.prose
-                            .partition_point(|range| range.1 <= span.start_byte),
-                    )
-                    .is_some_and(|range| range.0 < span.end_byte)
+                && (Self::contains(self.formulas, span.start_byte)
+                    || self
+                        .prose
+                        .get(
+                            self.prose
+                                .partition_point(|range| range.1 <= span.start_byte),
+                        )
+                        .is_some_and(|range| range.0 < span.end_byte))
     }
 }
 
 fn append_semantic_overlays(
     resolved: &mut Vec<EditorSpan>,
     semantic: Vec<EditorSpan>,
-    opaque: &SemanticOpaqueRanges,
+    opaque: &SemanticOpaqueRanges<'_>,
 ) {
     resolved.extend(semantic.into_iter().filter(|span| !opaque.suppresses(span)));
 }
@@ -2513,6 +2597,8 @@ mod tests {
             "text\r", // becomes CRLF when joined with '\n'
             "~~~",
             "%% c %%",
+            "$$",
+            "$[[no]] [@no] [f](x)$ and [`@no`; @k]",
         ];
         let mut docs = 0usize;
         for &a in &alphabet {
@@ -2528,7 +2614,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(docs, 14 * 14 * 14);
+        assert_eq!(docs, alphabet.len().pow(3));
     }
 
     // --- Range-scoped highlighting (#379) -----------------------------
@@ -2768,6 +2854,9 @@ mod tests {
             "  ```",
             "  x\n===", // 2-col list-content line + setext underline (#5)
             "\n\t```",  // a blank + a tab fence → loose-list double-blank head (#6)
+            "$$",       // a formula block that crosses blank lines (#2308)
+            "$[[M]]$",
+            "a$ [f](x)",
         ];
         let mut checked = 0usize;
         let mut docs = Vec::new();
@@ -2786,12 +2875,63 @@ mod tests {
                 checked += 1;
             }
         }
-        // 15 + 225 + 3375 = 3615 docs; guard the loop actually ran.
-        assert_eq!(docs.len(), 3615);
+        // 18 + 324 + 5832 = 6174 docs; guard the loop actually ran.
+        assert_eq!(docs.len(), 6174);
         assert!(
             checked > 25_000,
             "expected a full per-byte sweep, ran {checked}"
         );
+    }
+
+    fn kinds_at(source: &str, text: &str) -> Vec<EditorSpanKind> {
+        let at = source.find(text).unwrap() as u32;
+        highlight_spans(source)
+            .into_iter()
+            .filter(|s| s.start_byte == at)
+            .map(|s| s.kind)
+            .collect()
+    }
+
+    /// #2308: neither paint nor the link a screen reader is told about.
+    #[test]
+    fn a_formula_holds_no_link_or_citation_span() {
+        let source = "$[f](x) ![i](y) [[M]] [@m]$ [r](x) [[L]] [@k]\n";
+        for text in ["[f](x)", "![i](y)", "[[M]]", "[@m]"] {
+            assert_eq!(kinds_at(source, text), [], "{text}");
+        }
+        assert_eq!(kinds_at(source, "[r](x)"), [EditorSpanKind::Link]);
+        assert_eq!(kinds_at(source, "[[L]]"), [EditorSpanKind::Wikilink]);
+        assert_eq!(kinds_at(source, "[@k]"), [EditorSpanKind::Citation]);
+    }
+
+    /// A `$$` block crosses blank lines, so a window inside one, or one that
+    /// opens or closes one, can't be read alone (#2308).
+    #[test]
+    fn a_window_cut_by_a_formula_block_falls_back() {
+        let source = "a [[A]]\n\n$$\nx\n\n[[M]]\n\ny\n$$\n\nb [[B]]\n";
+        for text in ["x\n", "[[M]]", "y\n$$"] {
+            let at = source.find(text).unwrap();
+            assert!(is_fallback(source, at..at), "{text:?}");
+            assert_ranged_matches_whole(source, at..at);
+        }
+        // Next to it, and between two of them, the window is enough.
+        let source = format!("{source}\n{source}");
+        for (at, _) in source
+            .match_indices("[[A]]")
+            .chain(source.match_indices("[[B]]"))
+        {
+            assert!(!is_fallback(&source, at..at), "{at}");
+            assert_ranged_matches_whole(&source, at..at);
+        }
+    }
+
+    /// Without a link or citation there is nothing a formula could hide.
+    #[test]
+    fn a_window_of_prose_in_a_formula_block_does_not_fall_back() {
+        let source = "$$\nx\n\nplain\n\ny\n$$\n";
+        let at = source.find("plain").unwrap();
+        assert!(!is_fallback(source, at..at));
+        assert_ranged_matches_whole(source, at..at);
     }
 
     #[test]
@@ -2948,6 +3088,14 @@ mod range_proptests {
             Just("%% a comment %%".to_string()),
             Just("%%".to_string()),
             Just("a #tag and **bold**".to_string()),
+            // Formulas: a `$$` block crosses blank lines, a stray `$$` pairs
+            // with one far away, and a `$` ends with its line (#2308).
+            Just("$$".to_string()),
+            Just("$$ [[M]] [@m] $$".to_string()),
+            Just("stray $$ here [[K]]".to_string()),
+            Just("$[[M]]$ and $x$ [f](y) $".to_string()),
+            Just("[[a$b]] [@k] c$".to_string()),
+            Just("> $$".to_string()),
             Just("    indented line".to_string()),
             Just("    [[L]] indented".to_string()),
             Just("\ttab indented".to_string()),
@@ -3069,6 +3217,9 @@ mod range_proptests {
             Just("- item\n".to_string()),
             Just("    indented\n".to_string()),
             Just("> quote\n".to_string()),
+            Just("$".to_string()),
+            Just("$$".to_string()),
+            Just("$$\n".to_string()),
             Just("[[L]] and [@k]".to_string()),
         ]
     }
@@ -4404,6 +4555,72 @@ mod redteam_reconvergence {
         ) {
             let edits: Vec<(usize, usize, String)> = edits.into_iter().collect();
             assert_buffer_matches_stateless(&seed, &edits, &[0, 20, 40, 60, 80, 100])?;
+        }
+    }
+
+    /// A `$`-dense line: single and double marks, alone, in links and in code,
+    /// next to blank lines that a formula block can cross (#2308).
+    fn dollar_dense_line() -> impl Strategy<Value = String> {
+        prop_oneof![
+            5 => Just("".to_string()),
+            4 => Just("$$".to_string()),
+            2 => Just("$$$".to_string()),
+            2 => Just("$$ x $$ [[A]]".to_string()),
+            2 => Just("stray $$ [[B]]".to_string()),
+            2 => Just("$[[C]]$ [f](x) $".to_string()),
+            2 => Just("[[a$b]] and [c](d$e)".to_string()),
+            2 => Just("`$$` [@k] \\$$".to_string()),
+            3 => Just("prose [[L]] and [@k]".to_string()),
+            2 => Just("<https://e.org/a> plain".to_string()),
+            2 => Just("plain".to_string()),
+            1 => Just("```".to_string()),
+            1 => Just("- item".to_string()),
+            1 => Just("  $$".to_string()),
+            1 => Just("---".to_string()),
+        ]
+    }
+
+    fn dollar_dense_source() -> impl Strategy<Value = String> {
+        proptest::collection::vec(dollar_dense_line(), 0..16).prop_map(|lines| {
+            let mut s = lines.join("\n");
+            s.push('\n');
+            s
+        })
+    }
+
+    fn dollar_dense_ins() -> impl Strategy<Value = String> {
+        prop_oneof![
+            Just(String::new()),
+            Just("$".to_string()),
+            Just("$$".to_string()),
+            Just("\n\n$$\n".to_string()),
+            Just("é$".to_string()),
+            Just("[[N]]".to_string()),
+            Just("x".to_string()),
+            Just("\n".to_string()),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(200))]
+
+        /// #2308: the cached `$$` positions keep up with every edit, and a
+        /// window next to a formula block shows what the whole note shows.
+        #[test]
+        fn dollar_dense_buffer_matches_the_whole_note(
+            seed in dollar_dense_source(),
+            edits in prop::collection::vec((0usize..=100, 0usize..4, dollar_dense_ins()), 1..8),
+        ) {
+            assert_buffer_matches_stateless(&seed, &edits, &[0, 20, 40, 60, 80, 100])?;
+            for at in (0..=seed.len()).filter(|&at| seed.is_char_boundary(at)) {
+                let ranged = highlight_spans_in_range(&seed, at..at);
+                let (from, to) = (ranged.applied_range.start, ranged.applied_range.end);
+                let whole: Vec<_> = highlight_spans(&seed)
+                    .into_iter()
+                    .filter(|s| s.start_byte as usize >= from && s.end_byte as usize <= to)
+                    .collect();
+                prop_assert_eq!(ranged.spans, whole, "at {} in {:?}", at, seed);
+            }
         }
     }
 

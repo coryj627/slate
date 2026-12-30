@@ -490,7 +490,7 @@ pub(crate) fn excluded_byte_ranges(source: &str) -> Vec<(usize, usize)> {
 /// Assumes `ranges` is already sorted by start. Returns a new vec
 /// because the merge mutates in-place into an output buffer rather
 /// than working over the input.
-fn coalesce_ranges(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+pub(crate) fn coalesce_ranges(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
     for (start, end) in ranges {
         match out.last_mut() {

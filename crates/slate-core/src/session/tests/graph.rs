@@ -268,6 +268,40 @@ fn folder_move_replays_every_contained_file() {
     assert_matches_rebuild(&session, "rename_folder replay");
 }
 
+/// A note read again in the scan that prunes its target's old row had its
+/// links resolved before the prune, to a file that was gone by then. The
+/// scan resolves them again at its tail: to where the target is now, or to
+/// nothing. A note the scan did not read again keeps its links (rule 1a).
+#[test]
+fn a_note_read_again_does_not_link_to_a_row_the_same_scan_prunes() {
+    let (tmp, session) = make_vault(|p| {
+        p.write_file("a.md", b"[[moved]] [[gone]]").unwrap();
+        p.write_file("still.md", b"[[gone]]").unwrap();
+        p.write_file("old/moved.md", b"").unwrap();
+        p.write_file("old/gone.md", b"").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let _ = built_nodes(&session);
+
+    std::fs::create_dir(tmp.path().join("new")).unwrap();
+    std::fs::rename(
+        tmp.path().join("old/moved.md"),
+        tmp.path().join("new/moved.md"),
+    )
+    .unwrap();
+    std::fs::remove_file(tmp.path().join("old/gone.md")).unwrap();
+    std::fs::write(tmp.path().join("a.md"), "Edited: [[moved]] [[gone]]").unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    let targets = |path: &str| -> Vec<Option<String>> {
+        let links = session.outgoing_links(path).unwrap();
+        links.into_iter().map(|link| link.target_path).collect()
+    };
+    assert_eq!(targets("a.md"), [Some("new/moved.md".to_string()), None]);
+    assert_eq!(targets("still.md"), [Some("old/gone.md".to_string())]);
+    assert_matches_rebuild(&session, "a scan that reads a source and prunes its target");
+}
+
 #[test]
 fn delete_leaves_dangling_inbound_as_per_row_ghosts() {
     // Rule 1a: deleting b.md leaves a.md's rows resolved-but-dangling
