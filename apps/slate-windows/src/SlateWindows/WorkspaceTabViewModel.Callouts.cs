@@ -240,19 +240,22 @@ internal sealed partial class WorkspaceTabViewModel
     /// <summary>Plan 47 CB-46 46-73 (#1955): pairs the callouts left over on
     /// each side with the same type and marker. First the pairs whose titles
     /// are close (<see cref="TitlesAreClose"/>), the most alike first; of
-    /// pairs as alike, one whose bodies are the same first, then one whose old
-    /// callout's body no leftover without a close title has, then in order.
-    /// The body only breaks that tie, this change's own rule and not the
-    /// owner's: ranked above closeness it would give the fold to a title
-    /// further away, as when "Meeting notes" is retitled "Meeting notes,
-    /// Monday" and its body edited while a copy titled "Meeting minutes"
-    /// keeps the old body. The second key leaves an old callout to the
-    /// leftover that only its body can pair: "Meeting notes" is retitled
-    /// "Standup" with its body kept while "Meeting minutes" is replaced by
-    /// "Meeting agenda", as close to both, so "Meeting agenda" takes "Meeting
-    /// minutes" and "Standup" keeps the fold. Then, the owner's call on
-    /// 2026-12-28, a callout still left over takes a fold only from one
-    /// whose body is the same, in order, past
+    /// pairs as alike, one whose bodies are the same first. Each tier of pairs
+    /// as alike and as same is walked twice: the first walk takes only a pair
+    /// that leaves at least as many untaken old callouts with the old
+    /// callout's body as there are leftovers without a close title that hold
+    /// it, and the second takes the rest, in order; when a tier cannot leave
+    /// every such leftover its body, order decides. The body only orders
+    /// pairs within a tier, this change's own rule and not the owner's:
+    /// ranked above closeness it would give the fold to a title further away,
+    /// as when "Meeting notes" is retitled "Meeting notes, Monday" and its
+    /// body edited while a copy titled "Meeting minutes" keeps the old body.
+    /// The count leaves old callouts to the leftovers that only their body
+    /// can pair: "Meeting notes" is retitled "Standup" with its body kept
+    /// while "Meeting minutes" is replaced by "Meeting agenda", as close to
+    /// both, so "Meeting agenda" takes "Meeting minutes" and "Standup" keeps
+    /// the fold. Then, the owner's call on 2026-12-28, a callout still left
+    /// over takes a fold only from one whose body is the same, in order, past
     /// <see cref="TitleComparisonBound"/> too. Otherwise it is new and starts
     /// at its marker, and the callout it would have continued keeps its fold
     /// among those dropped (<see cref="CommitCallouts"/>), for when it is put
@@ -301,32 +304,67 @@ internal sealed partial class WorkspaceTabViewModel
                         }
                     }
                 }
-                // An old callout whose body a leftover with no close title has
-                // is that leftover's only way to a fold (the body pass below),
-                // so of pairs that tie on both keys above, one that does not
-                // take it goes first.
-                var wanted = new bool[olds.Count];
-                for (int was = 0; was < olds.Count; was++)
-                {
-                    for (int now = 0; now < news.Count && !wanted[was]; now++)
-                    {
-                        wanted[was] = !hasClose[now] && SameBody(bodies[news[now]], shownBodies[olds[was]]);
-                    }
-                }
                 close.Sort((a, b) => a.Alike != b.Alike
                     ? b.Alike.CompareTo(a.Alike)
                     : a.Same != b.Same
                         ? b.Same.CompareTo(a.Same)
-                        : wanted[a.Was] != wanted[b.Was]
-                            ? wanted[a.Was].CompareTo(wanted[b.Was])
-                            : a.Now != b.Now ? a.Now.CompareTo(b.Now) : a.Was.CompareTo(b.Was));
-                foreach ((int Alike, bool Same, int Now, int Was) pair in close)
+                        : a.Now != b.Now ? a.Now.CompareTo(b.Now) : a.Was.CompareTo(b.Was));
+                // A leftover with no close title reaches a fold only by the
+                // body pass below. For each body, demand counts those leftovers
+                // that hold it and supply the untaken old callouts that hold it.
+                // Each tier of pairs as alike and as same is walked twice: the
+                // first walk takes a pair only if the old callout's body keeps
+                // at least as much supply as demand once it is taken, the
+                // second takes what is left, in order. Supply drops as old
+                // callouts are taken, in both walks.
+                var demand = new Dictionary<string, int>(StringComparer.Ordinal);
+                for (int now = 0; now < news.Count; now++)
                 {
-                    if (identities[news[pair.Now]] == 0 && !taken[pair.Was])
+                    if (!hasClose[now] && bodies[news[now]] is { } needed)
                     {
-                        identities[news[pair.Now]] = _calloutsShown.Identities[olds[pair.Was]];
-                        taken[pair.Was] = true;
+                        demand[needed] = demand.GetValueOrDefault(needed) + 1;
                     }
+                }
+                var supply = new Dictionary<string, int>(StringComparer.Ordinal);
+                for (int was = 0; was < olds.Count; was++)
+                {
+                    if (shownBodies[olds[was]] is { } held)
+                    {
+                        supply[held] = supply.GetValueOrDefault(held) + 1;
+                    }
+                }
+                int tier = 0;
+                while (tier < close.Count)
+                {
+                    int next = tier + 1;
+                    while (next < close.Count
+                        && close[next].Alike == close[tier].Alike
+                        && close[next].Same == close[tier].Same)
+                    {
+                        next++;
+                    }
+                    for (int walk = 0; walk < 2; walk++)
+                    {
+                        for (int at = tier; at < next; at++)
+                        {
+                            (int Alike, bool Same, int Now, int Was) pair = close[at];
+                            string? wasBody = shownBodies[olds[pair.Was]];
+                            if (identities[news[pair.Now]] != 0
+                                || taken[pair.Was]
+                                || (walk == 0 && wasBody is not null
+                                    && supply[wasBody] - 1 < demand.GetValueOrDefault(wasBody)))
+                            {
+                                continue;
+                            }
+                            identities[news[pair.Now]] = _calloutsShown.Identities[olds[pair.Was]];
+                            taken[pair.Was] = true;
+                            if (wasBody is not null)
+                            {
+                                supply[wasBody]--;
+                            }
+                        }
+                    }
+                    tier = next;
                 }
             }
             var sameBody = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
