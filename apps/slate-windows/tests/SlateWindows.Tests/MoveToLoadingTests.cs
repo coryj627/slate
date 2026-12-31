@@ -80,7 +80,8 @@ public sealed class MoveToLoadingTests
         rig.Sidebar.MoveToOwnsModal = () => false;
         picker.ActivateCommand.Execute(picker.Rows.First());
         Assert.True(File.Exists(Path.Combine(rig.Root, "a.md")));
-        Assert.Single(rig.Announcements, item => Render(item).StartsWith("Could not load destination", StringComparison.Ordinal));
+        A11yEvent failed = Assert.Single(rig.Announcements, item => Render(item).StartsWith("Could not load destination", StringComparison.Ordinal));
+        Assert.Equal(A11yPriority.Medium, SlateUniffiMethods.A11yRender(failed).Priority);
         Assert.Single(rig.Announcements, item => Render(item) == "Destination folders loaded.");
     }
 

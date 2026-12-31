@@ -14,7 +14,7 @@ namespace SlateWindows.Tests;
 /// <c>vault_error_detail</c> for a vault error), never the binding's field
 /// dump (<c>@message=…</c>, <c>@path=…, @reason=…</c>). One fact per vault
 /// site, each driving a real core refusal there and asserting the exact
-/// status line and the one High announcement (or the canvas or graph event's
+/// status line and the one Medium announcement (or the canvas or graph event's
 /// text), and no field token. The oracles are literals where core's text is
 /// fixed and locale-free; for an operating-system error (<c>Io</c>) the
 /// oracle is the lead and core's detail of the same call made directly.
@@ -114,7 +114,7 @@ public sealed class FilesSidebarFailureDetailTests
         A11yEvent.Canvas said = Assert.Single(rig.Spoken.OfType<A11yEvent.Canvas>());
         Assert.Equal(new CanvasA11yEvent.CanvasActionFailed(CanvasFailedAction.NewCanvas, detail), said.Event);
         Assert.Equal(A11yPriority.High, SlateUniffiMethods.A11yRender(said).Priority);
-        Assert.DoesNotContain(rig.Spoken.OfType<A11yEvent.HostComposed>(), item => item.Priority == A11yPriority.High);
+        Assert.DoesNotContain(rig.Spoken.OfType<A11yEvent.HostComposed>(), item => item.Text.Contains(detail, StringComparison.Ordinal));
         Assert.DoesNotMatch(FieldToken, rig.Sidebar.Status);
     }
 
@@ -138,7 +138,10 @@ public sealed class FilesSidebarFailureDetailTests
         await rig.Settle();
         rig.Sidebar.TrashStagedForTesting = null;
 
-        rig.AssertReported("Delete failed: Files changed or Trash confirmation expired. Request deletion again");
+        // Said as the keys leave the trash's Cancel, so it keeps High (#2063).
+        rig.AssertReported(
+            "Delete failed: Files changed or Trash confirmation expired. Request deletion again",
+            A11yPriority.High);
     }
 
     /// <summary>Create folder note: the note's name was taken on disk after
@@ -264,7 +267,10 @@ public sealed class FilesSidebarFailureDetailTests
         await rig.Settle();
         rig.Sidebar.TrashStagedForTesting = null;
 
-        rig.AssertReported("Trash failed: Files changed or Trash confirmation expired. Request deletion again");
+        // Said as the keys leave the trash's Cancel, so it keeps High (#2063).
+        rig.AssertReported(
+            "Trash failed: Files changed or Trash confirmation expired. Request deletion again",
+            A11yPriority.High);
     }
 
     /// <summary>The dual pane's folder listing: a directory row whose path
@@ -520,7 +526,7 @@ public sealed class FilesSidebarFailureDetailTests
     /// <summary>A Markdown file core makes no wikilink for (here, the note left
     /// the disk after the scan, so core's lookup finds no link) keeps Copy link
     /// available, and the command says why it copied nothing, in the Mac's
-    /// sentence (AppState.swift's copy wikilink), once at High.</summary>
+    /// sentence (AppState.swift's copy wikilink), once at Medium.</summary>
     [Fact]
     public async Task CopyLinkOnAMarkdownFileCoreMakesNoLinkForSaysWhy()
     {
@@ -559,7 +565,7 @@ public sealed class FilesSidebarFailureDetailTests
 
         Assert.Equal(link, Assert.Single(rig.Copied));
         Assert.Equal($"Copied wikilink for {rig.Node("a.md").DisplayName}.", rig.Sidebar.Status);
-        Assert.DoesNotContain(rig.Spoken.OfType<A11yEvent.HostComposed>(), item => item.Priority == A11yPriority.High);
+        Assert.DoesNotContain(rig.Spoken.OfType<A11yEvent.HostComposed>(), item => item.Text.StartsWith("Could not", StringComparison.Ordinal));
     }
 
     /// <summary>The diff red team's major 1 and minor 7: a date-group header
@@ -780,13 +786,16 @@ public sealed class FilesSidebarFailureDetailTests
         public void Write(string relative, string text) => new VaultFiles(Root).Write(relative, text);
 
         /// <summary>The status line says <paramref name="sentence"/>, and so
-        /// does the one High announcement, with no binding field token.</summary>
-        public void AssertReported(string sentence)
+        /// does its one announcement, at Medium, with no host line at High and no binding field token.</summary>
+        public void AssertReported(string sentence, A11yPriority priority = A11yPriority.Medium)
         {
             Assert.Equal(sentence, Sidebar.Status);
             A11yEvent.HostComposed said = Assert.Single(
-                Spoken.OfType<A11yEvent.HostComposed>(), item => item.Priority == A11yPriority.High);
-            Assert.Equal(sentence, said.Text);
+                Spoken.OfType<A11yEvent.HostComposed>(), item => item.Text == sentence);
+            Assert.Equal(priority, said.Priority);
+            Assert.DoesNotContain(
+                Spoken.OfType<A11yEvent.HostComposed>(),
+                item => item.Priority == A11yPriority.High && !ReferenceEquals(item, said));
             Assert.DoesNotMatch(FieldToken, Sidebar.Status);
         }
 

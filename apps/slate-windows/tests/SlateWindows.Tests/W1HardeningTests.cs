@@ -1515,7 +1515,8 @@ public sealed class W1SidebarHardeningTests
         await sidebar.ImportCompletion.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal("Could not choose import sources.", sidebar.Status);
-        Assert.Contains(announcements, item => item is A11yEvent.HostComposed);
+        A11yEvent.HostComposed said = Assert.Single(announcements.OfType<A11yEvent.HostComposed>());
+        Assert.Equal(A11yPriority.Medium, said.Priority);
         Assert.All(
             announcements,
             item => Assert.DoesNotContain(
@@ -1546,7 +1547,9 @@ public sealed class W1SidebarHardeningTests
             await sidebar.ImportCompletion.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.Equal("Could not import the selected items.", sidebar.Status);
-            Assert.Contains(announcements, item => item is A11yEvent.HostComposed);
+            // Said as the keys leave the import's Cancel, so it keeps High (#2063).
+            A11yEvent.HostComposed said = Assert.Single(announcements.OfType<A11yEvent.HostComposed>());
+            Assert.Equal(A11yPriority.High, said.Priority);
             Assert.All(
                 announcements,
                 item => Assert.DoesNotContain(

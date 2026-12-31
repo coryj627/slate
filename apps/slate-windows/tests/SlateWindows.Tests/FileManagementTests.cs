@@ -74,7 +74,7 @@ public sealed class FileManagementTests
     }
 
     /// <summary>Plan 47 CB-13: a refused rename says core's detail for the
-    /// error (<c>vault_error_detail</c>), once, at High. The binding's own
+    /// error (<c>vault_error_detail</c>), once, at Medium. The binding's own
     /// rendering of the error's fields ("@path=taken.md") is never the
     /// sentence (#1890's class, at this one site).</summary>
     [Fact]
@@ -98,7 +98,7 @@ public sealed class FileManagementTests
         A11yEvent.HostComposed spoken =
             Assert.Single(announced.OfType<A11yEvent.HostComposed>());
         Assert.Equal(sentence, spoken.Text);
-        Assert.Equal(A11yPriority.High, spoken.Priority);
+        Assert.Equal(A11yPriority.Medium, spoken.Priority);
     }
 
     /// <summary>Plan 47 CB-13 (#1727, CD7), the Windows twin of core's
@@ -148,7 +148,7 @@ public sealed class FileManagementTests
         A11yEvent.HostComposed[] composed = [.. announced.OfType<A11yEvent.HostComposed>()];
         A11yEvent.HostComposed spoken = Assert.Single(composed);
         Assert.Equal(sentence, spoken.Text);
-        Assert.Equal(A11yPriority.High, spoken.Priority);
+        Assert.Equal(A11yPriority.Medium, spoken.Priority);
         Assert.DoesNotContain(
             composed, item => item.Text.StartsWith("Renamed", StringComparison.Ordinal));
         Assert.Empty(retargets);
@@ -1516,7 +1516,7 @@ public sealed class FileManagementTests
 
     /// <summary>A rewrite that never reached disk is a failure the reader
     /// can inspect: the success sentence keeps it in Status with the
-    /// affected path, and speech gets the High warning. Plan 47 CB-46
+    /// affected path, and speech gets the warning at Medium. Plan 47 CB-46
     /// (#1955 comment 6978967335 A13): the fault is the one before the
     /// write, so the linker's bytes are untouched and the failure is
     /// real.</summary>
@@ -1551,17 +1551,17 @@ public sealed class FileManagementTests
 
         // Codex round 1: the success sentence must not bury the
         // failure. The FINAL Status carries both halves with the
-        // affected path inspectable, while speech got the High
+        // affected path inspectable, while speech got the Medium
         // warning plus the sentence.
         Assert.Equal(
             "See [[a]].\n", File.ReadAllText(Path.Combine(fixture.Root, "a13-pre-linker.md")));
         Assert.StartsWith("Renamed a.md to b.md.", rig.Sidebar.Status, StringComparison.Ordinal);
         Assert.Contains("could not be updated", rig.Sidebar.Status, StringComparison.Ordinal);
         Assert.Contains("a13-pre-linker.md", rig.Sidebar.Status, StringComparison.Ordinal);
-        Assert.Contains(
-            "Links in 1 note could not be updated.",
-            announced.OfType<A11yEvent.HostComposed>()
-                .Select(item => SlateUniffiMethods.A11yRender(item).Text));
+        A11yEvent.HostComposed warning = Assert.Single(
+            announced.OfType<A11yEvent.HostComposed>(),
+            item => SlateUniffiMethods.A11yRender(item).Text == "Links in 1 note could not be updated.");
+        Assert.Equal(A11yPriority.Medium, warning.Priority);
     }
 
     /// <summary>Plan 47 CB-46 (#1955 comment 6978967335 A13): a rewrite that

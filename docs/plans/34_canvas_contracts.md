@@ -3300,7 +3300,9 @@ A14 defect).** §B filed it: a delivery to `LastActivatedNode` when the
 selection has since moved elsewhere reached `SelectNode` and narrated a
 `CanvasMovedTo` on top of the row the screen reader was already reading.
 Both projections now run the whole delivery inside their sync guard and
-seat the shared selection through `SeatSelectionSilently`.
+seat the shared selection through `SeatLandingSilently`, a landing's seat,
+which writes the selected intent without moving its revision (plan 47
+CB-46, #1955).
 `AFocusDeliveryToANodeOtherThanTheSelectionDoesNotDouble` drives BOTH
 projections with the premise established (the landing node really does
 differ from the selection) and asserts the funnel posted nothing.
@@ -19478,62 +19480,62 @@ not keyed is not claimed as keyed.
 
 | Id | Head | Recorded |
 |---|---|---|
-| CD-1 | No standalone overlap events. | Recorded divergences, line 14412 |
-| CD-2 | `CanvasFilterCount` carries `matched` only. | Recorded divergences, line 14423 |
-| CD-3 | `CanvasLoadedDegraded` is an announcement Windows and mac both gain. | Recorded divergences, line 14430 |
-| CD-4 | Group entry speaks the group's CHILD count. | Recorded divergences, line 14447 |
-| CD-5 | Where-am-I has ONE filter spelling. | Recorded divergences, line 14455 |
-| CD-6 | Core's thousands grouping wins over `CountCopy`. | Recorded divergences, line 14466 |
-| CD-7 | The connection-delete sentence no longer lower-cases the author's words. | Recorded divergences, line 14477 |
-| CD-8 | The chord parameter is the one recorded platform difference in the corpus. | Recorded divergences, line 14489 |
-| CD-9 | `towardOther` is dropped. | Recorded divergences, line 14496 |
-| CD-10 | Families are typed nested enums, not one variant per sentence. | Recorded divergences, line 14506 |
-| CD-11 | Names that differ from the spec's indicative list. | Recorded divergences, line 14523 |
-| CD-12 | The family nests under one top-level variant | Recorded divergences, line 14534 |
-| CD-13 | `CanvasTracePathEnd` speaks the count of the titles it just listed. | Recorded divergences, line 14554 |
-| CD-14 | The outline's connection ROW now reads the traversal sentence. | Recorded divergences, line 14574 |
-| CD-15 | Four templates stop hardcoding the plural. | Recorded divergences, line 14598 |
-| CD-16 | `canvas_auto_sides` takes rects, not node ids | Recorded divergences, line 14633 |
-| CD-17 | `canvas_constants()` and `canvas_new_id()` are free functions | Recorded divergences, line 14644 |
-| CD-18 | Equal-area containment ties resolve to the LATER document order. | Recorded divergences, line 14652 |
-| CD-19 | `describe_relative`'s tie-break is pinned where mac's was undefined. | Recorded divergences, line 14663 |
-| CD-20 | `speakable_name` ordinals renumber on delete | Recorded divergences, line 14672 |
-| CD-21 | `place_inside_group`'s fallback fires on SIZE, not on childlessness. | Recorded divergences, line 14686 |
-| CD-22 | Case handling and whitespace trimming are Rust's, not Foundation's — and not case folding either. | Recorded divergences, line 14702 |
-| CD-23 | `speakable_name` is exposed on four records; which surface SPEAKS it stays the host's. | Recorded divergences, line 14737 |
-| CD-24 | `canvas_group_rect_around` returns `Option`. | Recorded divergences, line 14761 |
-| CD-25 | the inside-group search is a column-major LATTICE, not a ring. | Recorded divergences, line 14767 |
-| CD-26 | `count_noun` is an FFI export, because CD-6's other half is a host string. | Recorded divergences, line 14787 |
-| CD-27 | Duplicate's group expansion answers from the tree, not from "centre inside a picked group". | Recorded divergences, line 14817 |
-| CD-28 | `CanvasOpenInfo.degraded` is the PARSE-ERROR state, not the "unsupported items" banner. | Recorded divergences, line 14848 |
-| CD-29 | The degraded announcement is once per DOCUMENT on Windows and once per CONTAINER on mac. | Recorded divergences, line 14865 |
-| CD-30 | The outline row's Name spells `speakable_name`; mac's spells `title`. | Recorded divergences, line 14877; **closed on mac** by #1168 (plan 43 PR 2): mac's outline row Name spells `speakable_name` too |
-| CD-31 | The surface view is a code-built `UserControl`, not a `.xaml(.cs)` pair. | Recorded divergences, line 14893 |
-| CD-32 | A retarget re-keys the registry; it does not mutate the document's path. | Recorded divergences, line 14905 |
-| CD-33 | The Windows outline NESTS; mac's is flat with indentation. | Recorded divergences, line 14921 |
-| CD-34 | `CanvasPhrase.CardReference` capitalises with .NET's SIMPLE mapping where core uses Rust's FULL one. | Recorded divergences, line 14936 |
-| CD-35 | The canvas link card has no confirmation step, and neither does the policy it reuses. | Recorded divergences, line 14969 |
-| CD-36 | The media activation hint is corrected on Windows; mac's is stale. | Recorded divergences, line 14992; **closed on mac** by #1170 (plan 43 PR 2): mac's image hint is Windows' sentence, "Opens the media file in its default app." |
-| CD-37 | The empty canvas renders `CanvasStatus{Empty}`, not `CanvasEmptyOnboarding`. | Recorded divergences, line 15005 |
-| CD-38 | Windows will not shell-execute a non-media file card; mac will | Recorded divergences, line 15021; **closed on mac** by #1169 (plan 43 PR 2): mac opens a non-Markdown file card only when core classifies it as media, and refuses the rest with `CanvasBlocked/FileTypeNotOpenable`, never reaching the opener |
-| CD-39 | The canvas table's ordinal columns sort differently from mac's on a mixed-normalization vault | Recorded divergences, line 15324 |
-| CD-40 | Focus delivery seats the shared selection SILENTLY; "lands focus only" is not reachable. | Recorded divergences, line 15359 |
-| CD-41 | M4 does not cancel on a shell overlay; t0 §2 M4's palette clause is superseded. | Recorded divergences, line 15392 |
-| CD-42 | The filter's visible summary is mac's sentence, not t0's spoken one. | Recorded divergences, line 15420 |
-| CD-43 | Clear Filter always answers; mac stays silent when nothing is filtered. | Recorded divergences, line 15429 |
-| CD-44 | `nextCard` the CHORD and `nextCard` the COMMAND visit different rows, deliberately. | Recorded divergences, line 15447 |
-| CD-45 | A survivor whose containing group was filtered out is promoted to a ROOT; the intermediate "nests under a surviving GRANDparent" case cannot… | Recorded divergences, line 15463 |
-| CD-46 | Next/previous card route through the read mapping; mac returns silently outside `.ready`. | Recorded divergences, line 15542 |
-| CD-47 | Escape inside the Where-am-I panel is the PANEL's, not the ladder's; t0 §2 M5 has no clause for a focused transient region. | Recorded divergences, line 15583 |
-| CD-48 | Right/Left FOLLOW unconditionally; the spec's "as mac does" premise was false. | Recorded divergences, line 15641 |
+| CD-1 | No standalone overlap events. | Recorded divergences, line 14414 |
+| CD-2 | `CanvasFilterCount` carries `matched` only. | Recorded divergences, line 14425 |
+| CD-3 | `CanvasLoadedDegraded` is an announcement Windows and mac both gain. | Recorded divergences, line 14432 |
+| CD-4 | Group entry speaks the group's CHILD count. | Recorded divergences, line 14449 |
+| CD-5 | Where-am-I has ONE filter spelling. | Recorded divergences, line 14457 |
+| CD-6 | Core's thousands grouping wins over `CountCopy`. | Recorded divergences, line 14468 |
+| CD-7 | The connection-delete sentence no longer lower-cases the author's words. | Recorded divergences, line 14479 |
+| CD-8 | The chord parameter is the one recorded platform difference in the corpus. | Recorded divergences, line 14491 |
+| CD-9 | `towardOther` is dropped. | Recorded divergences, line 14498 |
+| CD-10 | Families are typed nested enums, not one variant per sentence. | Recorded divergences, line 14508 |
+| CD-11 | Names that differ from the spec's indicative list. | Recorded divergences, line 14525 |
+| CD-12 | The family nests under one top-level variant | Recorded divergences, line 14536 |
+| CD-13 | `CanvasTracePathEnd` speaks the count of the titles it just listed. | Recorded divergences, line 14556 |
+| CD-14 | The outline's connection ROW now reads the traversal sentence. | Recorded divergences, line 14576 |
+| CD-15 | Four templates stop hardcoding the plural. | Recorded divergences, line 14600 |
+| CD-16 | `canvas_auto_sides` takes rects, not node ids | Recorded divergences, line 14635 |
+| CD-17 | `canvas_constants()` and `canvas_new_id()` are free functions | Recorded divergences, line 14646 |
+| CD-18 | Equal-area containment ties resolve to the LATER document order. | Recorded divergences, line 14654 |
+| CD-19 | `describe_relative`'s tie-break is pinned where mac's was undefined. | Recorded divergences, line 14665 |
+| CD-20 | `speakable_name` ordinals renumber on delete | Recorded divergences, line 14674 |
+| CD-21 | `place_inside_group`'s fallback fires on SIZE, not on childlessness. | Recorded divergences, line 14688 |
+| CD-22 | Case handling and whitespace trimming are Rust's, not Foundation's — and not case folding either. | Recorded divergences, line 14704 |
+| CD-23 | `speakable_name` is exposed on four records; which surface SPEAKS it stays the host's. | Recorded divergences, line 14739 |
+| CD-24 | `canvas_group_rect_around` returns `Option`. | Recorded divergences, line 14763 |
+| CD-25 | the inside-group search is a column-major LATTICE, not a ring. | Recorded divergences, line 14769 |
+| CD-26 | `count_noun` is an FFI export, because CD-6's other half is a host string. | Recorded divergences, line 14789 |
+| CD-27 | Duplicate's group expansion answers from the tree, not from "centre inside a picked group". | Recorded divergences, line 14819 |
+| CD-28 | `CanvasOpenInfo.degraded` is the PARSE-ERROR state, not the "unsupported items" banner. | Recorded divergences, line 14850 |
+| CD-29 | The degraded announcement is once per DOCUMENT on Windows and once per CONTAINER on mac. | Recorded divergences, line 14867 |
+| CD-30 | The outline row's Name spells `speakable_name`; mac's spells `title`. | Recorded divergences, line 14879; **closed on mac** by #1168 (plan 43 PR 2): mac's outline row Name spells `speakable_name` too |
+| CD-31 | The surface view is a code-built `UserControl`, not a `.xaml(.cs)` pair. | Recorded divergences, line 14895 |
+| CD-32 | A retarget re-keys the registry; it does not mutate the document's path. | Recorded divergences, line 14907 |
+| CD-33 | The Windows outline NESTS; mac's is flat with indentation. | Recorded divergences, line 14923 |
+| CD-34 | `CanvasPhrase.CardReference` capitalises with .NET's SIMPLE mapping where core uses Rust's FULL one. | Recorded divergences, line 14938 |
+| CD-35 | The canvas link card has no confirmation step, and neither does the policy it reuses. | Recorded divergences, line 14971 |
+| CD-36 | The media activation hint is corrected on Windows; mac's is stale. | Recorded divergences, line 14994; **closed on mac** by #1170 (plan 43 PR 2): mac's image hint is Windows' sentence, "Opens the media file in its default app." |
+| CD-37 | The empty canvas renders `CanvasStatus{Empty}`, not `CanvasEmptyOnboarding`. | Recorded divergences, line 15007 |
+| CD-38 | Windows will not shell-execute a non-media file card; mac will | Recorded divergences, line 15023; **closed on mac** by #1169 (plan 43 PR 2): mac opens a non-Markdown file card only when core classifies it as media, and refuses the rest with `CanvasBlocked/FileTypeNotOpenable`, never reaching the opener |
+| CD-39 | The canvas table's ordinal columns sort differently from mac's on a mixed-normalization vault | Recorded divergences, line 15326 |
+| CD-40 | Focus delivery seats the shared selection SILENTLY; "lands focus only" is not reachable. | Recorded divergences, line 15361 |
+| CD-41 | M4 does not cancel on a shell overlay; t0 §2 M4's palette clause is superseded. | Recorded divergences, line 15394 |
+| CD-42 | The filter's visible summary is mac's sentence, not t0's spoken one. | Recorded divergences, line 15422 |
+| CD-43 | Clear Filter always answers; mac stays silent when nothing is filtered. | Recorded divergences, line 15431 |
+| CD-44 | `nextCard` the CHORD and `nextCard` the COMMAND visit different rows, deliberately. | Recorded divergences, line 15449 |
+| CD-45 | A survivor whose containing group was filtered out is promoted to a ROOT; the intermediate "nests under a surviving GRANDparent" case cannot… | Recorded divergences, line 15465 |
+| CD-46 | Next/previous card route through the read mapping; mac returns silently outside `.ready`. | Recorded divergences, line 15544 |
+| CD-47 | Escape inside the Where-am-I panel is the PANEL's, not the ladder's; t0 §2 M5 has no clause for a focused transient region. | Recorded divergences, line 15585 |
+| CD-48 | Right/Left FOLLOW unconditionally; the spec's "as mac does" premise was false. | Recorded divergences, line 15643 |
 
 | Id | Head | Recorded |
 |---|---|---|
-| CR-1 | uniffi's 256-variant enum cap: pressure resolved, and the pattern is set. | Accepted risks, line 15681 |
-| CR-2 | `a11y.rs` is now 5,291 lines | Accepted risks, line 15693 |
-| CR-3 | Two shipped strings have English defects and were migrated verbatim. | Accepted risks, line 15700 |
-| CR-4 | `CanvasModeCancelled` and `CanvasModeEndedWithoutEffect` admit combinations no host produces | Accepted risks, line 15709 |
-| CR-5 | The residue count is unchanged by 0a-1; 0a-2 lowers it. | Accepted risks, line 15715 |
+| CR-1 | uniffi's 256-variant enum cap: pressure resolved, and the pattern is set. | Accepted risks, line 15683 |
+| CR-2 | `a11y.rs` is now 5,291 lines | Accepted risks, line 15695 |
+| CR-3 | Two shipped strings have English defects and were migrated verbatim. | Accepted risks, line 15702 |
+| CR-4 | `CanvasModeCancelled` and `CanvasModeEndedWithoutEffect` admit combinations no host produces | Accepted risks, line 15711 |
+| CR-5 | The residue count is unchanged by 0a-1; 0a-2 lowers it. | Accepted risks, line 15717 |
 
 **(d) Owner decisions D-1…D-7, with their resolution and evidence.**
 

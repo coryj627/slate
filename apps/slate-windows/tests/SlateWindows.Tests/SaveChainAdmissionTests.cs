@@ -3059,9 +3059,9 @@ public sealed class SaveChainAdmissionTests
     });
 
     /// <summary>The route is decided again at the toggle's turn. A tab that
-    /// opened on the note while it waited takes the toggle through its own
-    /// admitted route, or refuses with that route's sentence when it is
-    /// dirty. Either way the direct toggle does not run too.</summary>
+    /// opened on the note while it waited runs the toggle inside the
+    /// waiting toggle's own ticket, or refuses with the tab route's sentence
+    /// when it is dirty. Either way the direct toggle does not run too.</summary>
     [Theory]
     [InlineData("clean")]
     [InlineData("dirty")]
@@ -3167,34 +3167,31 @@ public sealed class SaveChainAdmissionTests
         held.AssertHeldUntilReleased();
     });
 
-    /// <summary>A pin of the present behaviour, which is the spec's Design 6
-    /// and not a wanted order. A review toggle on a note with no tab waits
-    /// its turn. Meanwhile the note is opened in a tab, and a Bases cell
-    /// edit on it is asked, which queues behind the toggle. At its turn the
-    /// toggle finds the tab and hands itself to the tab's own admitted
-    /// route, which takes a new ticket behind the cell edit. So the later
-    /// request writes first, the tab's saved bytes move, and the toggle is
-    /// refused as stale at its own turn: the conflict is spoken once, the
-    /// task is not ticked, the rows reload and the chain is freed. Nothing
-    /// is lost in silence. A fix would run the tab's toggle inside the
-    /// review's ticket, so the earlier request kept its place.</summary>
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.5): a review toggle on a note
+    /// with no tab waits its turn. Meanwhile the note is opened in a tab, and
+    /// a Bases cell edit on it is asked, which queues behind the toggle. At
+    /// its turn the toggle finds the tab and runs the tab's toggle inside its
+    /// own ticket, taking no ticket of its own, so it keeps its place: the
+    /// task is ticked on disk before the cell edit writes, the toggle is
+    /// spoken once and never refused, and the cell edit then writes on the
+    /// ticked note and is spoken after it.</summary>
     [Fact]
-    public void ATablessReviewToggleReroutedThroughATabIsOvertakenByAWriteQueuedMeanwhileAndRefusesAloud() => RunSta(() =>
+    public void ATablessReviewToggleReroutedThroughATabKeepsItsPlaceAheadOfAWriteQueuedMeanwhile() => RunSta(() =>
     {
-        using var h = new Vault("toggle-rerouted-overtaken", ("a.md", TaskNote), ("Notes.base", NotesBase));
+        using var h = new Vault("toggle-rerouted-keeps-place", ("a.md", TaskNote), ("Notes.base", NotesBase));
         (TasksReviewViewModel review, ReviewTaskRowViewModel task) = ReviewRow(h);
         int direct = 0;
         review.DirectToggleBeforeWriteForTests = () => Interlocked.Increment(ref direct);
         var ahead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<bool> held = h.Workspace.SavesForTests.Admit("a.md", _ => ahead.Task);
-        string? onDiskAtTheRefusal = null;
-        int loadsAtTheRefusal = -1;
+        string? onDiskAtTheToggle = null;
+        int admittedAtTheToggle = -1;
         h.BeforeAnnounce = spoken =>
         {
-            if (spoken is A11yEvent.TaskToggleConflict)
+            if (spoken is A11yEvent.TaskToggled)
             {
-                onDiskAtTheRefusal = h.Read("a.md");
-                loadsAtTheRefusal = review.LoadRequestIdForTests;
+                onDiskAtTheToggle = h.Read("a.md");
+                admittedAtTheToggle = h.Workspace.SavesForTests.AdmittedForTests;
             }
         };
         try
@@ -3214,36 +3211,175 @@ public sealed class SaveChainAdmissionTests
                 () => h.Workspace.SavesIdle
                     && !opened.IsTaskToggleInFlight
                     && !h.Workspace.PropertyWriteInFlightFor("a.md")
-                    && h.Events.Any(e => e is A11yEvent.BasesCellSaved)
+                    && h.Events.Any(e => e is A11yEvent.BasesCellSaved or A11yEvent.BasesCellEditFailed or A11yEvent.PropertyEditConflict)
                     && h.Events.Any(e => e is A11yEvent.TaskToggleConflict or A11yEvent.TaskToggled or A11yEvent.TaskToggleFailed),
-                "the cell edit and then the toggle's outcome");
+                "the toggle's outcome and then the cell edit's");
             Assert.True(held.Result);
 
-            // The later request wrote first, and whole.
+            // The earlier request, the toggle, wrote first, inside the
+            // review's ticket: at its sentence only that ticket and the cell
+            // edit's were open, and the cell edit had not written.
+            Assert.NotNull(onDiskAtTheToggle);
+            Assert.Contains("- [x] the task", onDiskAtTheToggle, StringComparison.Ordinal);
+            Assert.DoesNotContain("status: done", onDiskAtTheToggle, StringComparison.Ordinal);
+            Assert.Equal(2, admittedAtTheToggle);
+            Assert.Equal(0, Volatile.Read(ref direct));
+            _ = Assert.Single(h.Events, e => e is A11yEvent.TaskToggled);
+            Assert.DoesNotContain(h.Events, e => e is A11yEvent.TaskToggleConflict or A11yEvent.TaskToggleFailed);
+
+            // The later request, the cell edit, then wrote on the ticked note.
             string written = h.Read("a.md");
+            Assert.Contains("- [x] the task", written, StringComparison.Ordinal);
             Assert.Contains("status: done", written, StringComparison.Ordinal);
-            Assert.NotNull(onDiskAtTheRefusal);
-            Assert.Contains("status: done", onDiskAtTheRefusal, StringComparison.Ordinal);
             _ = Assert.Single(h.Events, e => e is A11yEvent.BasesCellSaved);
             Assert.DoesNotContain(h.Events, e => e is A11yEvent.BasesCellEditFailed or A11yEvent.PropertyEditConflict);
-
-            // The earlier request, the toggle, wrote nothing and said so.
-            Assert.Contains("- [ ] the task", written, StringComparison.Ordinal);
-            Assert.DoesNotContain("- [x]", written, StringComparison.Ordinal);
-            Assert.Equal(written, onDiskAtTheRefusal);
-            Assert.Equal(0, Volatile.Read(ref direct));
-            _ = Assert.Single(h.Events, e => e is A11yEvent.TaskToggleConflict);
-            Assert.DoesNotContain(h.Events, e => e is A11yEvent.TaskToggled or A11yEvent.TaskToggleFailed);
-            // The rows' reload is asked when the cell write refreshes the tab,
-            // with the re-routed toggle's refresh armed: before the refusal,
-            // which only disarms it.
-            Assert.True(loadsAtTheRefusal > loads, "the rows' reload was not asked by the time the toggle was refused");
+            Assert.True(
+                h.Events.FindIndex(e => e is A11yEvent.TaskToggled) < h.Events.FindIndex(e => e is A11yEvent.BasesCellSaved),
+                "the cell edit spoke before the toggle it queued behind");
+            // The toggle armed the rows' refresh, and its publication spent it.
+            Assert.True(review.LoadRequestIdForTests > loads, "the rows did not reload after the toggle");
 
             // The tab shows the written note, and the chain is free.
             Assert.Equal(written, opened.Text);
             Assert.False(opened.IsExternallyStale);
             Assert.False(opened.IsDirty);
             AssertALaterOperationRuns(h, "a.md");
+        }
+        finally
+        {
+            h.BeforeAnnounce = null;
+            _ = ahead.TrySetResult();
+            review.DirectToggleBeforeWriteForTests = null;
+            ReleaseAndDrainTheReview(h, review);
+        }
+    });
+
+    /// <summary>A review toggle on a note that is already open goes through
+    /// its tab at the press, once: the tab's own ticket is the only one the
+    /// toggle takes, and its success is the only thing said. A second, direct
+    /// toggle admitted behind it would find the note just ticked and say a
+    /// conflict after the success.</summary>
+    [Fact]
+    public void AReviewToggleOnAnOpenNoteTakesOneTicketAndSaysOneOutcome() => RunSta(() =>
+    {
+        using var h = new Vault("review-toggle-open-note", ("a.md", TaskNote));
+        (TasksReviewViewModel review, ReviewTaskRowViewModel task) = ReviewRow(h);
+        WorkspaceTabViewModel opened = h.OpenNow("a.md");
+        int direct = 0;
+        review.DirectToggleBeforeWriteForTests = () => Interlocked.Increment(ref direct);
+        var ahead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> held = h.Workspace.SavesForTests.Admit("a.md", _ => ahead.Task);
+        try
+        {
+            int loads = review.LoadRequestIdForTests;
+            h.Events.Clear();
+            review.ToggleTask(task);
+            // The one held ahead, and the tab's.
+            Assert.Equal(2, h.Workspace.SavesForTests.AdmittedForTests);
+            Assert.True(opened.IsTaskToggleInFlight, "the open tab did not take the toggle");
+
+            ahead.SetResult();
+            h.PumpUntil(
+                () => h.Workspace.SavesIdle
+                    && !opened.IsTaskToggleInFlight
+                    && h.Events.Any(e => e is A11yEvent.TaskToggled or A11yEvent.TaskToggleFailed),
+                "the toggle's outcome");
+            Assert.True(held.Result);
+
+            Assert.Contains("- [x] the task", h.Read("a.md"), StringComparison.Ordinal);
+            _ = Assert.Single(h.Events, e => e is A11yEvent.TaskToggled);
+            Assert.DoesNotContain(h.Events, e => e is A11yEvent.TaskToggleConflict or A11yEvent.TaskToggleFailed);
+            Assert.Equal(0, Volatile.Read(ref direct));
+            Assert.True(review.LoadRequestIdForTests > loads, "the rows did not reload after the toggle");
+        }
+        finally
+        {
+            _ = ahead.TrySetResult();
+            review.DirectToggleBeforeWriteForTests = null;
+            ReleaseAndDrainTheReview(h, review);
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.5): two review toggles on one
+    /// note with no tab wait their turns, and meanwhile the note is opened in
+    /// a tab. The first runs the tab's toggle inside its own ticket, so its
+    /// publication moves the tab's saved bytes before the second's turn. The
+    /// second's row was read from the bytes before, so it is refused as
+    /// stale with the conflict sentence and the rows reload. It is not told
+    /// the tab is busy, as it was when the first took a new ticket behind it.
+    /// The first task is ticked once, and the second is not.</summary>
+    [Fact]
+    public void TwoTablessReviewTogglesOnANoteThatOpenedMeanwhileTickTheFirstAndRefuseTheSecondAsStale() => RunSta(() =>
+    {
+        const string twoTasks = "---\nstatus: draft\n---\n\n- [ ] the first task\n- [ ] the second task\n";
+        using var h = new Vault("two-review-toggles-tab-opened", ("a.md", twoTasks));
+        TasksReviewViewModel review = h.Workspace.TasksReview;
+        review.EnsureLoaded();
+        h.PumpUntil(
+            () => !review.IsLoading && review.Rows.Count(row => row.Path == "a.md") == 2,
+            "premise: the review's two rows for the note");
+        ReviewTaskRowViewModel[] rows = review.Rows
+            .Where(row => row.Path == "a.md")
+            .OrderBy(row => row.Task.Ordinal)
+            .ToArray();
+        Assert.DoesNotContain(h.Workspace.Groups.SelectMany(group => group.Tabs), tab => tab.Path == "a.md");
+        int direct = 0;
+        review.DirectToggleBeforeWriteForTests = () => Interlocked.Increment(ref direct);
+        var ahead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> held = h.Workspace.SavesForTests.Admit("a.md", _ => ahead.Task);
+        int admittedAtTheToggle = -1;
+        h.BeforeAnnounce = spoken =>
+        {
+            if (spoken is A11yEvent.TaskToggled)
+            {
+                admittedAtTheToggle = h.Workspace.SavesForTests.AdmittedForTests;
+            }
+        };
+        try
+        {
+            review.ToggleTask(rows[0]);
+            review.ToggleTask(rows[1]);
+            Assert.Equal(3, h.Workspace.SavesForTests.AdmittedForTests);
+
+            WorkspaceTabViewModel opened = h.OpenNow("a.md");
+            Assert.Equal(twoTasks, opened.Text);
+            int loads = review.LoadRequestIdForTests;
+            h.Events.Clear();
+
+            ahead.SetResult();
+            h.PumpUntil(
+                () => h.Workspace.SavesIdle
+                    && !opened.IsTaskToggleInFlight
+                    && h.Events.Any(e => e is A11yEvent.TaskToggled or A11yEvent.TaskToggleFailed)
+                    && h.Events.Any(e => e is A11yEvent.TaskToggleConflict
+                        || (e is A11yEvent.HostComposed line && line.Text == "A task update is already in progress.")),
+                "the first toggle's outcome and the second's refusal");
+            Assert.True(held.Result);
+
+            // The first task is ticked once, and the second is not.
+            string written = h.Read("a.md");
+            Assert.Contains("- [x] the first task", written, StringComparison.Ordinal);
+            Assert.Contains("- [ ] the second task", written, StringComparison.Ordinal);
+            Assert.Equal(written, opened.Text);
+            Assert.Equal(0, Volatile.Read(ref direct));
+
+            // The second hears the conflict, after the first is spoken, and
+            // not the busy sentence.
+            Assert.DoesNotContain(
+                h.Events.OfType<A11yEvent.HostComposed>(),
+                line => line.Text == "A task update is already in progress.");
+            _ = Assert.Single(h.Events, e => e is A11yEvent.TaskToggleConflict);
+            _ = Assert.Single(h.Events, e => e is A11yEvent.TaskToggled);
+            Assert.DoesNotContain(h.Events, e => e is A11yEvent.TaskToggleFailed);
+            Assert.True(
+                h.Events.FindIndex(e => e is A11yEvent.TaskToggled) < h.Events.FindIndex(e => e is A11yEvent.TaskToggleConflict),
+                "the second toggle was refused before the first was spoken");
+            // The first ran inside its own ticket: at its sentence only its
+            // ticket and the second's were open.
+            Assert.Equal(2, admittedAtTheToggle);
+            Assert.True(review.LoadRequestIdForTests > loads, "the rows did not reload after the refusal");
+            Assert.False(opened.IsExternallyStale);
+            Assert.False(opened.IsDirty);
         }
         finally
         {
@@ -3679,6 +3815,14 @@ public sealed class SaveChainAdmissionTests
         review.DirectToggleBeforeWriteForTests = () => Interlocked.Increment(ref direct);
         var ahead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<bool> held = h.Workspace.SavesForTests.Admit("a.md", _ => ahead.Task);
+        int admittedAtTheBusyLine = -1;
+        h.BeforeAnnounce = spoken =>
+        {
+            if (spoken is A11yEvent.HostComposed { Text: "A task update is already in progress." })
+            {
+                admittedAtTheBusyLine = h.Workspace.SavesForTests.AdmittedForTests;
+            }
+        };
         try
         {
             review.ToggleTask(row);
@@ -3697,9 +3841,60 @@ public sealed class SaveChainAdmissionTests
             _ = Assert.Single(
                 h.Events.OfType<A11yEvent.HostComposed>(),
                 line => line.Text == "A task update is already in progress.");
+            // The refusal queued nothing: at its sentence only the tabless
+            // toggle's ticket and the tab's own toggle's were open.
+            Assert.Equal(2, admittedAtTheBusyLine);
             _ = Assert.Single(h.Events, e => e is A11yEvent.TaskToggled);
             Assert.Equal(0, Volatile.Read(ref direct));
             Assert.Contains("- [x] the task", h.Read("a.md"), StringComparison.Ordinal);
+        }
+        finally
+        {
+            h.BeforeAnnounce = null;
+            _ = ahead.TrySetResult();
+            review.DirectToggleBeforeWriteForTests = null;
+            ReleaseAndDrainTheReview(h, review);
+        }
+    });
+
+    /// <summary>The same race, with the tab's toggle asked from the review's
+    /// row through the open tab, so it armed the rows' refresh. The waiting
+    /// toggle hears busy at its turn and runs nothing, and the refresh the
+    /// tab's toggle armed is still there for its publication: the rows
+    /// reload once the task is ticked.</summary>
+    [Fact]
+    public void ATablessReviewToggleThatHearsBusyAtItsTurnLeavesTheRowsRefreshOfTheTabsToggle() => RunSta(() =>
+    {
+        using var h = new Vault("tabless-toggle-tab-busy-armed", ("a.md", TaskNote));
+        (TasksReviewViewModel review, ReviewTaskRowViewModel row) = ReviewRow(h);
+        int direct = 0;
+        review.DirectToggleBeforeWriteForTests = () => Interlocked.Increment(ref direct);
+        var ahead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> held = h.Workspace.SavesForTests.Admit("a.md", _ => ahead.Task);
+        try
+        {
+            review.ToggleTask(row);
+            Assert.Equal(2, h.Workspace.SavesForTests.AdmittedForTests);
+
+            WorkspaceTabViewModel opened = h.OpenNow("a.md");
+            review.ToggleTask(row);
+            Assert.True(opened.IsTaskToggleInFlight, "premise: the row's second toggle went to the open tab");
+            Assert.Equal(3, h.Workspace.SavesForTests.AdmittedForTests);
+            int loads = review.LoadRequestIdForTests;
+            h.Events.Clear();
+
+            ahead.SetResult();
+            h.PumpUntil(
+                () => h.Workspace.SavesIdle && !opened.IsTaskToggleInFlight && h.Events.Any(e => e is A11yEvent.TaskToggled),
+                "the tabless toggle's refusal and then the tab's toggle");
+            Assert.True(held.Result);
+            _ = Assert.Single(
+                h.Events.OfType<A11yEvent.HostComposed>(),
+                line => line.Text == "A task update is already in progress.");
+            _ = Assert.Single(h.Events, e => e is A11yEvent.TaskToggled);
+            Assert.Equal(0, Volatile.Read(ref direct));
+            Assert.Contains("- [x] the task", h.Read("a.md"), StringComparison.Ordinal);
+            Assert.True(review.LoadRequestIdForTests > loads, "the rows did not reload after the tab's toggle");
         }
         finally
         {

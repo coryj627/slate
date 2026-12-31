@@ -255,6 +255,155 @@ public sealed class CanvasSelectionStandsTests : IDisposable
         }
     }, Bound * 6, "STA test body timed out.");
 
+    /// <summary>A landing is not a choice the reader made. Nothing is
+    /// selected; New Card's refresh is held after its rows are built; the
+    /// table or the outline takes the keys, as the palette's restore lands
+    /// them, and seats its first shown row silently; the refresh goes on. The
+    /// card the verb created is seated, as it is when nothing lands, and the
+    /// applied intent says the same. Neither projection is hosted, so no row
+    /// can take the keys: the table's landing seats its first shown row by
+    /// its fallback, and the outline's delivery seats its first row before
+    /// it looks for the row's container.</summary>
+    [Theory]
+    [InlineData("table")]
+    [InlineData("outline")]
+    public void ALandingWhileANewCardsRefreshRunsLeavesTheNewCardSeated(string projection) => StaThread.RunPumped(() =>
+    {
+        CancellationToken fact = StaThread.Current;
+        WriteNewestCanvas();
+        var reached = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var probe = new CanvasLoadProbeForTests
+        {
+            OnPoint = point =>
+            {
+                if (point == CanvasLoadPoint.RefreshBuilt)
+                {
+                    reached.Set();
+                    _ = Parks.Hold(release, fact, Parks.Bound);
+                }
+            },
+        };
+        CanvasDocumentViewModel document = OpenOnWorker("newest.canvas", probe);
+        try
+        {
+            LoadAndSettle(document);
+            CanvasTableView? table = projection == "table" ? new CanvasTableView { Model = document } : null;
+            CanvasOutlineView? outline = projection == "outline" ? new CanvasOutlineView { Model = document } : null;
+            document.SelectNode(null, announce: false);
+            Assert.Null(document.AppliedPublication!.SelectedIntent);
+            string firstShown = table is not null
+                ? Assert.IsType<CanvasTableRow>(table.GridForTests.Grid.Items[0]).NodeId
+                : outline!.RootsForTests[0].Id;
+            string[] before = [.. document.Outline.Select(static row => row.NodeId)];
+            CanvasPopulation? applied = document.AppliedPopulation;
+            document.CanvasNewCard();
+            Assert.True(reached.Wait(Bound), "premise: the refresh reached its probe point.");
+
+            _ = table is not null ? table.FocusGrid() : outline!.FocusTree();
+            Assert.Equal(firstShown, document.Selection.Selected);
+            Assert.Equal(firstShown, document.AppliedPublication!.SelectedIntent);
+            release.Set();
+            Assert.True(document.DrainForTests().Wait(Bound), "premise: the worker finished.");
+            Assert.True(PumpedDispatcher.PumpUntil(() => !ReferenceEquals(applied, document.AppliedPopulation)));
+            PumpedDispatcher.Drain();
+
+            string created = Assert.Single(document.Outline.Select(static row => row.NodeId), id => !before.Contains(id));
+            Assert.True(
+                document.Selection.Selected == created,
+                $"the {projection}'s landing on {firstShown} took the seat from the new card; {document.Selection.Selected ?? "nothing"} is seated.");
+            Assert.Equal(created, document.AppliedPublication!.SelectedIntent);
+        }
+        finally
+        {
+            release.Set();
+            Close(document);
+        }
+    }, Bound * 6, "STA test body timed out.");
+
+    /// <summary>The apply's own seat is not a choice the reader made either.
+    /// Beta is seated and its outline row holds the keys; Delete's worker
+    /// publishes, and its apply waits on the dispatcher; New Card is admitted
+    /// then, and its refresh is held after its rows are built. Delete's apply
+    /// runs: the outline gives the keys to Alpha, the row before Beta's
+    /// place, and seats it there, and the apply publishes that seat once it
+    /// ends. The refresh goes on. The card New Card created is seated, as it
+    /// is when nothing lands, and the applied intent says the same.</summary>
+    [Fact]
+    public void AnApplysOwnSeatBeforeANewCardsRefreshLeavesTheNewCardSeated() => StaThread.RunPumped(() =>
+    {
+        CancellationToken fact = StaThread.Current;
+        WriteNewestCanvas();
+        var armed = new ManualResetEventSlim();
+        var reached = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var probe = new CanvasLoadProbeForTests
+        {
+            OnPoint = point =>
+            {
+                // New Card's refresh only: Delete's runs through.
+                if (point == CanvasLoadPoint.RefreshBuilt && armed.IsSet)
+                {
+                    reached.Set();
+                    _ = Parks.Hold(release, fact, Parks.Bound);
+                }
+            },
+        };
+        CanvasDocumentViewModel document = OpenOnWorker("newest.canvas", probe);
+        System.Windows.Window? window = null;
+        try
+        {
+            LoadAndSettle(document);
+            var surface = new CanvasSurfaceView { Model = document };
+            window = new System.Windows.Window
+            {
+                Content = surface,
+                Width = 900,
+                Height = 700,
+                ShowInTaskbar = false,
+                WindowStyle = System.Windows.WindowStyle.None,
+                ShowActivated = false,
+            };
+            window.Show();
+            window.UpdateLayout();
+            Assert.Equal(CanvasSurfaceKind.Outline, document.Selection.ActiveSurface);
+            document.SeatSelectionSilently("b");
+            PumpedDispatcher.Drain();
+            Assert.NotNull(surface.OutlineForTests.DeliverFocus("b"));
+            Assert.True(surface.OutlineForTests.HasKeyboardFocus, "premise: Beta's row took the keys.");
+            string[] before = [.. document.Outline.Select(static row => row.NodeId)];
+            CanvasPopulation? applied = document.AppliedPopulation;
+
+            document.CanvasDeleteSelection();
+            Assert.True(document.DrainForTests().Wait(Bound), "premise: Delete's worker finished.");
+            Assert.Same(applied, document.AppliedPopulation);
+            armed.Set();
+            document.CanvasNewCard();
+            Assert.True(reached.Wait(Bound), "premise: New Card's refresh reached its probe point.");
+
+            PumpedDispatcher.Drain();
+            Assert.DoesNotContain(document.Outline, row => row.NodeId == "b");
+            Assert.Equal("a", document.Selection.Selected);
+            Assert.Equal("a", document.AppliedPublication!.SelectedIntent);
+            CanvasPopulation? deleted = document.AppliedPopulation;
+            release.Set();
+            Assert.True(document.DrainForTests().Wait(Bound), "premise: the worker finished.");
+            Assert.True(PumpedDispatcher.PumpUntil(() => !ReferenceEquals(deleted, document.AppliedPopulation)));
+
+            string created = Assert.Single(document.Outline.Select(static row => row.NodeId), id => !before.Contains(id));
+            Assert.True(
+                document.Selection.Selected == created,
+                $"the apply's own seat on Alpha took the seat from the new card; {document.Selection.Selected ?? "nothing"} is seated.");
+            Assert.Equal(created, document.AppliedPublication!.SelectedIntent);
+        }
+        finally
+        {
+            release.Set();
+            window?.Close();
+            Close(document);
+        }
+    }, Bound * 6, "STA test body timed out.");
+
     /// <summary>A guard for CD25: a load with nothing selected seats the first
     /// row (opening, reloading after an outside edit, retargeting after a
     /// rename), on either scheduler.</summary>

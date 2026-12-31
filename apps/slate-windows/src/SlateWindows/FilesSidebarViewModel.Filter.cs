@@ -853,7 +853,7 @@ internal sealed partial class FilesSidebarViewModel
     }
 
     /// <summary>Plan 47 CB-46 (#1955, the round-2 red team's N2): a filter run's
-    /// failure, shown and said as <see cref="ReportFailure(string, bool, bool)"/> says it,
+    /// failure, shown and said as <see cref="ReportFailure(string, bool, bool, A11yPriority)"/> says it,
     /// and marked as the filter's line, so the filter's end can leave the line empty while
     /// no one else has written it since. A run with the filter still on writes its own
     /// line over it; only the end of the filter blanks it.</summary>

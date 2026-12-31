@@ -551,6 +551,83 @@ public sealed partial class CanvasRendererPeerTests
         Assert.Equal(created, seated);
     });
 
+    /// <summary>A board landing is not a choice the reader made. Nothing is
+    /// selected on the shown board; New Card's refresh is held after its rows
+    /// are built; a landing on the board (contract A14, the one the F6 ring
+    /// asks for) seats a card silently; the refresh goes on. The card New
+    /// Card created is seated, as it is when nothing lands, and the applied
+    /// intent says the same. The worker scheduler's own, so the refresh can
+    /// be held while the board lands.</summary>
+    [Fact]
+    public void ABoardLandingWhileANewCardsRefreshRunsLeavesTheNewCardSeated() => StaThread.RunPumped(() =>
+    {
+        TimeSpan bound = TimeSpan.FromSeconds(10);
+        CancellationToken fact = StaThread.Current;
+        WriteNewestCanvas();
+        var reached = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var probe = new CanvasLoadProbeForTests
+        {
+            OnPoint = point =>
+            {
+                if (point == CanvasLoadPoint.RefreshBuilt)
+                {
+                    reached.Set();
+                    _ = Parks.Hold(release, fact, Parks.Bound);
+                }
+            },
+        };
+        Assert.True(
+            SlateWindows.Panels.PanelWorkScheduler.CurrentContextIsUiDispatcher(),
+            "premise: the fact runs under the dispatcher context.");
+        var announcer = new CanvasAnnouncer(_announced.Add, TimeSpan.FromMinutes(1));
+        var document = new CanvasDocumentViewModel(
+            _session, "newest.canvas", announcer, synchronousForTests: false, loadProbeForTests: probe);
+        Board? board = null;
+        try
+        {
+            document.Load();
+            Assert.True(document.DrainForTests().Wait(bound), "premise: the load's worker finished.");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => document.State == CanvasLoadState.Ready),
+                $"premise: the load applied; the document is {document.State}.");
+            PumpedDispatcher.Drain();
+            board = new Board(document, announcer, ownsDocument: false);
+            var owner = new object();
+            board.Surface.DataContext = owner;
+            document.SelectNode(null, announce: false);
+            SettleEverything(board);
+            Assert.Null(document.AppliedPublication!.SelectedIntent);
+            string[] before = [.. document.Outline.Select(static row => row.NodeId)];
+            CanvasPopulation? applied = document.AppliedPopulation;
+            document.CanvasNewCard();
+            Assert.True(reached.Wait(bound), "premise: the refresh reached its probe point.");
+
+            document.RequestFocusLanding(owner);
+            string? landed = document.Selection.Selected;
+            Assert.True(landed is not null, "premise: the board's landing seated a card.");
+            Assert.Equal(landed, document.AppliedPublication!.SelectedIntent);
+            release.Set();
+            Assert.True(document.DrainForTests().Wait(bound), "premise: the worker finished.");
+            Assert.True(PumpedDispatcher.PumpUntil(() => !ReferenceEquals(applied, document.AppliedPopulation)));
+            PumpedDispatcher.Drain();
+
+            string created = Assert.Single(document.Outline.Select(static row => row.NodeId), id => !before.Contains(id));
+            Assert.True(
+                document.Selection.Selected == created,
+                $"the board's landing on {landed} took the seat from the new card; {document.Selection.Selected ?? "nothing"} is seated.");
+            Assert.Equal(created, document.AppliedPublication!.SelectedIntent);
+        }
+        finally
+        {
+            release.Set();
+            board?.Dispose();
+            document.Shutdown();
+            Task closed = document.WhenHandleClosed();
+            Assert.True(PumpedDispatcher.PumpUntil(() => closed.IsCompleted), "the document's handle never closed.");
+        }
+    }, TimeSpan.FromSeconds(60), "STA test body timed out.");
+
     /// <summary>The diff red team's F4: a table landing whose first shown row
     /// cannot take the keys yet (the grid is not laid out) still seats that
     /// row silently, as the outline's delivery seats before it realizes, so

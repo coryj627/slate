@@ -84,7 +84,7 @@ internal sealed partial class FilesSidebarViewModel
                 $"Links in {failed.Count} "
                 + $"{(failed.Count == 1 ? "note" : "notes")} could not "
                 + "be updated.",
-                A11yPriority.High));
+                A11yPriority.Medium));
         }
 
         return report.Rewritten
@@ -240,7 +240,7 @@ internal sealed partial class FilesSidebarViewModel
 
     /// <summary>Plan 47 CB-16 (#1791, W9; Codex rounds 1 and 2): a read of the tree's
     /// content failed (the tree, the tag tree, a folder's children, the dual pane's files,
-    /// Expand Loaded): said and shown as <see cref="ReportFailure(string, bool)"/> says it,
+    /// Expand Loaded): said and shown as <see cref="ReportFailure(string, bool, bool, A11yPriority)"/> says it,
     /// and the tree's own line, marked before it is held for a pending publication, so no
     /// refresh puts it back once a later read succeeds. A mutation's failure is not a
     /// read's, and keeps its line.</summary>
@@ -313,7 +313,7 @@ internal sealed partial class FilesSidebarViewModel
 
     /// <summary>The mutation result channel (codex round 1): Status
     /// carries the sentence PLUS any failure detail (the paths stay
-    /// inspectable); speech carries the sentence only — the High
+    /// inspectable); speech carries the sentence only, since the
     /// failure announcement already spoke, and reading a path list
     /// aloud twice is noise.</summary>
     private void ReportMutationResult(string sentence)

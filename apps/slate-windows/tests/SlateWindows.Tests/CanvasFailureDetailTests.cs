@@ -555,6 +555,62 @@ public sealed class CanvasFailureDetailTests : IDisposable
         AssertTheCardTextIsUnreadable(workspace, document);
     }
 
+    /// <summary>The two reads of a card's text that answer core's refusal
+    /// with the canvas's unreadable-text sentence (the editor's seed read and
+    /// the node text read) say why in the app log: one line, the canvas
+    /// event and core's exception type, never its message or a card's
+    /// words. The reader hears one line, as before.</summary>
+    [Theory]
+    [InlineData("editor seed")]
+    [InlineData("node text")]
+    public void ACardTextReadCoreRefusesIsLoggedByItsExceptionType(string read)
+    {
+        CanvasDocumentViewModel document = Open();
+        ApplyBehindTheDocument(document, new CanvasOp.DeleteNode("loose"));
+        ulong handle = HandleOf(document);
+        string refusal = read == "editor seed"
+            ? Assert.ThrowsAny<VaultException>(() => _session.CanvasEditorSeed(handle, "loose")).GetType().Name
+            : Assert.ThrowsAny<VaultException>(() => _session.CanvasNodeText(handle, "loose")).GetType().Name;
+        document.AnnouncerForTests.FlushForTests();
+        _announced.Clear();
+        // Only this thread's lines: the observer sees every thread, and other
+        // classes running beside this one write the same event. Both reads
+        // log on their caller's thread.
+        int thread = Environment.CurrentManagedThreadId;
+        var logged = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        Action<string>? previous = HostLog.ObserverForTests;
+        HostLog.ObserverForTests = written =>
+        {
+            previous?.Invoke(written);
+            if (Environment.CurrentManagedThreadId == thread)
+            {
+                logged.Enqueue(written);
+            }
+        };
+        try
+        {
+            if (read == "editor seed")
+            {
+                Assert.Null(document.OpenCardEditor("loose"));
+            }
+            else
+            {
+                Assert.Null(document.NodeTextOf("loose"));
+            }
+        }
+        finally
+        {
+            HostLog.ObserverForTests = previous;
+        }
+
+        string entry = Assert.Single(logged, written => written.StartsWith("SlateWindows.CanvasCardTextReadFailed", StringComparison.Ordinal));
+        Assert.Equal($"SlateWindows.CanvasCardTextReadFailed ({refusal})", entry);
+        document.AnnouncerForTests.FlushForTests();
+        RenderedAnnouncement said = Assert.Single(_announced);
+        Assert.DoesNotMatch(FieldToken, said.Text);
+        document.Shutdown();
+    }
+
     /// <summary>The command host the registrar registers the commands over,
     /// for one workspace; the shell's own commands do nothing here.</summary>
     private sealed class WorkspaceCommandHost(WorkspaceViewModel workspace) : ISlateCommandHost

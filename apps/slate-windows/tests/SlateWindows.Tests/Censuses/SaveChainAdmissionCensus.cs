@@ -427,7 +427,13 @@ public sealed class SaveChainAdmissionCensus
         new(
             "WorkspaceViewModel.cs",
             "StartAdmittedTaskToggle",
-            "the tab toggle's admitted operation: run only by the lambda ToggleTask hands to Admit"),
+            "the tab toggle's admitted operation: run only by the lambda ToggleTask hands to Admit, and by "
+            + "ToggleTaskInsideTheTicket inside the review toggle's ticket"),
+        new(
+            "WorkspaceViewModel.cs",
+            "ToggleTaskInsideTheTicket",
+            "the tab toggle inside a ticket its caller holds (plan 47 CB-46, #1955): called only by "
+            + "RoutedThroughAnOpenTabAtItsTurn, inside the review toggle's admitted operation"),
         new(
             "WorkspaceViewModel.cs",
             "PerformTaskToggle",
@@ -509,6 +515,11 @@ public sealed class SaveChainAdmissionCensus
             "DirectToggleAtItsTurn",
             "the review's direct toggle, its admitted operation: run only by the lambda ToggleTask hands to "
             + "INoteSaveChain.Admit"),
+        new(
+            "Panels/TasksReviewViewModel.cs",
+            "RoutedThroughAnOpenTabAtItsTurn",
+            "the review toggle's open-tab route at its turn (plan 47 CB-46, #1955): called only by "
+            + "DirectToggleAtItsTurn, inside its ticket"),
         new(
             "WorkspaceViewModel.Properties.cs",
             "BulkRenameApplyAtItsTurn",

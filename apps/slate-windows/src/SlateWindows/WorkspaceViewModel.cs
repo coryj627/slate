@@ -1650,16 +1650,16 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
     {
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(announce);
-        if (!IsMarkdown || IsDirty)
-        {
-            return TabTaskToggle.Refused;
-        }
-        if (_taskToggleInFlight)
+        TabTaskToggle? refusal = TaskToggleRefusal();
+        if (refusal == TabTaskToggle.RefusedBusy)
         {
             announce(new A11yEvent.HostComposed(
                 "A task update is already in progress.",
                 A11yPriority.Medium));
-            return TabTaskToggle.RefusedBusy;
+        }
+        if (refusal is { } refused)
+        {
+            return refused;
         }
 
         _taskToggleInFlight = true;
@@ -1698,6 +1698,56 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
                 TaskScheduler.Default);
         }
         return TabTaskToggle.Started;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.5): <see cref="ToggleTask"/>
+    /// for the Tasks Review's toggle at its turn, which already holds the
+    /// note's ticket. The toggle runs inside that ticket and takes none of its
+    /// own, so a write asked for the note while the review's toggle waited
+    /// still runs after it. The Task ends with the toggle's publication, or
+    /// at once for a refusal, and the caller's ticket holds until it
+    /// does.</summary>
+    internal (TabTaskToggle Outcome, Task Published) ToggleTaskInsideTheTicket(
+        TaskItem task,
+        Action<A11yEvent> announce,
+        Action<SaveReport?, VaultException?, string?, bool>? completion)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        ArgumentNullException.ThrowIfNull(announce);
+        if (TaskToggleRefusal() is not null)
+        {
+            // ToggleTask reads the same refusal and returns it before it
+            // admits anything, with its sentence for a busy tab, so nothing
+            // is queued.
+            return (ToggleTask(task, announce, completion), Task.CompletedTask);
+        }
+
+        _taskToggleInFlight = true;
+        int generation = ++_taskToggleGeneration;
+        string nextStatus = task.Completed ? " " : "x";
+        return (
+            TabTaskToggle.Started,
+            StartAdmittedTaskToggle(generation, Path, _contentHash, task, nextStatus, announce, completion));
+    }
+
+    /// <summary>The refusal a tab gives a toggle before it admits anything,
+    /// or null when it takes it: <see cref="TabTaskToggle.Refused"/> for a
+    /// tab that is no Markdown note or holds unsaved changes, and
+    /// <see cref="TabTaskToggle.RefusedBusy"/> for one with a toggle in
+    /// flight. <see cref="ToggleTask"/> and
+    /// <see cref="ToggleTaskInsideTheTicket"/> both read it, so the two
+    /// refuse alike and neither queues a refused toggle.</summary>
+    private TabTaskToggle? TaskToggleRefusal()
+    {
+        if (!IsMarkdown || IsDirty)
+        {
+            return TabTaskToggle.Refused;
+        }
+        if (_taskToggleInFlight)
+        {
+            return TabTaskToggle.RefusedBusy;
+        }
+        return null;
     }
 
     /// <summary>#1658: the admitted toggle, on the dispatcher, once every save
@@ -2987,10 +3037,15 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             session,
             announce,
             TryActivateTaskRow,
-            TryToggleTaskInOpenTab,
+            (togglePath, toggleTask, toggleHash) =>
+                TryToggleTaskInOpenTab(togglePath, toggleTask, toggleHash, atItsTurn: false).Route,
             _saves,
             repairs: _taskIndexRepairs,
-            synchronousForTests: !_startInteractionBackgroundWork);
+            synchronousForTests: !_startInteractionBackgroundWork,
+            // Plan 47 CB-46 (#1955, 6934738955.5): the route at the direct
+            // toggle's turn, whose tab toggles inside the review's ticket.
+            toggleViaOpenTabAtItsTurn: (togglePath, toggleTask, toggleHash) =>
+                TryToggleTaskInOpenTab(togglePath, toggleTask, toggleHash, atItsTurn: true));
         // Round 3: a tab can open for a file BETWEEN the review's
         // NoOpenTab route decision and its direct write landing —
         // the workspace re-checks at write completion. Round 17:
@@ -4867,9 +4922,13 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// started toggles (adversarial round 1: a lossy bool armed
     /// refresh state for refusals), and the row's snapshot hash is
     /// verified against the tab's SAVED content first — a stale
-    /// ordinal against newer content could toggle a different task.</summary>
-    private SlateWindows.Panels.ReviewToggleRoute TryToggleTaskInOpenTab(
-        string path, TaskItem task, string expectedContentHash)
+    /// ordinal against newer content could toggle a different task.
+    /// Plan 47 CB-46 (#1955, 6934738955.5): at the review toggle's turn
+    /// (<paramref name="atItsTurn"/>) a tab that passes the gates is handed
+    /// back with the completion, and the review runs its toggle inside the
+    /// review's own ticket.</summary>
+    private SlateWindows.Panels.ReviewToggleTurn TryToggleTaskInOpenTab(
+        string path, TaskItem task, string expectedContentHash, bool atItsTurn)
     {
         WorkspaceTabViewModel? tab = Groups
             .SelectMany(group => group.Tabs)
@@ -4877,13 +4936,13 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 && string.Equals(candidate.Path, path, StringComparison.Ordinal));
         if (tab is null)
         {
-            return SlateWindows.Panels.ReviewToggleRoute.NoOpenTab;
+            return new(SlateWindows.Panels.ReviewToggleRoute.NoOpenTab, null, null);
         }
         if (tab.IsDirty)
         {
             _announce(new A11yEvent.TaskToggleUnsaved(
                 System.IO.Path.GetFileName(tab.Path)));
-            return SlateWindows.Panels.ReviewToggleRoute.RefusedDirty;
+            return new(SlateWindows.Panels.ReviewToggleRoute.RefusedDirty, null, null);
         }
         // Round 9: an externally rewritten file leaves this clean
         // tab AND rows born from its baseline sharing the obsolete
@@ -4896,18 +4955,26 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         {
             _announce(new A11yEvent.TaskToggleConflict(
                 System.IO.Path.GetFileName(tab.Path)));
-            return SlateWindows.Panels.ReviewToggleRoute.RefusedStale;
+            return new(SlateWindows.Panels.ReviewToggleRoute.RefusedStale, null, null);
         }
-        return tab.ToggleTask(
-            task, _announce, TaskToggleCompletion(path, task, tab.SavedContentHash)) switch
+        Action<SaveReport?, VaultException?, string?, bool> completion =
+            TaskToggleCompletion(path, task, tab.SavedContentHash);
+        if (atItsTurn)
         {
-            TabTaskToggle.Started => SlateWindows.Panels.ReviewToggleRoute.Started,
-            // Busy: the tab announced; the review must NOT arm a
-            // refresh for an operation that never ran (round 2).
-            TabTaskToggle.RefusedBusy => SlateWindows.Panels.ReviewToggleRoute.RefusedBusy,
-            // A dirty race between the check above and the call.
-            _ => SlateWindows.Panels.ReviewToggleRoute.RefusedDirty,
-        };
+            return new(SlateWindows.Panels.ReviewToggleRoute.Started, tab, completion);
+        }
+        return new(
+            tab.ToggleTask(task, _announce, completion) switch
+            {
+                TabTaskToggle.Started => SlateWindows.Panels.ReviewToggleRoute.Started,
+                // Busy: the tab announced; the review must NOT arm a
+                // refresh for an operation that never ran.
+                TabTaskToggle.RefusedBusy => SlateWindows.Panels.ReviewToggleRoute.RefusedBusy,
+                // A dirty race between the check above and the call.
+                _ => SlateWindows.Panels.ReviewToggleRoute.RefusedDirty,
+            },
+            tab,
+            null);
     }
 
     /// <summary>Terminal-state handling for tab-routed toggles that

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
@@ -596,6 +597,126 @@ public sealed partial class CanvasNavigatorTests
         Assert.Equal("gamma", FocusedRowId());
         Assert.Null(host.Surface.OutlineForTests.TreeForTests.SelectedItem);
     });
+
+    /// <summary>An apply that throws once it has new rows: a reload removes
+    /// the seated card, and a fault stops its apply before it tells the
+    /// projections, raised by the seat it writes or by its first word that
+    /// the outline's rows changed. The outline and the table still rebuild
+    /// from the new rows, so once the next publication lands no row stands
+    /// for the removed card.</summary>
+    [Theory]
+    [InlineData("seat")]
+    [InlineData("rows")]
+    public void AnApplyThatThrowsPastItsRowsLeavesNoRemovedRowOnceTheNextPublicationLands(string faultAt) => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("board.canvas");
+        using OutlineHost host = HostOutline(document);
+        document.SeatSelectionSilently("loose");
+        host.Settle();
+        Assert.Contains(host.Surface.OutlineForTests.RootsForTests, row => row.Id == "loose");
+        Assert.Contains(TableRowIds(host), id => id == "loose");
+        File.WriteAllText(
+            Path.Combine(_fixture.Root, "board.canvas"),
+            """
+            {
+              "nodes": [
+                {"id":"grp","type":"group","x":-40,"y":-40,"width":560,"height":400,"label":"Research"},
+                {"id":"question","type":"text","text":"Core question","x":0,"y":0,"width":240,"height":140,"color":"1"},
+                {"id":"evidence","type":"text","text":"Evidence zeta","x":260,"y":0,"width":220,"height":140},
+                {"id":"note","type":"file","file":"note0.md","x":0,"y":180,"width":240,"height":140}
+              ],
+              "edges": [
+                {"id":"e1","fromNode":"question","toNode":"evidence","label":"supports"},
+                {"id":"e2","fromNode":"question","toNode":"note"}
+              ]
+            }
+            """);
+        bool faulted = false;
+        PropertyChangedEventHandler fault = (_, changed) =>
+        {
+            string at = faultAt == "seat" ? nameof(CanvasSelection.Selected) : nameof(CanvasDocumentViewModel.Outline);
+            if (!faulted && changed.PropertyName == at && document.IsApplying)
+            {
+                faulted = true;
+                throw new InvalidOperationException("a fault past the apply's rows");
+            }
+        };
+        document.Selection.PropertyChanged += fault;
+        document.PropertyChanged += fault;
+        try
+        {
+            _ = Record.Exception(document.Load);
+        }
+        finally
+        {
+            document.Selection.PropertyChanged -= fault;
+            document.PropertyChanged -= fault;
+        }
+        Assert.True(faulted, "premise: the reload's apply had its rows and then threw.");
+        Assert.DoesNotContain(document.Outline, row => row.NodeId == "loose");
+        host.Settle();
+
+        // Rebuilt by the apply that threw, before any later publication.
+        Assert.DoesNotContain(host.Surface.OutlineForTests.RootsForTests, row => row.Id == "loose");
+        Assert.DoesNotContain(TableRowIds(host), id => id == "loose");
+
+        document.SelectNode("question", announce: false);
+        host.Settle();
+
+        Assert.Equal("question", document.Selection.Selected);
+        Assert.DoesNotContain(host.Surface.OutlineForTests.RootsForTests, row => row.Id == "loose");
+    });
+
+    /// <summary>The failure arm's twin: a reload of bytes that are not UTF-8
+    /// fails, its apply clears the rows, and a fault raised by the clear's
+    /// seat stops the apply before it sets the failed state or tells the
+    /// projections. The document still says it failed, with core's sentence,
+    /// and the outline and the table hold no rows, so a landing finds the
+    /// failure banner, not an empty canvas.</summary>
+    [Fact]
+    public void AFailedReloadWhoseClearThrowsStillSaysItFailed() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("board.canvas");
+        using OutlineHost host = HostOutline(document);
+        document.SeatSelectionSilently("loose");
+        host.Settle();
+        Assert.NotEmpty(host.Surface.OutlineForTests.RootsForTests);
+        // Not UTF-8: a lone 0xFF byte inside otherwise valid JSON.
+        byte[] head = System.Text.Encoding.UTF8.GetBytes("{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"");
+        byte[] tail = System.Text.Encoding.UTF8.GetBytes("\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}],\"edges\":[]}");
+        File.WriteAllBytes(Path.Combine(_fixture.Root, "board.canvas"), [.. head, 0xFF, .. tail]);
+        bool faulted = false;
+        PropertyChangedEventHandler fault = (_, changed) =>
+        {
+            if (!faulted && changed.PropertyName == nameof(CanvasSelection.Selected) && document.IsApplying)
+            {
+                faulted = true;
+                throw new InvalidOperationException("a fault after the clear's seat");
+            }
+        };
+        document.Selection.PropertyChanged += fault;
+        try
+        {
+            _ = Record.Exception(document.Load);
+        }
+        finally
+        {
+            document.Selection.PropertyChanged -= fault;
+        }
+        Assert.True(faulted, "premise: the failed reload's apply cleared the seat and then threw.");
+        Assert.Empty(document.Outline);
+        host.Settle();
+
+        Assert.Equal(CanvasLoadState.Failed, document.State);
+        Assert.Equal(document.AppliedPublication!.LoadMessage, document.StateMessage);
+        Assert.NotNull(document.StateMessage);
+        Assert.Empty(host.Surface.OutlineForTests.RootsForTests);
+        Assert.Empty(TableRowIds(host));
+    });
+
+    /// <summary>The node ids of the rows the table has bound.</summary>
+    private static string[] TableRowIds(OutlineHost host) =>
+        [.. host.Surface.TableForTests.GridForTests.Grid.Items.OfType<CanvasTableRow>().Select(static row => row.NodeId)];
 
     private static string? FocusedRowId() =>
         (Keyboard.FocusedElement as FrameworkElement)?.DataContext is CanvasOutlineRowViewModel row ? row.Id : null;

@@ -1354,7 +1354,7 @@ internal sealed class CanvasSurfaceView : UserControl, ICanvasSurfacePresenter
     /// comes into view whatever Follow Selection says.</summary>
     private LandingSeat LandOnBoard(CanvasDocumentViewModel model, string nodeId)
     {
-        model.SeatSelectionSilently(nodeId);
+        model.SeatLandingSilently(nodeId);
         _visual.RevealNode(nodeId, CanvasMoveOrigin.OnSurface);
         return LandingSeats.On(_visual);
     }

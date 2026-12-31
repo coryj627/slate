@@ -225,7 +225,7 @@ internal sealed partial class FilesSidebarViewModel
                         SayOrHoldMoveToLine(
                             picker,
                             generation,
-                            new A11yEvent.HostComposed(failure, A11yPriority.High),
+                            new A11yEvent.HostComposed(failure, A11yPriority.Medium),
                             landFirst: () => picker.FailLoading(failure))).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { }
