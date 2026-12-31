@@ -2127,9 +2127,10 @@ public partial class MainWindow : Window
     /// <summary>Plan 47 CB-46, 46-51b (#2190): what a held key has said while the chords
     /// say wait, so a hold says the busy sentence once. Its mark ends at the key's release
     /// (<see cref="Window_KeyUp"/>), at a release the seal takes (<see cref="SealTakes"/>),
-    /// when the window deactivates, and when the keys go to another source
-    /// (<see cref="Window_KeysWentToAnotherSource"/>), after both of which no release may
-    /// come.</summary>
+    /// when the window deactivates, after which no release may come, and when the keys go to
+    /// another source (<see cref="Window_KeysWentToAnotherSource"/>). A context menu's
+    /// release never reaches the window; a menu bar submenu and a combo box's list do route
+    /// theirs to it, so there the mark ends early.</summary>
     private readonly WaitSaidThisHold _waitSaidThisHold = new();
 
     private static Key TheKeyOfThePress(KeyEventArgs e) => e.Key switch
@@ -2144,7 +2145,9 @@ public partial class MainWindow : Window
     /// stop at its popup (ContextMenu.IgnoreModelParentBuildRoute), so a key let go there
     /// never reaches <see cref="Window_KeyUp"/>, and the hold's mark ends as the keys leave.
     /// A move to no element is no move to another source; the window's deactivation forgets
-    /// the mark on its own. The window's source is read off <paramref name="sender"/>, the
+    /// the mark on its own. That holds while the window hosts no Win32 child, and it hosts
+    /// none: keys going into one move to no element while the window stays active, so the
+    /// mark would stay. The window's source is read off <paramref name="sender"/>, the
     /// window that heard the move. Registered past handled, a record only: it marks nothing
     /// handled, moves no focus and says nothing.</summary>
     private void Window_KeysWentToAnotherSource(object sender, KeyboardFocusChangedEventArgs e)

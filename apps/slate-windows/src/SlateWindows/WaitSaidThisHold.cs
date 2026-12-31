@@ -12,9 +12,11 @@ namespace SlateWindows;
 /// key pressed during a hold takes the mark, so the first key's next repeat says the sentence
 /// again. The mark ends when its key goes up, by the window's own key-up route or under the
 /// seal, which takes the release first; when the window deactivates, since a key let go in
-/// another window sends this one no release; and when the keys go to another source, a
-/// context menu's popup or another of the shell's windows, whose releases never reach the
-/// window either. A press after the mark ends is a new hold.
+/// another window sends this one no release; and when the keys go to another source. A
+/// context menu's release never reaches the window, since its key events stop at its popup;
+/// a menu bar submenu and a combo box's list do route theirs to the window, so there the
+/// mark ends early, and a key still held as the keys come back says the sentence once more.
+/// A press after the mark ends is a new hold.
 /// </summary>
 internal sealed class WaitSaidThisHold
 {
