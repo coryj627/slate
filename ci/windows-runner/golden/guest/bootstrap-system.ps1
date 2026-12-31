@@ -27,6 +27,20 @@ try {
     # Inside the try: a missing or unloadable module copy is a bootstrap
     # failure like any other (error file and shutdown), not a silent exit.
     Import-Module 'C:\slate-guest\SlateCiHost.psm1' -Force
+    # C: is a fork of the golden disk, deleted when this VM ends, so nothing on
+    # it has to survive a power cut and Windows need not force writes to it: a
+    # forced write takes about 2 ms, and the tests make a great many.
+    # The cache disk is another disk, kept after a trusted main run, and stays
+    # as it is. A failure here costs a job time and nothing else, so it is
+    # logged and the start goes on; the job's log says which it got.
+    $flush = 'forced'
+    try {
+        Disable-SlateDiskFlush -DiskNumber (Get-Partition -DriveLetter C).DiskNumber
+        $flush = 'off'
+    } catch {
+        Write-Log "disk flushes stay on: $_"
+    }
+    Write-Log "disk flushes on C: $flush"
     Write-Log 'waiting for KVP items'
     $kvpKey = 'HKLM:\SOFTWARE\Microsoft\Virtual Machine\External'
     # The host sends the JIT chunks first and these items after them in
@@ -76,7 +90,7 @@ try {
     Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses ($items['slate.dns'] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     Write-Log ('network: {0} via {1}' -f $items['slate.ip'], $items['slate.gateway'])
 
-    $envLines = @()
+    $envLines = @("SLATE_OS_DISK_FLUSH=$flush")
     if ($items['slate.cache'] -eq '1') {
         $volume = $null
         $volumeWait = [System.Diagnostics.Stopwatch]::StartNew()

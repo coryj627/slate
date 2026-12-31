@@ -236,7 +236,7 @@ Describe 'windows.yml routing through the router' {
     }
     It 'every routed lane prints its runner first, and the router''s attempt only through the environment' {
         $record = '    steps:', '      - name: Record the runner', '        env:', '          ROUTER_ATTEMPT: ${{ needs.route.outputs.attempt }}',
-            '        run: Write-Host "runner=${{ runner.name }} environment=${{ runner.environment }} attempt=${{ github.run_attempt }} router-attempt=$env:ROUTER_ATTEMPT"'
+            '        run: Write-Host "runner=${{ runner.name }} environment=${{ runner.environment }} attempt=${{ github.run_attempt }} router-attempt=$env:ROUTER_ATTEMPT os-disk-flush=$env:SLATE_OS_DISK_FLUSH"'
         foreach ($job in 'rust-tests', 'windows', 'windows-model-shard') {
             (Get-JobBlock $windows $job) | Should -Match (Get-Lines $record) -Because "$job's first step names the effective pool"
         }

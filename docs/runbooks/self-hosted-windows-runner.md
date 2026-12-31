@@ -1335,6 +1335,17 @@ Look there first when a recording shows something new.
   change needs a rebuild, not a re-verification. Defender's three are a
   warning instead: its tamper protection may refuse them.
 
+**A job VM does not force writes to its `C:`.** Windows makes a program that
+asks for a safe write wait about 2 ms for the disk, and the tests ask a great
+many times. `C:` is deleted with the VM, so at every start the guest's
+`bootstrap-system.ps1` tells Windows that the disk needs no flushes
+(`Disable-SlateDiskFlush` in `SlateCiHost.psm1`; Device Manager calls it
+"Turn off Windows write-cache buffer flushing on the device"). The cache disk
+is kept after a trusted `main` run and still gets its flushes. The first step
+of each routed job, "Record the runner", prints `os-disk-flush=off`; `forced`
+means the setting did not take, which makes the job slower and nothing else,
+and an empty value means a rented runner or an image built before this change.
+
 **Defender's definitions are as old as the image.** Real-time protection
 stays on, but a job VM does not learn of malware found after the build. Phase
 1 takes the newest definitions, so a rebuild is what renews them, and the
@@ -1410,11 +1421,12 @@ manifest lists. On a home VM the image's hash-pinned `pythonVersion`
 patch that host's tool cache holds.
 
 Rebuild too when the guest scripts, the provisioning scripts, or the
-module's KVP functions (`Select-SlateKvpItems`, `Join-KvpChunks`, and their
-host-side partner `Split-KvpChunks`) change. The image carries its own
-copies of the guest scripts and the module, so reinstalling only the host
-code leaves the guest out of step. If the KVP format moves on one side
-only, every handoff ends in `no JIT config arrived within 300 s`.
+module's guest functions (`Select-SlateKvpItems`, `Join-KvpChunks`, whose
+host-side partner is `Split-KvpChunks`, and `Disable-SlateDiskFlush`)
+change. The image carries its own copies of the guest scripts and the
+module, so reinstalling only the host code leaves the guest out of step. If
+the KVP format moves on one side only, every handoff ends in `no JIT config
+arrived within 300 s`.
 
 Rebuild from a newer ISO when Windows itself needs servicing: the image
 takes no Windows updates. If every VM starts logging

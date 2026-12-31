@@ -317,7 +317,7 @@ jobs:
       - name: Record the runner
         env:
           ROUTER_ATTEMPT: ${{ needs.route.outputs.attempt }}
-        run: Write-Host "runner=${{ runner.name }} environment=${{ runner.environment }} attempt=${{ github.run_attempt }} router-attempt=$env:ROUTER_ATTEMPT"
+        run: Write-Host "runner=${{ runner.name }} environment=${{ runner.environment }} attempt=${{ github.run_attempt }} router-attempt=$env:ROUTER_ATTEMPT os-disk-flush=$env:SLATE_OS_DISK_FLUSH"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -752,7 +752,7 @@ jobs:
       - name: Record the runner
         env:
           ROUTER_ATTEMPT: ${{ needs.route.outputs.attempt }}
-        run: Write-Host "runner=${{ runner.name }} environment=${{ runner.environment }} attempt=${{ github.run_attempt }} router-attempt=$env:ROUTER_ATTEMPT"
+        run: Write-Host "runner=${{ runner.name }} environment=${{ runner.environment }} attempt=${{ github.run_attempt }} router-attempt=$env:ROUTER_ATTEMPT os-disk-flush=$env:SLATE_OS_DISK_FLUSH"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -1169,7 +1169,7 @@ jobs:
       - name: Record the runner
         env:
           ROUTER_ATTEMPT: ${{ needs.route.outputs.attempt }}
-        run: Write-Host "runner=${{ runner.name }} environment=${{ runner.environment }} attempt=${{ github.run_attempt }} router-attempt=$env:ROUTER_ATTEMPT"
+        run: Write-Host "runner=${{ runner.name }} environment=${{ runner.environment }} attempt=${{ github.run_attempt }} router-attempt=$env:ROUTER_ATTEMPT os-disk-flush=$env:SLATE_OS_DISK_FLUSH"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
