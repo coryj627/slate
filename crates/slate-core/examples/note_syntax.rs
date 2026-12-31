@@ -3,7 +3,7 @@
 
 //! Prints Slate's syntax in the note given on standard input, one item on a line.
 //!
-//! `scripts/check-note-syntax-links.sh` builds this program and checks that it
+//! `scripts/check-small-programs-link.sh` builds this program and checks that it
 //! holds no tree-sitter grammar, so it must call nothing but `note_syntax`.
 
 use std::io::{Read, Write};

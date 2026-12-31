@@ -874,9 +874,33 @@ fn unrendered_speech(source: &str) -> String {
     }
 }
 
-/// The loose tree of [`latex_to_mathml_trees`]: the MathML a block keeps.
-#[cfg(test)]
-fn latex_to_mathml(latex: &str) -> String {
+/// The MathML of one formula, without its speech and braille: the `mathml`
+/// that [`render_math_blocks`] gives. Empty when the formula cannot be
+/// converted or is over [`MAX_FORMULA_SOURCE_BYTES`].
+///
+/// It is for a host whose screen reader reads the MathML itself, such as
+/// Stylus. It never calls MathCAT, so a program that converts formulas only
+/// with this function links neither MathCAT nor its rules.
+/// `scripts/check-small-programs-link.sh` checks that.
+///
+/// # For a formula that you did not write
+///
+/// [`render_math`] converts on a worker thread with a stack of 64 MiB. This
+/// function converts on the caller's thread, so the caller must allow for:
+///
+/// - **A panic.** pulldown-latex 0.8 panics at some text that is not ASCII,
+///   as in `\color{#日本}x`.
+/// - **A stack overflow,** which ends the process and cannot be caught. On a
+///   stack of 1 MiB, 3,000 `\sqrt` in a row are enough (#2199).
+/// - **A large result.** A macro that repeats its argument doubles the MathML
+///   at each level: 81 bytes can give 3 MB. The source cap does not stop it.
+///
+/// The Mac app, the Windows app and the command-line tool use
+/// [`render_math_blocks`] instead.
+pub fn latex_to_mathml(latex: &str) -> String {
+    if latex.len() > MAX_FORMULA_SOURCE_BYTES {
+        return String::new();
+    }
     latex_to_mathml_trees(latex).loose
 }
 
@@ -3629,6 +3653,13 @@ mod tests {
         assert_ne!(base.fingerprint(), style_change.fingerprint());
         assert_ne!(base.fingerprint(), verb_change.fingerprint());
         assert_ne!(base.fingerprint(), braille_change.fingerprint());
+    }
+
+    #[test]
+    fn latex_to_mathml_keeps_the_source_cap() {
+        let at_the_cap = "x".repeat(MAX_FORMULA_SOURCE_BYTES);
+        assert!(!latex_to_mathml(&at_the_cap).is_empty());
+        assert!(latex_to_mathml(&format!("{at_the_cap}x")).is_empty());
     }
 
     #[test]

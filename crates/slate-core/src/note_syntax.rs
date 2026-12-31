@@ -9,7 +9,7 @@
 //! same rules, because `editor_spans` takes these items from here.
 //!
 //! It links no tree-sitter grammar, so a small program stays small.
-//! `scripts/check-note-syntax-links.sh` checks that.
+//! `scripts/check-small-programs-link.sh` checks that.
 //!
 //! ## Which one counts
 //!
