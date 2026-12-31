@@ -357,6 +357,22 @@ public sealed class ShellSealAdmissionCensus
         Assert.True(
             PastHandled(accessKeys),
             "the access-key gate no longer listens past handled — a menu item's answer hides its candidate from the seal");
+
+        // Plan 47 CB-46, 46-51b (#2190): the window hears the keys leave for another source,
+        // past handled, so a hold's mark ends when a context menu takes them even where an
+        // element marked the move handled. The fact that measures it wires the handler on its
+        // own host window, so the window's own registration is pinned here.
+        InvocationExpressionSyntax keysLeaving = Assert.Single(
+            Registrations(sources),
+            invocation => invocation.ArgumentList.Arguments.Count > 0
+                && CSharpSource.Normalize(invocation.ArgumentList.Arguments[0].Expression)
+                    == "Keyboard.LostKeyboardFocusEvent");
+        Assert.Equal(
+            "newKeyboardFocusChangedEventHandler(Window_KeysWentToAnotherSource)",
+            CSharpSource.Normalize(keysLeaving.ArgumentList.Arguments[1].Expression));
+        Assert.True(
+            PastHandled(keysLeaving),
+            "the window no longer hears the keys leave past handled, so a focus move an element marked handled keeps a hold's mark");
     }
 
     /// <summary>

@@ -1750,7 +1750,9 @@ public sealed class SidebarTreeKeysTests : IDisposable
     /// the busy sentence again, and going there and back says nothing. Where the desktop
     /// gives a popup the keys, they go by a context menu opened as Sort and group opens its
     /// own; where it refuses them (#1680), by a second source, a child window of the host
-    /// window. The log line names the path, and the fact never skips.
+    /// window, and only where the menu took no keys off the row as it opened, so the move to
+    /// the second source is what ends the hold. The log line names the path, and the fact
+    /// never skips.
     /// </summary>
     [Fact]
     public void AReleaseWhereTheKeysWentAwayThenAFreshCtrlZSaysWaitAgain() => RunSta(() =>
@@ -1767,17 +1769,30 @@ public sealed class SidebarTreeKeysTests : IDisposable
         _ = menu.Items.Add(item);
         menu.Opened += (_, _) => item.Focus();
         System.Windows.Interop.HwndSource? second = null;
+        int leftTheRow = 0;
+        KeyboardFocusChangedEventHandler rowProbe = (_, e) =>
+        {
+            if (ReferenceEquals(e.OldFocus, row))
+            {
+                leftTheRow++;
+            }
+        };
         try
         {
             int before = HoldCtrlZSayingWaitOnce(host, row);
 
+            row.AddHandler(Keyboard.LostKeyboardFocusEvent, rowProbe, handledEventsToo: true);
             menu.IsOpen = true;
             PumpedDispatcher.Drain();
+            row.RemoveHandler(Keyboard.LostKeyboardFocusEvent, rowProbe);
             bool menuHasTheKeys = menu.IsKeyboardFocusWithin;
             string path = menuHasTheKeys ? "a context menu" : "a second source";
             TestContext.Current.TestOutputHelper?.WriteLine($"keys moved by: {path}");
             if (!menuHasTheKeys)
             {
+                Assert.True(
+                    leftTheRow == 0,
+                    $"premise: keys moved by: a second source: the context menu took the keys off the row as it opened ({leftTheRow} moves), so the menu, not the second source, ended the hold.");
                 menu.IsOpen = false;
                 PumpedDispatcher.Drain();
                 Assert.True(
@@ -1810,6 +1825,7 @@ public sealed class SidebarTreeKeysTests : IDisposable
         }
         finally
         {
+            row.RemoveHandler(Keyboard.LostKeyboardFocusEvent, rowProbe);
             menu.IsOpen = false;
             if (!ReferenceEquals(row, Keyboard.FocusedElement))
             {
