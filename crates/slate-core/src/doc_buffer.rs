@@ -21,7 +21,8 @@
 //! window-cannot-isolate fallback.
 
 use crate::editor_spans::{
-    CommentIndex, RangedHighlight, StructureSnapshot, highlight_spans, highlight_window,
+    CommentIndex, RangedHighlight, StructureSnapshot, formula_block_crosses, highlight_spans,
+    highlight_window,
 };
 use crate::text_buffer::TextBuffer;
 use std::sync::Arc;
@@ -319,11 +320,7 @@ impl DocBufferState {
                     .buffer
                     .byte_slice_to_string(self.fm_end..self.buffer.len_bytes());
                 win_start >= self.fm_end
-                    && crate::math::display_math_crosses(
-                        &body,
-                        win_start - self.fm_end,
-                        win_end - self.fm_end,
-                    )
+                    && formula_block_crosses(&body, win_start - self.fm_end, win_end - self.fm_end)
             },
         )
         .unwrap_or_else(|| {

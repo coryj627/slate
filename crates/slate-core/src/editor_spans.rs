@@ -307,10 +307,7 @@ pub(crate) fn highlight_spans_in_range_with(
         raw_structure,
         body_struct,
         &comments,
-        || {
-            win_start >= fm_end
-                && crate::math::display_math_crosses(body, win_start - fm_end, win_end - fm_end)
-        },
+        || win_start >= fm_end && formula_block_crosses(body, win_start - fm_end, win_end - fm_end),
     )
     .unwrap_or_else(whole)
 }
@@ -330,8 +327,8 @@ pub(crate) fn highlight_spans_in_range_with(
 /// (body-local offsets), exactly as [`highlight_spans_in_range_with`] requires.
 ///
 /// `formula_block_crosses` tells if a `$$` pair of the body crosses an end of
-/// the window ([`crate::math::display_math_crosses`]). It reads the whole body,
-/// so it is called only if the answer can matter.
+/// the window ([`formula_block_crosses`]). It reads the whole body, so it is
+/// called only if the answer can matter.
 pub(crate) fn highlight_window(
     window_text: &str,
     win_start: usize,
@@ -439,6 +436,18 @@ pub(crate) fn highlight_window(
         applied_range: win_start..win_end,
         spans,
     })
+}
+
+/// Whether a `$$` pair of `body` crosses an end of the window `start..end`.
+///
+/// The marks pair up twice. The first time, in the note as it is, tells which
+/// `%%` are comments. The second time, without what the comments say, tells
+/// which formulas there are: a `$$` or a backtick in a comment pairs with
+/// nothing outside it (#2362).
+pub(crate) fn formula_block_crosses(body: &str, start: usize, end: usize) -> bool {
+    let crosses = |text: &str| crate::math::display_math_crosses(text, start, end);
+    crosses(body)
+        || crate::note_syntax::body_without_comments(body).is_some_and(|(_, text)| crosses(&text))
 }
 
 // --- Range-scope helpers (#379) ---------------------------------------
@@ -1734,9 +1743,12 @@ fn highlight_spans_reference(source: &str) -> Vec<EditorSpan> {
         .map(|found| if is_mark(found) { 'x' } else { found.1 })
         .collect();
     let not_text = crate::links::BodyLinks::of(&plain[fm_end..]).not_text();
+    // Without those marks, the parser can lose a code block of the note.
+    let in_code_block = |span: &EditorSpan| holds(&code_blocks, span.start_byte as usize - fm_end);
     let mut found = wikilink_spans(&plain);
     found.extend(citation_spans(&plain));
     found.retain(|span| !holds(&not_text, span.start_byte as usize - fm_end));
+    found.retain(|span| !in_code_block(span));
     let is_code = |span: &EditorSpan| span.kind == EditorSpanKind::InlineCode;
     let mut code = markdown_spans(&plain[fm_end..]);
     code.retain(is_code);
@@ -1747,7 +1759,7 @@ fn highlight_spans_reference(source: &str) -> Vec<EditorSpan> {
     code.retain(|code| {
         let holds_it =
             |item: &EditorSpan| (item.start_byte..item.end_byte).contains(&code.start_byte);
-        !found.iter().any(holds_it)
+        !in_code_block(code) && !found.iter().any(holds_it)
     });
     spans.retain(|span| !is_code(span));
     spans.extend(code);
@@ -2790,6 +2802,20 @@ mod tests {
         );
     }
 
+    /// The code blocks stay those of the note, whatever a comment holds. Here
+    /// the comment hides the start of an HTML block, and without that start the
+    /// last fence would close one. The `~~~` in the properties keeps the paint
+    /// of the code block from covering the link.
+    #[test]
+    fn a_code_block_stays_one_when_a_comment_hides_html_above_it() {
+        let source = "---\n~~~\n---\n%%\n<!-- comment\n%% a comment %%\n  ```\n-->\n\
+                      ```\n> [[Q]] [@k] `x`\n";
+        for text in ["[[Q]]", "[@k]", "`x`"] {
+            assert_eq!(kinds_at(source, text), [], "{text}");
+        }
+        assert_eq!(highlight_spans(source), highlight_spans_reference(source));
+    }
+
     #[test]
     fn consolidated_matches_reference_exhaustive() {
         // #388 differential arbiter, deterministic: the fused two-pass
@@ -3431,6 +3457,46 @@ mod range_proptests {
             assert_ranged_invariant(&src, at, at).unwrap();
             let applied = highlight_spans_in_range(&src, at..at).applied_range;
             assert_ne!(applied, 0..src.len(), "{src:?}");
+        }
+    }
+
+    /// What a comment holds pairs with nothing outside it. So a `$$` or a
+    /// backtick in one changes which `$$` pair up below it (#2362).
+    #[test]
+    fn a_comment_that_hides_a_formula_mark_reaches_a_window_far_below() {
+        for (above, line) in [
+            ("%%\n> $$\n%% a comment %%\n$$", "$$ [[M]] [@m] $$\n"),
+            ("%% ` %% $$ ` x", "$$ [[M]] [@m] $$\n"),
+            ("%%\n$$\n%%\n\n$$\nx", "[[M]] #tag\n\ny\n$$\n"),
+            (
+                "---\ntitle: x\n---\n\n%%\n$$\n%%\n\n$$\nx",
+                "[[M]] #tag\n\ny\n$$\n",
+            ),
+        ] {
+            let src = format!("{above}\n\n{line}");
+            let at = src.len() - line.len();
+            assert_ranged_invariant(&src, at, at).unwrap();
+            let buffer = crate::doc_buffer::DocBufferState::new(&src);
+            let got = buffer.highlight_in_range(at, at);
+            assert_eq!(got, highlight_spans_in_range(&src, at..at), "{src:?}");
+        }
+    }
+
+    /// Other notes with a comment and formulas keep the fast way.
+    #[test]
+    fn formulas_beside_a_comment_cost_no_whole_note() {
+        for above in [
+            "%% a %%\n\n$$\nx\n$$",
+            "%%\n$$\nhidden\n$$\n%%\n\n$$\nx\n$$",
+            "%% costs $5 %%\n\n$$\nx\n$$",
+        ] {
+            let src = format!("{above}\n\nprose with [[Link]] here\n\n$$\ny\n$$\n");
+            let at = src.find("prose").unwrap();
+            assert_ranged_invariant(&src, at, at).unwrap();
+            let applied = highlight_spans_in_range(&src, at..at).applied_range;
+            assert_ne!(applied, 0..src.len(), "{src:?}");
+            let buffer = crate::doc_buffer::DocBufferState::new(&src);
+            assert_eq!(buffer.highlight_in_range(at, at).applied_range, applied);
         }
     }
 
