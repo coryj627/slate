@@ -525,10 +525,19 @@ public partial class MainWindow
         });
     }
 
-    /// <summary>The rename made, its row closed, and the keys on the query's row.</summary>
+    /// <summary>The rename made, its row closed, and the keys on the query's row. A rename a
+    /// change refused leaves the row as it is.</summary>
     private void CommitTheRename(string id, string name)
     {
-        BasesWorkspace?.RenameSavedQuery(id, name);
+        // Plan 47 CB-46, 46-51b (#2190): during a change the workspace says the wait line and
+        // renames nothing. The row stays open with the name typed, its selection and the keys,
+        // so the same Enter renames once the change ends; closed, it lost the name, and Rename…
+        // filled in the old one again.
+        bool saidWait = BasesWorkspace?.RenameSavedQuery(id, name) == true;
+        if (saidWait)
+        {
+            return;
+        }
         QueriesRenameRow.Visibility = Visibility.Collapsed;
         _pendingRenameSavedQueryId = null;
         LandOnSavedQueries();

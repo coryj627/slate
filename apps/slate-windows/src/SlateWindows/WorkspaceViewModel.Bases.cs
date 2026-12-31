@@ -2008,19 +2008,24 @@ internal sealed partial class WorkspaceViewModel
             WorkspaceOpenTarget.NewTab);
     }
 
-    internal void RenameSavedQuery(string id, string name)
+    /// <summary>Renames the saved query <paramref name="id"/> to <paramref name="name"/>, and
+    /// says what came of it.</summary>
+    /// <returns>True when a change running refused it: the busy sentence was said and nothing
+    /// changed, so the window keeps the rename as the reader left it. False otherwise: the
+    /// rename was made, or an empty name or a failed rename was said.</returns>
+    internal bool RenameSavedQuery(string id, string name)
     {
         // Plan 47 CB-46, 46-51b (#2190): said and refused during a change.
         if (SaidWaitForAStructuralChange())
         {
-            return;
+            return true;
         }
 
         string trimmed = name.Trim();
         if (trimmed.Length == 0)
         {
             _announce(new A11yEvent.BasesSavedQueryRenameNameNeeded());
-            return;
+            return false;
         }
         try
         {
@@ -2029,7 +2034,7 @@ internal sealed partial class WorkspaceViewModel
         catch (VaultException failure)
         {
             _announce(new A11yEvent.BasesSavedQueryRenameFailed(BasePhrase.ErrorDetail(failure)));
-            return;
+            return false;
         }
         // As the Saved queries list will name it (#1301, AR-56).
         _announce(new A11yEvent.BasesSavedQueryRenamed(SavedQuerySpokenName(id, trimmed)));
@@ -2062,6 +2067,7 @@ internal sealed partial class WorkspaceViewModel
         // change, so direct documents keep their handles.
         RefreshSavedQueryDependents(id, deleted: false, reloadQueryDocuments: false);
         RefreshBaseQueries();
+        return false;
     }
 
     internal void DeleteSavedQuery(string id)
