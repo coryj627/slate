@@ -679,6 +679,1029 @@ public sealed class ReadingCalloutTests
         Assert.Contains(mark, DocumentText(harness.Surface), StringComparison.Ordinal);
     }
 
+    /// <summary>Plan 47 CB-46 46-73: inserts <paramref name="inserted"/> into
+    /// the note's text at <paramref name="at"/> and re-projects, as the text
+    /// observer's debounce does in the app.</summary>
+    private static void EditAt(ReadingDiagramTests.StageHarness harness, int at, string inserted, string shown)
+    {
+        harness.Tab.EditorDocument!.Replace(at, 0, inserted);
+        harness.Model.Refresh();
+        PumpedDispatcher.Drain();
+        Assert.Contains(shown, DocumentText(harness.Surface), StringComparison.Ordinal);
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: replaces the first <paramref name="old"/>
+    /// in the note's text with <paramref name="replacement"/> and re-projects;
+    /// with <paramref name="refresh"/> false the edit waits for the next
+    /// re-projection, so several edits land in one build.</summary>
+    private static void Rewrite(ReadingDiagramTests.StageHarness harness, string old, string replacement, bool refresh = true)
+    {
+        int at = harness.Tab.Text.IndexOf(old, StringComparison.Ordinal);
+        Assert.True(at >= 0, $"premise: the note holds \"{old}\"");
+        harness.Tab.EditorDocument!.Replace(at, old.Length, replacement);
+        if (refresh)
+        {
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: three callouts of one type and fold
+    /// marker, as in the owner's walks.</summary>
+    private const string WalkCallouts =
+        "> [!faq]+ Alpha\n> Alpha body.\n\n"
+        + "> [!faq]+ Bravo\n> Bravo body.\n\n"
+        + "> [!faq]+ Charlie\n> Charlie body.\n\n";
+
+    private const string WalkNote = "# Walk\n\nLine before.\n\n" + WalkCallouts + "Line after.\n";
+
+    /// <summary>The callout the author adds at the top in the owner's first
+    /// walk.</summary>
+    private const string NewCallout = "> [!faq]+ New\n> New body.\n\n";
+
+    /// <summary>Folds or unfolds the callout whose title holds
+    /// <paramref name="title"/>, as Enter on its title does.</summary>
+    private static void Toggle(ReadingSurface surface, string title)
+    {
+        surface.ToggleCallout(CalloutOf(surface, title), Title(surface, title));
+        PumpedDispatcher.Drain();
+    }
+
+    /// <summary>Asserts which callouts show folded after
+    /// <paramref name="after"/>: a folded callout's title says so and its
+    /// body is not built; an open one's title says open and its body is
+    /// shown.</summary>
+    private static void AssertFolds(ReadingSurface surface, string after, params (string Title, string Body, bool Folded)[] expected)
+    {
+        string text = DocumentText(surface);
+        var wrong = new List<string>();
+        foreach ((string title, string body, bool folded) in expected)
+        {
+            if (CalloutOf(surface, title).Folded != folded
+                || text.Contains(body, StringComparison.Ordinal) == folded)
+            {
+                wrong.Add($"\"{title}\" is not {(folded ? "folded" : "open")}");
+            }
+        }
+        Assert.True(wrong.Count == 0, $"{after}: {string.Join("; ", wrong)}");
+    }
+
+    /// <summary>Plan 47 CB-46 46-73 (#1955, 7269240331 point 1), the owner's
+    /// first walk: the reader folds Bravo of three faq callouts and the
+    /// author adds a faq callout at the top. Bravo stays folded and the rest
+    /// stay open; when Bravo's title is then edited, its fold stays with
+    /// it.</summary>
+    [Fact]
+    public void ACalloutAddedAboveLeavesTheFoldOnItsCallout()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-added-above", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Bravo",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            EditAt(harness, harness.Tab.Text.IndexOf("> [!faq]+ Alpha", StringComparison.Ordinal), NewCallout, "New body.");
+            AssertFolds(
+                surface,
+                "a callout added at the top",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised");
+            AssertFolds(
+                surface,
+                "then Bravo's title edited",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73, the owner's second walk: the reader folds
+    /// Bravo and the author edits its title. The fold stays: the title line
+    /// reads "Faq callout, collapsed, Bravo, revised", and the store keeps
+    /// the callout's key.</summary>
+    [Fact]
+    public void ATitleEditKeepsTheCalloutsFold()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-title-edit", WalkNote, hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            string key = CalloutOf(surface, "Bravo").Key;
+            Assert.True(harness.Tab.CalloutFoldChoice(key) == true, "premise: the store holds the reader's fold");
+
+            Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised");
+            AssertFolds(
+                surface,
+                "Bravo's title edited",
+                ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+            Assert.Equal(key, CalloutOf(surface, "Bravo, revised").Key);
+            surface.CaretPosition = TitleStart(Title(surface, "Bravo, revised"));
+            Assert.Equal("Faq callout, collapsed, Bravo, revised", Spoken(CaretLine(surface)));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a callout whose type or fold marker
+    /// changes is new, so it starts at its authored marker even when the
+    /// reader folded or opened it: the tip callout Alpha, folded, changed
+    /// to faq opens, and Charlie, which the reader folded and opened again,
+    /// starts folded when its marker becomes <c>-</c>. The other callouts
+    /// keep their folds, through a title edit after.</summary>
+    [Fact]
+    public void ATypeOrMarkerChangeStartsThatCalloutAtItsMarker()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-type-marker", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+
+            Rewrite(harness, "> [!faq]+ Alpha", "> [!tip]+ Alpha");
+            AssertFolds(
+                surface,
+                "Alpha's type changed",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            Toggle(surface, "Alpha");
+            AssertFolds(
+                surface,
+                "premise: the reader folded the tip callout Alpha",
+                ("Alpha", "Alpha body.", true), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+            Rewrite(harness, "> [!tip]+ Alpha", "> [!faq]+ Alpha");
+            AssertFolds(
+                surface,
+                "the folded tip callout Alpha changed to faq",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            Toggle(surface, "Charlie");
+            Toggle(surface, "Charlie");
+            Assert.True(
+                harness.Tab.CalloutFoldChoice(CalloutOf(surface, "Charlie").Key) == false,
+                "premise: the store holds the reader's choice to keep Charlie open");
+            Rewrite(harness, "> [!faq]+ Charlie", "> [!faq]- Charlie");
+            AssertFolds(
+                surface,
+                "Charlie, which the reader opened, changed to the - marker",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", true));
+
+            Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised");
+            AssertFolds(
+                surface,
+                "then Bravo's title edited",
+                ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", true));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a change that rewrites every rendered
+    /// title of one type and marker in one build, as a citation style that
+    /// changes how a cited title reads does, keeps each fold on its callout:
+    /// the callouts left over with one type and marker pair by their close
+    /// titles. Their bodies, which the change leaves alone, would pair them
+    /// where no title stayed close, as when a title is only a
+    /// citation.</summary>
+    [Fact]
+    public void EveryTitleOfOneKindRewrittenInOneBuildKeepsTheFolds()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-every-title", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            foreach (string name in new[] { "Alpha", "Bravo", "Charlie" })
+            {
+                Rewrite(harness, $"> [!faq]+ {name}\n", $"> [!faq]+ {name} (Smith 2024)\n", refresh: false);
+            }
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            AssertFolds(
+                surface,
+                "every title rewritten in one build",
+                ("Alpha (Smith 2024)", "Alpha body.", false), ("Bravo (Smith 2024)", "Bravo body.", true), ("Charlie (Smith 2024)", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a callout moved down the note keeps its
+    /// fold, through a title edit after.</summary>
+    [Fact]
+    public void ACalloutMovedDownTheNoteKeepsItsFold()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-moved", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            const string bravo = "> [!faq]+ Bravo\n> Bravo body.\n\n";
+            Rewrite(harness, bravo, string.Empty, refresh: false);
+            Rewrite(harness, "Line after.", bravo + "Line after.");
+            string text = DocumentText(surface);
+            Assert.True(
+                text.IndexOf("Charlie", StringComparison.Ordinal) < text.IndexOf("Bravo", StringComparison.Ordinal),
+                "premise: Bravo now stands below Charlie");
+            AssertFolds(
+                surface,
+                "Bravo moved below Charlie",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised");
+            AssertFolds(
+                surface,
+                "then Bravo's title edited",
+                ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: of two callouts with one type, marker and
+    /// title, the folded second stays folded through an edit elsewhere, and
+    /// keeps its fold when its own title is then edited; the first stays
+    /// open throughout.</summary>
+    [Fact]
+    public void TheSecondOfTwoIdenticalCalloutsKeepsItsFoldThroughATitleEdit()
+    {
+        RunSta(() =>
+        {
+            const string note = "# Same\n\nLine before.\n\n> [!faq]+ Same\n> Same body one.\n\n> [!faq]+ Same\n> Same body two.\n\nLine after.\n";
+            using var harness = Open("cb46-73-identical", note);
+            ReadingSurface surface = harness.Surface;
+            Paragraph[] titles = Paragraphs(surface.Document.Blocks).Where(paragraph => ReadingSemantics.CalloutOf(paragraph) is not null).ToArray();
+            Assert.True(titles.Length == 2, "premise: the note shows two callouts");
+            surface.ToggleCallout(ReadingSemantics.CalloutOf(titles[1])!, titles[1]);
+            PumpedDispatcher.Drain();
+
+            Rewrite(harness, "Line before.", "Line before, edited.");
+            string text = DocumentText(surface);
+            Assert.True(
+                text.Contains("Same body one.", StringComparison.Ordinal) && !text.Contains("Same body two.", StringComparison.Ordinal),
+                "an edit elsewhere: the second is not the one folded");
+
+            Rewrite(harness, "> [!faq]+ Same\n> Same body two.", "> [!faq]+ Same, revised\n> Same body two.");
+            text = DocumentText(surface);
+            Assert.True(text.Contains("Same body one.", StringComparison.Ordinal), "the second's title edited: the first is folded");
+            Assert.True(CalloutOf(surface, "Same, revised").Folded, "the second's title edited: the second lost its fold");
+            Assert.DoesNotContain("Same body two.", text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: the tab keeps the callouts its last
+    /// build showed across a rescan reload, which replaces its reading model,
+    /// so a fold made before an insertion and the reload stays with its
+    /// callout through a title edit after them.</summary>
+    [Fact]
+    public void ARescanReloadBetweenEditsKeepsTheFoldOnItsCallout()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-rescan", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            EditAt(harness, harness.Tab.Text.IndexOf("> [!faq]+ Alpha", StringComparison.Ordinal), NewCallout, "New body.");
+            Assert.True(harness.Tab.Save(), "premise: the edit saves");
+            ReadingContentViewModel before = harness.Model;
+            harness.Tab.ReplaceItem(harness.Tab.Item);
+            surface.Model = harness.Tab.Reading;
+            PumpedDispatcher.Drain();
+            Assert.True(!ReferenceEquals(before, harness.Tab.Reading), "premise: the reload replaced the tab's reading model");
+            AssertFolds(
+                surface,
+                "a rescan reload",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised");
+            AssertFolds(
+                surface,
+                "then Bravo's title edited",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: callouts past block 250, which a later
+    /// chunk builds, keep their folds when a callout is added in the first
+    /// chunk and a title is then edited: the match runs once over the whole
+    /// projection.</summary>
+    [Fact]
+    public void ACalloutInALaterChunkKeepsItsFold()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-later-chunk", "# Long\n\n" + Filler(300, "Filler") + WalkCallouts + "Line after.\n");
+            ReadingSurface surface = harness.Surface;
+            Paragraph bravo = Title(surface, "Bravo");
+            Assert.True(
+                Paragraphs(surface.Document.Blocks).TakeWhile(paragraph => !ReferenceEquals(paragraph, bravo)).Count() > 250,
+                "premise: Bravo stands past block 250");
+            Toggle(surface, "Bravo");
+
+            EditAt(harness, harness.Tab.Text.IndexOf("Filler 0.", StringComparison.Ordinal), NewCallout, "New body.");
+            AssertFolds(
+                surface,
+                "a callout added in the first chunk",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised");
+            AssertFolds(
+                surface,
+                "then Bravo's title edited",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a folded callout that paragraphs added
+    /// above push past the 2,000-block render limit comes back folded when
+    /// they are removed, as it did when the key held the title: the build
+    /// past the limit drops it, and a completed build keeps the callouts it
+    /// dropped that the reader folded or opened. Its fold then stays through
+    /// a title edit.</summary>
+    [Fact]
+    public void ACalloutPushedPastTheRenderLimitAndBackKeepsItsFold()
+    {
+        RunSta(() =>
+        {
+            int under = ReadingContentViewModel.MaximumRenderedBlocks - 50;
+            using var harness = Open("cb46-73-render-limit", "# Long\n\n" + Filler(under, "Filler") + WalkCallouts + "Line after.\n");
+            ReadingSurface surface = harness.Surface;
+            Assert.True(
+                DocumentText(surface).Contains("Line after.", StringComparison.Ordinal),
+                "premise: the note's last line is shown, so the note is under the render limit");
+            Toggle(surface, "Bravo");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Bravo",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            string pushed = Filler(100, "Pushed");
+            EditAt(harness, harness.Tab.Text.IndexOf("Filler 0.", StringComparison.Ordinal), pushed, "Pushed 0.");
+            Assert.True(
+                !DocumentText(surface).Contains("Bravo", StringComparison.Ordinal),
+                "premise: past the render limit, the build shows no Bravo");
+
+            Rewrite(harness, pushed, string.Empty);
+            AssertFolds(
+                surface,
+                "the paragraphs above removed",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised");
+            AssertFolds(
+                surface,
+                "then Bravo's title edited",
+                ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a callout element a client holds from a
+    /// build before a callout was added above and the callout's title was
+    /// edited still folds its own callout, whose key it still holds.</summary>
+    [Fact]
+    public void AHeldCalloutElementFoldsItsCalloutAfterAnInsertionAndATitleEdit()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-held", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            ReadingCalloutPeer peer = CalloutPeers(surface).Single(candidate => candidate.GetName() == "Faq callout, Bravo");
+            EditAt(harness, harness.Tab.Text.IndexOf("> [!faq]+ Alpha", StringComparison.Ordinal), NewCallout, "New body.");
+            Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised");
+            AssertFolds(
+                surface,
+                "premise: nothing is folded before the held element's Collapse",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", false), ("Charlie", "Charlie body.", false));
+
+            ((IExpandCollapseProvider)peer.GetPattern(PatternInterface.ExpandCollapse)).Collapse();
+            PumpedDispatcher.Drain();
+            AssertFolds(
+                surface,
+                "the held element's Collapse",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: the match counts callouts in the order
+    /// the build meets them: a callout inside a folded callout counts while
+    /// hidden, and an embedded note's callout builds none. A fold after them
+    /// stays on its callout when the outer callout opens, and through its own
+    /// title edit.</summary>
+    [Fact]
+    public void TheMatchCountsCalloutsAsTheBuildMeetsThem()
+    {
+        RunSta(() =>
+        {
+            const string note = "# Order\n\n![[inner]]\n\n"
+                + "> [!faq]- Outer\n> Outer body.\n>\n> > [!faq]+ Inner\n> > Inner body.\n\n"
+                + "> [!faq]+ Later\n> Later body.\n\nLine after.\n";
+            using var harness = Open(
+                "cb46-73-order",
+                note,
+                files: new Dictionary<string, byte[]> { ["inner.md"] = Encoding.UTF8.GetBytes("> [!faq]+ Embedded\n> Embedded body.\n") });
+            ReadingSurface surface = harness.Surface;
+            string[] shown = Paragraphs(surface.Document.Blocks)
+                .Where(paragraph => ReadingSemantics.CalloutOf(paragraph) is not null)
+                .Select(TextOf)
+                .ToArray();
+            Assert.True(
+                shown.Length == 2 && !shown.Any(title => title.Contains("Embedded", StringComparison.Ordinal)),
+                $"premise: the folded outer callout hides the inner one, and the embed builds no callout ({string.Join(" | ", shown)})");
+            Toggle(surface, "Later");
+            Toggle(surface, "Outer");
+            AssertFolds(
+                surface,
+                "the outer callout opened",
+                ("Outer", "Outer body.", false), ("Inner", "Inner body.", false), ("Later", "Later body.", true));
+
+            Rewrite(harness, "> [!faq]+ Later", "> [!faq]+ Later, revised");
+            AssertFolds(
+                surface,
+                "then Later's title edited",
+                ("Outer", "Outer body.", false), ("Inner", "Inner body.", false), ("Later, revised", "Later body.", true));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: one visit to the editor as the app makes
+    /// it. The switch to the editor detaches the reading view from the buffer
+    /// (Deactivate), the author makes <paramref name="edits"/>, and the switch
+    /// back to reading mode builds once.</summary>
+    private static void VisitTheEditor(ReadingDiagramTests.StageHarness harness, Action edits)
+    {
+        harness.Tab.ToggleViewMode();
+        Assert.True(!harness.Tab.IsReadingMode, "premise: the tab shows the editor");
+        edits();
+        harness.Tab.ToggleViewMode();
+        Assert.True(harness.Tab.IsReadingMode, "premise: the tab is back in reading mode");
+        harness.Surface.Model = harness.Tab.Reading;
+        PumpedDispatcher.Drain();
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: two changes in one visit to the editor
+    /// reach the reading view in one build, since it builds once, on the
+    /// return. The reader folds Bravo, and in one visit the author retitles
+    /// it and adds a faq callout at the top. The retitled Bravo's title is
+    /// close to the one it had and the new callout's is not, so Bravo keeps
+    /// its fold and the new callout opens at its marker.</summary>
+    [Fact]
+    public void ARetitleAndACalloutAddedAboveInOneVisitToTheEditor()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-one-visit", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Bravo",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            VisitTheEditor(harness, () =>
+            {
+                Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised", refresh: false);
+                Rewrite(harness, "> [!faq]+ Alpha", NewCallout + "> [!faq]+ Alpha", refresh: false);
+            });
+            AssertFolds(
+                surface,
+                "Bravo retitled and a callout added above in one visit",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a callout retitled with its text edited
+    /// in the same visit to the editor keeps its fold by its close title, the
+    /// owner's choice that leftovers pair by the closest title. Its body is
+    /// no longer the one the reader folded, so only the close title can carry
+    /// the fold.</summary>
+    [Fact]
+    public void ACalloutRetitledWithItsTextEditedKeepsItsFoldByItsCloseTitle()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-retitle-and-edit", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Bravo",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            VisitTheEditor(harness, () => Rewrite(
+                harness,
+                "> [!faq]+ Bravo\n> Bravo body.",
+                "> [!faq]+ Bravo, revised\n> Bravo body, edited.",
+                refresh: false));
+            AssertFolds(
+                surface,
+                "Bravo retitled and its text edited in one visit",
+                ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body, edited.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a body breaks only a tie between titles
+    /// equally alike, this change's own rule. The reader folds "Meeting
+    /// notes"; in one visit to the editor the author retitles it "Meeting
+    /// notes, Monday" and edits its text, and adds "Meeting minutes" with the
+    /// old text. Both titles are close and the retitled one is the more
+    /// alike, so it keeps the fold and the copy opens at its marker.</summary>
+    [Fact]
+    public void TheCloserTitleKeepsTheFoldOverACopyWithTheOldText()
+    {
+        RunSta(() =>
+        {
+            const string note = "# Meetings\n\nLine before.\n\n> [!faq]+ Meeting notes\n> Notes from Monday.\n\n"
+                + "> [!faq]+ Hall\n> Hall body.\n\nLine after.\n";
+            using var harness = Open("cb46-73-closer-title", note);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Meeting notes");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Meeting notes",
+                ("Meeting notes", "Notes from Monday.", true), ("Hall", "Hall body.", false));
+
+            VisitTheEditor(harness, () =>
+            {
+                Rewrite(
+                    harness,
+                    "> [!faq]+ Meeting notes\n> Notes from Monday.",
+                    "> [!faq]+ Meeting notes, Monday\n> Notes from Monday, edited.",
+                    refresh: false);
+                Rewrite(harness, "Line after.", "> [!faq]+ Meeting minutes\n> Notes from Monday.\n\nLine after.", refresh: false);
+            });
+            AssertFolds(
+                surface,
+                "Meeting notes retitled with its text edited, and a copy with the old text added, in one visit",
+                ("Meeting notes, Monday", "Notes from Monday, edited.", true), ("Hall", "Hall body.", false), ("Meeting minutes", "Notes from Monday.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: of titles equally close to the one the
+    /// reader folded, the one whose text is unchanged takes the fold, this
+    /// change's own rule. The reader folds Q1; in one visit to the editor the
+    /// author replaces it with Q2, with other text, and Q3 below it, with
+    /// Q1's text. Both titles share one letter of two with Q1, so the body
+    /// breaks the tie: Q3 keeps the fold and Q2 opens at its marker.</summary>
+    [Fact]
+    public void OfTitlesEquallyCloseTheOneWithTheOldTextTakesTheFold()
+    {
+        RunSta(() =>
+        {
+            const string note = "# Quarters\n\nLine before.\n\n> [!faq]+ Q1\n> First quarter.\n\n"
+                + "> [!faq]+ Hall\n> Hall body.\n\nLine after.\n";
+            using var harness = Open("cb46-73-equal-titles", note);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Q1");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Q1",
+                ("Q1", "First quarter.", true), ("Hall", "Hall body.", false));
+
+            VisitTheEditor(harness, () => Rewrite(
+                harness,
+                "> [!faq]+ Q1\n> First quarter.\n\n",
+                "> [!faq]+ Q2\n> Second quarter.\n\n> [!faq]+ Q3\n> First quarter.\n\n",
+                refresh: false));
+            AssertFolds(
+                surface,
+                "Q1 replaced by Q2 with other text and Q3 with its text, in one visit",
+                ("Q2", "Second quarter.", false), ("Q3", "First quarter.", true), ("Hall", "Hall body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: of two old callouts equally close to a
+    /// callout left over, with neither holding its text, it takes the one
+    /// whose text no callout left over without a close title has, so that
+    /// callout can still take the other by its text. The reader folds
+    /// "Meeting notes"; in one visit to the editor the author retitles it
+    /// "Standup", keeping its text, and replaces "Meeting minutes" with
+    /// "Meeting agenda", as close to either old title. "Meeting agenda" takes
+    /// "Meeting minutes", and "Standup" keeps the fold by its text.</summary>
+    [Fact]
+    public void ACalloutRetitledWithItsTextKeptKeepsItsFoldOverAnEquallyCloseAddedOne()
+    {
+        RunSta(() =>
+        {
+            const string note = "# Meetings\n\nLine before.\n\n> [!faq]+ Meeting notes\n> Notes from Monday.\n\n"
+                + "> [!faq]+ Meeting minutes\n> Minutes from Tuesday.\n\nLine after.\n";
+            using var harness = Open("cb46-73-equally-close", note);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Meeting notes");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Meeting notes",
+                ("Meeting notes", "Notes from Monday.", true), ("Meeting minutes", "Minutes from Tuesday.", false));
+
+            VisitTheEditor(harness, () =>
+            {
+                Rewrite(harness, "> [!faq]+ Meeting notes", "> [!faq]+ Standup", refresh: false);
+                Rewrite(
+                    harness,
+                    "> [!faq]+ Meeting minutes\n> Minutes from Tuesday.",
+                    "> [!faq]+ Meeting agenda\n> Agenda for Friday.",
+                    refresh: false);
+            });
+            AssertFolds(
+                surface,
+                "Meeting notes retitled Standup with its text kept, and Meeting minutes replaced by Meeting agenda, in one visit",
+                ("Standup", "Notes from Monday.", true), ("Meeting agenda", "Agenda for Friday.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: an old callout the close title took is
+    /// not given again by its text. The reader folds Bravo; in one visit to
+    /// the editor the author retitles it "Bravo, revised", keeping its text,
+    /// and adds Zulu with the same text. The retitled Bravo keeps the fold by
+    /// its close title, and Zulu, whose title is close to none, opens at its
+    /// marker: one fold never goes to two callouts.</summary>
+    [Fact]
+    public void AnOldCalloutTheCloseTitleTookIsNotGivenAgainByItsText()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-taken", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Bravo",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            VisitTheEditor(harness, () =>
+            {
+                Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised", refresh: false);
+                Rewrite(harness, "Line after.", "> [!faq]+ Zulu\n> Bravo body.\n\nLine after.", refresh: false);
+            });
+            Assert.True(
+                CalloutOf(surface, "Bravo, revised").Folded && !CalloutOf(surface, "Zulu").Folded,
+                "Bravo retitled and Zulu added with its text, in one visit: the retitled Bravo is folded and Zulu open");
+            string text = DocumentText(surface);
+            int shown = text.IndexOf("Bravo body.", StringComparison.Ordinal);
+            Assert.True(
+                shown >= 0 && shown == text.LastIndexOf("Bravo body.", StringComparison.Ordinal),
+                "Bravo retitled and Zulu added with its text, in one visit: the text shows once, in Zulu");
+            AssertFolds(
+                surface,
+                "Bravo retitled and Zulu added with its text, in one visit",
+                ("Alpha", "Alpha body.", false), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73, the owner's call on 2026-12-28: when no
+    /// title left over is close to one last shown (Alpha and Bravo both
+    /// retitled entirely in one visit to the editor), a callout left over
+    /// takes a fold only from one whose body is the same. The visit leaves
+    /// both bodies as they were, so the callouts pair by their bodies, and
+    /// the fold the reader made on Bravo stays on Yankee.</summary>
+    [Fact]
+    public void TitlesRewrittenEntirelyInOneVisitPairByTheirUnchangedBodies()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-no-close-title", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Bravo",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            VisitTheEditor(harness, () =>
+            {
+                Rewrite(harness, "> [!faq]+ Alpha", "> [!faq]+ Xenon", refresh: false);
+                Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Yankee", refresh: false);
+            });
+            AssertFolds(
+                surface,
+                "Alpha and Bravo retitled entirely in one visit",
+                ("Xenon", "Alpha body.", false), ("Yankee", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73, the owner's call on 2026-12-28: the
+    /// reader folds Alpha, and in one visit to the editor the author adds
+    /// Delta, a faq callout, and deletes Alpha. Delta's title is not close to
+    /// Alpha's and its body is not Alpha's, so Delta opens at its marker, and
+    /// Alpha keeps its fold among the callouts dropped: with the delete
+    /// undone it comes back folded, and its fold then stays through a title
+    /// edit.</summary>
+    [Fact]
+    public void ACalloutAddedAsAFoldedOneIsDeletedOpensAndAnUndoBringsTheFoldBack()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-delete-and-add", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Alpha");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Alpha",
+                ("Alpha", "Alpha body.", true), ("Bravo", "Bravo body.", false), ("Charlie", "Charlie body.", false));
+
+            VisitTheEditor(harness, () =>
+            {
+                Rewrite(harness, "Line after.", "> [!faq]+ Delta\n> Delta body.\n\nLine after.", refresh: false);
+                Rewrite(harness, "> [!faq]+ Alpha\n> Alpha body.\n\n", string.Empty, refresh: false);
+            });
+            Assert.True(
+                !DocumentText(surface).Contains("Alpha", StringComparison.Ordinal),
+                "premise: the build after the visit shows no Alpha");
+            AssertFolds(
+                surface,
+                "Delta added and Alpha deleted in one visit",
+                ("Bravo", "Bravo body.", false), ("Charlie", "Charlie body.", false), ("Delta", "Delta body.", false));
+
+            VisitTheEditor(harness, () =>
+            {
+                Assert.True(harness.Tab.EditorDocument!.UndoStack.CanUndo, "premise: the delete is on the undo stack");
+                harness.Tab.EditorDocument.UndoStack.Undo();
+            });
+            AssertFolds(
+                surface,
+                "the delete undone",
+                ("Alpha", "Alpha body.", true), ("Bravo", "Bravo body.", false), ("Charlie", "Charlie body.", false), ("Delta", "Delta body.", false));
+
+            Rewrite(harness, "> [!faq]+ Alpha", "> [!faq]+ Alpha, revised");
+            AssertFolds(
+                surface,
+                "then Alpha's title edited",
+                ("Alpha, revised", "Alpha body.", true), ("Bravo", "Bravo body.", false), ("Charlie", "Charlie body.", false), ("Delta", "Delta body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73, the owner's call on 2026-12-28: a faq
+    /// callout pasted straight above the folded Alpha, with no blank line
+    /// between, takes Alpha's lines into its own body, so the build shows it
+    /// and no Alpha. Its title is not close to Alpha's and its body is not
+    /// Alpha's, so it opens at its marker; once the blank line goes in,
+    /// Alpha comes back folded, and its fold then stays through a title
+    /// edit.</summary>
+    [Fact]
+    public void ACalloutPastedAboveAFoldedOneWithNoBlankLineOpens()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-pasted-above", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Alpha");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Alpha",
+                ("Alpha", "Alpha body.", true), ("Bravo", "Bravo body.", false), ("Charlie", "Charlie body.", false));
+
+            Rewrite(harness, "> [!faq]+ Alpha", "> [!faq]+ New\n> New body.\n> [!faq]+ Alpha");
+            Assert.True(
+                !Paragraphs(surface.Document.Blocks).Any(paragraph =>
+                    ReadingSemantics.CalloutOf(paragraph) is not null && TextOf(paragraph).Contains("Alpha", StringComparison.Ordinal)),
+                "premise: with no blank line, Alpha's lines are the pasted callout's body");
+            AssertFolds(
+                surface,
+                "a callout pasted straight above Alpha",
+                ("New", "New body.", false), ("Bravo", "Bravo body.", false), ("Charlie", "Charlie body.", false));
+
+            Rewrite(harness, "> New body.\n> [!faq]+ Alpha", "> New body.\n\n> [!faq]+ Alpha");
+            AssertFolds(
+                surface,
+                "the blank line put in",
+                ("New", "New body.", false), ("Alpha", "Alpha body.", true), ("Bravo", "Bravo body.", false), ("Charlie", "Charlie body.", false));
+
+            Rewrite(harness, "> [!faq]+ Alpha", "> [!faq]+ Alpha, revised");
+            AssertFolds(
+                surface,
+                "then Alpha's title edited",
+                ("New", "New body.", false), ("Alpha, revised", "Alpha body.", true), ("Bravo", "Bravo body.", false), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a callout's body is compared with its
+    /// line endings read as LF, so a change of line endings leaves it the
+    /// same. In one visit to the editor the author retitles the folded Alpha
+    /// entirely, turns its lines to CRLF and adds a faq callout above it. No
+    /// title is close, and the retitled callout's body is still Alpha's, so
+    /// it keeps the fold and the added callout opens. In a second visit the
+    /// author retitles it entirely again and ends its first body line with a
+    /// lone CR, which also ends a line; it keeps the fold.</summary>
+    [Fact]
+    public void ABodyWhoseLineEndingsChangeKeepsItsPairing()
+    {
+        RunSta(() =>
+        {
+            const string note = "# Endings\n\nLine before.\n\n> [!faq]+ Alpha\n> Alpha body.\n> Alpha more.\n\n"
+                + "> [!faq]+ Bravo\n> Bravo body.\n\nLine after.\n";
+            using var harness = Open("cb46-73-line-endings", note);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Alpha");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Alpha",
+                ("Alpha", "Alpha body.", true), ("Bravo", "Bravo body.", false));
+
+            VisitTheEditor(harness, () => Rewrite(
+                harness,
+                "> [!faq]+ Alpha\n> Alpha body.\n> Alpha more.\n\n",
+                NewCallout + "> [!faq]+ Xenon\r\n> Alpha body.\r\n> Alpha more.\r\n\r\n",
+                refresh: false));
+            Assert.True(
+                harness.Tab.Text.Contains("> Alpha body.\r\n> Alpha more.", StringComparison.Ordinal),
+                "premise: the retitled callout's lines end in CRLF");
+            AssertFolds(
+                surface,
+                "Alpha retitled Xenon, its lines turned to CRLF and a callout added above, in one visit",
+                ("New", "New body.", false), ("Xenon", "Alpha body.", true), ("Bravo", "Bravo body.", false));
+
+            VisitTheEditor(harness, () => Rewrite(
+                harness,
+                "> [!faq]+ Xenon\r\n> Alpha body.\r\n> Alpha more.\r\n\r\n",
+                "> [!faq]+ Yankee\n> Alpha body.\r> Alpha more.\n\n",
+                refresh: false));
+            Assert.True(
+                harness.Tab.Text.Contains("> Alpha body.\r> Alpha more.", StringComparison.Ordinal),
+                "premise: the retitled callout's first body line ends in a lone CR");
+            AssertFolds(
+                surface,
+                "Xenon retitled Yankee and its first body line ended with a lone CR, in a second visit",
+                ("New", "New body.", false), ("Yankee", "Alpha body.", true), ("Bravo", "Bravo body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: past the bound on title comparisons for
+    /// one type and marker (64 leftovers by 64), no title is compared, and
+    /// the leftovers still pair by a body that is the same. Sixty-five faq
+    /// callouts are all retitled in one build and one more is added at the
+    /// top; the fold the reader made on the eleventh stays on it, and the
+    /// added callout opens.</summary>
+    [Fact]
+    public void PastTheComparisonBoundLeftoversStillPairByTheirBodies()
+    {
+        RunSta(() =>
+        {
+            System.Reflection.FieldInfo? field = typeof(WorkspaceTabViewModel).GetField(
+                "TitleComparisonBound",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            int bound = field?.GetRawConstantValue() is int named ? named : 4096;
+            int count = (int)Math.Sqrt(bound) + 1;
+            Assert.True((long)(count + 1) * count > bound, "premise: the leftovers on each side multiplied pass the bound");
+            static string ItemCallout(string title, int number) => $"> [!faq]+ {title} {number:D3}\n> Item {number:D3} body.\n\n";
+            string items = string.Concat(Enumerable.Range(0, count).Select(number => ItemCallout("Item", number)));
+            using var harness = Open("cb46-73-comparison-bound", "# Many\n\nLine before.\n\n" + items + "Line after.\n");
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Item 010");
+            Assert.True(CalloutOf(surface, "Item 010").Folded, "premise: the reader folded Item 010");
+
+            Rewrite(harness, items, NewCallout + string.Concat(Enumerable.Range(0, count).Select(number => ItemCallout("Entry", number))));
+            var expected = new List<(string Title, string Body, bool Folded)> { ("New", "New body.", false) };
+            expected.AddRange(Enumerable.Range(0, count).Select(number => ($"Entry {number:D3}", $"Item {number:D3} body.", number == 10)));
+            AssertFolds(surface, "every item retitled and a callout added at the top, in one build", expected.ToArray());
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73, a known limit of the owner's call on
+    /// 2026-12-28 and not the wanted behaviour: a callout left over with no
+    /// close title takes a fold from one whose body is the same, so two
+    /// callouts with the same text can trade folds. The reader folds
+    /// Kitchen, whose body is a template's "TODO", and in one visit to the
+    /// editor the author deletes it and adds Attic from the same template;
+    /// Attic takes Kitchen's fold.</summary>
+    [Fact]
+    public void ACalloutAddedWithTheTextOfOneDeletedTakesItsFoldAsAKnownLimit()
+    {
+        RunSta(() =>
+        {
+            const string note = "# Rooms\n\nLine before.\n\n> [!faq]+ Kitchen\n> TODO\n\n> [!faq]+ Hall\n> Hall body.\n\nLine after.\n";
+            using var harness = Open("cb46-73-template", note);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Kitchen");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Kitchen",
+                ("Kitchen", "TODO", true), ("Hall", "Hall body.", false));
+
+            VisitTheEditor(harness, () =>
+            {
+                Rewrite(harness, "> [!faq]+ Kitchen\n> TODO\n\n", string.Empty, refresh: false);
+                Rewrite(harness, "Line after.", "> [!faq]+ Attic\n> TODO\n\nLine after.", refresh: false);
+            });
+            AssertFolds(
+                surface,
+                "Kitchen deleted and Attic added from the same template in one visit",
+                ("Hall", "Hall body.", false), ("Attic", "TODO", true));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a folded callout deleted in one visit to
+    /// the editor and put back in a later one comes back folded, as it did
+    /// when the key held the title. A completed build keeps the callouts it
+    /// dropped that the reader folded or opened, and one that comes back with
+    /// the same type, marker and title takes its identity again. Its fold then
+    /// stays through a title edit.</summary>
+    [Fact]
+    public void ACalloutDeletedAndPutBackKeepsItsFold()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-put-back", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            const string bravo = "> [!faq]+ Bravo\n> Bravo body.\n\n";
+
+            VisitTheEditor(harness, () => Rewrite(harness, bravo, string.Empty, refresh: false));
+            Assert.True(
+                !DocumentText(surface).Contains("Bravo", StringComparison.Ordinal),
+                "premise: the build after the delete shows no Bravo");
+            AssertFolds(
+                surface,
+                "Bravo deleted",
+                ("Alpha", "Alpha body.", false), ("Charlie", "Charlie body.", false));
+
+            VisitTheEditor(harness, () => Rewrite(harness, "> [!faq]+ Charlie", bravo + "> [!faq]+ Charlie", refresh: false));
+            AssertFolds(
+                surface,
+                "Bravo put back",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            Rewrite(harness, "> [!faq]+ Bravo", "> [!faq]+ Bravo, revised");
+            AssertFolds(
+                surface,
+                "then Bravo's title edited",
+                ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: the tab keeps a bounded number of the
+    /// folded callouts that builds dropped, and past the bound the oldest
+    /// goes first. One folded callout is deleted, then as many more as the
+    /// bound; put back, the first comes back at its marker and the last comes
+    /// back folded.</summary>
+    [Fact]
+    public void PastTheBoundTheOldestDroppedCalloutGoesFirst()
+    {
+        RunSta(() =>
+        {
+            System.Reflection.FieldInfo? field = typeof(WorkspaceTabViewModel).GetField(
+                "RetiredCalloutBound",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert.True(field?.GetRawConstantValue() is int, "premise: the tab names how many dropped callouts it keeps");
+            int bound = (int)field!.GetRawConstantValue()!;
+            static string ItemCallout(int number) => $"> [!faq]+ Item {number:D3}\n> Item {number:D3} body.\n\n";
+            string rest = string.Concat(Enumerable.Range(1, bound).Select(ItemCallout));
+            using var harness = Open("cb46-73-bound", "# Many\n\nLine before.\n\n" + ItemCallout(0) + rest + "Line after.\n");
+            ReadingSurface surface = harness.Surface;
+            foreach (int number in Enumerable.Range(0, bound + 1))
+            {
+                harness.Tab.SetCalloutFold(CalloutOf(surface, $"Item {number:D3}").Key, true);
+            }
+
+            Rewrite(harness, ItemCallout(0), string.Empty);
+            Rewrite(harness, rest, string.Empty);
+            Assert.True(
+                !DocumentText(surface).Contains("Item", StringComparison.Ordinal),
+                "premise: every item is gone, the first in a build of its own");
+
+            Rewrite(harness, "Line after.", ItemCallout(0) + ItemCallout(bound) + "Line after.");
+            AssertFolds(
+                surface,
+                "the first and the last put back",
+                ("Item 000", "Item 000 body.", false), ($"Item {bound:D3}", $"Item {bound:D3} body.", true));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: a missing tab re-seated at its path may
+    /// show another note there, so the first build after the re-seat gives a
+    /// callout an old fold only for the same type, marker and title. Another
+    /// note's faq callouts all open at their marker, though the reader folded
+    /// the old note's second one and the new second one, Echo, holds its
+    /// text, which would pair them with no title close; a fold made after
+    /// the re-seat then stays through a title edit.</summary>
+    [Fact]
+    public void AMissingTabReseatedAtItsPathMatchesOnlyTheSameCallouts()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-reseat", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            File.WriteAllText(
+                Path.Combine(harness.Root, "note0.md"),
+                "# Another\n\nLine before.\n\n> [!faq]+ Delta\n> Delta body.\n\n> [!faq]+ Echo\n> Bravo body.\n\n"
+                + "> [!faq]+ Foxtrot\n> Foxtrot body.\n\nLine after.\n");
+            harness.Tab.InvalidatePath();
+            Assert.True(harness.Tab.IsMissingFromDisk, "premise: the tab is missing from disk");
+            ReadingContentViewModel before = harness.Model;
+            harness.Tab.ReseatInPlace();
+            surface.Model = harness.Tab.Reading;
+            PumpedDispatcher.Drain();
+            Assert.True(!ReferenceEquals(before, harness.Tab.Reading), "premise: the re-seat replaced the tab's reading model");
+            Assert.True(
+                harness.Tab.Text.Contains("> [!faq]+ Echo", StringComparison.Ordinal),
+                "premise: the re-seat read the note now at the path");
+            AssertFolds(
+                surface,
+                "another note re-seated at the path",
+                ("Delta", "Delta body.", false), ("Echo", "Bravo body.", false), ("Foxtrot", "Foxtrot body.", false));
+
+            Toggle(surface, "Echo");
+            Rewrite(harness, "> [!faq]+ Echo", "> [!faq]+ Echo, revised");
+            AssertFolds(
+                surface,
+                "then Echo folded and its title edited",
+                ("Delta", "Delta body.", false), ("Echo, revised", "Bravo body.", true), ("Foxtrot", "Foxtrot body.", false));
+        });
+    }
+
     /// <summary>The republish rule (AGENTS.md: a surface a watcher can
     /// republish) and the owner's answer 7: a fold survives every route that
     /// republishes the reading view: an edit elsewhere, a save, a dependency
