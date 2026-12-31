@@ -339,7 +339,7 @@ pub struct NoteSyntax {
   links, citations and block ids of the index are the same in all.
 - **Cost.** A key press takes as long as before. Coloring a whole note of 1 MB
   takes 19 ms instead of 16, or 35 instead of 33 with formulas.
-- **No grammars.** `scripts/check-note-syntax-links.sh` builds a small program
+- **No grammars.** `scripts/check-small-programs-link.sh` builds a small program
   that calls only this function, and fails if it has a tree-sitter symbol. This
   is exact where a size limit is a guess. It runs in `make ci` and the Rust
   lane. It is not a WebAssembly build; that check is #2155.
@@ -411,7 +411,7 @@ index has every link and citation that the editor shows, and every block id.
 
 ### After NS-4: empty properties and the outline (closes #2299, #2298)
 
-Asked for by the owner on 2026-12-30, on a branch of its own.
+On `main` since 202461d8. Asked for by the owner on 2026-12-30.
 
 - **#2299.** `---` on the first two lines is an empty properties block, as in
   Obsidian, and all below it is the note's text. A new property goes into the

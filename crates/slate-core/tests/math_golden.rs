@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use slate_core::math::{
     BrailleCode, MathDisplayStyle, MathPrefs, MathSpeechStyle, MathVerbosity, RawMathBlock,
-    extract_math_blocks, render_math,
+    extract_math_blocks, latex_to_mathml, render_math,
 };
 
 const UPDATE: &str = "SLATE_MATH_GOLDEN_UPDATE";
@@ -198,6 +198,12 @@ fn render_corpus() -> String {
                     }
                 }
             }
+        }
+        // The function for a host that needs no speech gives the same.
+        if mathml.as_ref() != Some(&latex_to_mathml(&source)) {
+            fail(format!(
+                "{origin}: latex_to_mathml and render_math give different MathML"
+            ));
         }
         writeln!(out, "=== {origin}").expect("write to a String");
         write_field(&mut out, "source", &source);
