@@ -224,7 +224,9 @@ the last of two equal ids wins.
   and whole note. The window reads the note to see whether a `$$` pair crosses
   it only if there is a `$$` on both sides of an end of the window, and the
   window has a `$$`, `[`, `<` or `@`. As with a fence, links below a `$$` that
-  was deleted get their color back at the next full pass.
+  was deleted get their color back at the next full pass. Since #2362 it also
+  reads the note without what its comments say: a `$$` in a comment pairs with
+  none outside it, so the marks below can pair up differently.
 - **Reindex:** migration 043, with `UPDATE files SET size_bytes = -1`, as 038.
   Without it, notes that have not changed keep the false rows. It also builds
   `blocks` again, whose `CHECK` did not allow a heading.
@@ -240,7 +242,8 @@ the last of two equal ids wins.
   text now. A Markdown link there is not yet: see NS-3.
 - **Cost.** In a note with `$$` blocks above and below the line being typed, a
   key press takes about 7 ms for each MB of the note (a build with light
-  optimization, one Mac). Without them it stays flat, under 0.01 ms.
+  optimization, one Mac). Without them it stays flat, under 0.01 ms. If the note
+  has a comment too, it takes about 34 ms for each MB since #2362.
 
 ### NS-3: comments and tags follow one rule (closes #2313)
 
