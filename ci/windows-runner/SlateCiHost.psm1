@@ -1602,6 +1602,56 @@ function Select-SlateKvpItems {
     return $items
 }
 
+function Invoke-SlateDiskIoctl {
+    # Sends one control code to a physical disk and returns its reply. The
+    # buffer is both what is sent and what is read back. Needs an administrator.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$Number, [Parameter(Mandatory)][uint32]$Code, [Parameter(Mandatory)][byte[]]$Buffer)
+    if (-not ('SlateCi.DiskControl' -as [type])) {
+        Add-Type -Namespace SlateCi -Name DiskControl -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access, uint share, System.IntPtr security, uint disposition, uint flags, System.IntPtr template);
+[DllImport("kernel32.dll", SetLastError = true)]
+[return: MarshalAs(UnmanagedType.Bool)]
+public static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle device, uint code, byte[] input, int inputSize, [Out] byte[] output, int outputSize, out int returned, System.IntPtr overlapped);
+'@
+    }
+    # Read and write access, shared both ways, an existing device.
+    $handle = [SlateCi.DiskControl]::CreateFile("\\.\PhysicalDrive$Number", [uint32]3221225472, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)
+    $failure = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    if ($handle.IsInvalid) { throw "disk $Number did not open (Windows error $failure)" }
+    try {
+        $reply = [byte[]]::new($Buffer.Length)
+        $returned = 0
+        $done = [SlateCi.DiskControl]::DeviceIoControl($handle, $Code, $Buffer, $Buffer.Length, $reply, $reply.Length, [ref]$returned, [IntPtr]::Zero)
+        $failure = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        if (-not $done) { throw ('disk {0} refused control code 0x{1:X} (Windows error {2})' -f $Number, $Code, $failure) }
+        return , $reply
+    } finally {
+        $handle.Dispose()
+    }
+}
+
+function Disable-SlateDiskFlush {
+    # Guest side, for a disk that is thrown away with its VM. Tells Windows'
+    # disk driver that the disk's cache is power protected, so the driver
+    # completes every flush at once instead of sending it to the disk. It is
+    # the switch Device Manager labels "Turn off Windows write-cache buffer
+    # flushing on the device", set on the running disk. A power cut can then
+    # lose or damage what is on the disk: never use it on one that is kept.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$DiskNumber, [scriptblock]$Ioctl = ${function:Invoke-SlateDiskIoctl})
+    # DISK_CACHE_SETTING (ntdddisk.h): Version (the struct's size), State, and
+    # IsPowerProtected at byte 8. The codes are IOCTL_DISK_SET_CACHE_SETTING
+    # and IOCTL_DISK_GET_CACHE_SETTING.
+    $setting = [byte[]]::new(12)
+    $setting[0] = 12
+    $setting[8] = 1
+    [void](& $Ioctl $DiskNumber 0x7C0E4 $setting)
+    $held = & $Ioctl $DiskNumber 0x740E0 ([byte[]]::new(12))
+    if ($held[8] -ne 1) { throw "disk $DiskNumber did not keep the setting, so Windows still forces writes to it" }
+}
+
 function New-RandomPassword {
     # Host-only. Alphanumeric so it survives every quoting context the
     # unattend, winlogon registry and scheduled-task registration use.
@@ -1946,7 +1996,7 @@ function Set-LocalUserRights {
 
 Export-ModuleMember -Function Get-LaneFromLabels, New-RunnerName, Split-KvpChunks, Join-KvpChunks,
     ConvertTo-DateTimeOffset, Select-QueuedLaneJobs, Select-HostRunnerJobs, Select-JobsToAdmit, Register-JobRetry, Get-HostHealth, Test-HostServing, Register-HostFailure, Register-HostSuccess, Reset-HostHealth, Update-HostHealth, Clear-JobRetries, Clear-KeptRetries, Test-VmExpired, Get-StaleRunnerNames, Test-CommitEligible, Resolve-RunnerJob, Test-IPv4InPrefix, Get-CiHostConfig, New-Journal, Read-Journal, Write-Journal, Write-CiLog,
-    Get-FreeSlots, Remove-ActiveVm, Test-SiblingRunning, Complete-ActiveVm, Update-ActiveVm, Invoke-Admission, Invoke-OrchestratorTick, Invoke-StartupSweep, Select-SlateKvpItems,
+    Get-FreeSlots, Remove-ActiveVm, Test-SiblingRunning, Complete-ActiveVm, Update-ActiveVm, Invoke-Admission, Invoke-OrchestratorTick, Invoke-StartupSweep, Select-SlateKvpItems, Disable-SlateDiskFlush,
     Get-PublishedState, Publish-HomeState, Get-RunRepository, Get-RunRefusal, Test-TrustedRun, Get-OrchestratorLogDate, Get-OrchestratorLogName, Get-ExpiredLogNames, Invoke-LogPrune, Register-GoldenAcceptance, Test-GoldenPrevRemovable,
     Get-CiHostPaths, Read-JournalSnapshot, Remove-SealedFile,
     New-RandomPassword, Expand-UnattendTemplate, Add-SidToUserRight, Set-LocalUserRights,

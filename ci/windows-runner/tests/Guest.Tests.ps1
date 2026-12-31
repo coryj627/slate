@@ -30,7 +30,49 @@ Describe 'Select-SlateKvpItems' {
     }
 }
 
+Describe 'Disable-SlateDiskFlush' {
+    # DISK_CACHE_SETTING (ntdddisk.h): Version, the struct's 12 bytes; State;
+    # IsPowerProtected at byte 8. A fake disk stands in for the driver.
+    BeforeEach {
+        $script:calls = [System.Collections.Generic.List[object]]::new()
+        $script:powerProtected = [byte]0
+        $script:obeys = $true
+        $script:disk = {
+            param([int]$Number, [uint32]$Code, [byte[]]$Buffer)
+            $script:calls.Add(@{ Number = $Number; Code = $Code; Buffer = [byte[]]$Buffer.Clone() })
+            if ($Code -eq 0x7C0E4 -and $script:obeys) { $script:powerProtected = $Buffer[8] }
+            $reply = [byte[]]::new(12)
+            $reply[0] = 12
+            $reply[8] = $script:powerProtected
+            return , $reply
+        }
+    }
+    It 'tells the driver of the disk it is given that the cache is power protected, then reads that back' {
+        Disable-SlateDiskFlush -DiskNumber 3 -Ioctl $script:disk
+        $script:calls.Count | Should -Be 2
+        @($script:calls | ForEach-Object { $_.Number }) | Should -Be @(3, 3)
+        $script:calls[0].Code | Should -Be 0x7C0E4 -Because 'IOCTL_DISK_SET_CACHE_SETTING'
+        $script:calls[0].Buffer | Should -Be @(12, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0)
+        $script:calls[1].Code | Should -Be 0x740E0 -Because 'IOCTL_DISK_GET_CACHE_SETTING'
+    }
+    It 'throws when the driver takes the setting and does not keep it' {
+        $script:obeys = $false
+        { Disable-SlateDiskFlush -DiskNumber 0 -Ioctl $script:disk } | Should -Throw '*disk 0*still forces writes*'
+    }
+}
+
 Describe 'guest scripts' {
+    It 'system bootstrap turns flushes off on the throwaway disk alone, and a failure there only slows the job' {
+        # The OS disk is deleted with the VM. The cache disk outlives a trusted
+        # main run, so its writes stay forced.
+        $code = (@((Get-Content -Raw (Join-Path $guestDir 'bootstrap-system.ps1')) -split "`n" | Where-Object { $_ -notmatch '^\s*#' })) -join "`n"
+        ([regex]::Matches($code, 'Disable-SlateDiskFlush')).Count | Should -Be 1
+        $code | Should -Match ([regex]::Escape("Disable-SlateDiskFlush -DiskNumber (Get-Partition -DriveLetter C).DiskNumber"))
+        # Its own try and catch: the outer catch shuts the VM down.
+        $code | Should -Match '(?s)try \{[^{}]*Disable-SlateDiskFlush[^{}]*\} catch \{[^{}]*Write-Log[^{}]*\}'
+        # The job's log says which it got ("Record the runner" in windows.yml).
+        $code | Should -Match ([regex]::Escape('"SLATE_OS_DISK_FLUSH=$flush"'))
+    }
     It 'parse as PowerShell' {
         Test-ScriptParses (Join-Path $guestDir 'bootstrap-system.ps1') | Should -BeTrue
         Test-ScriptParses (Join-Path $guestDir 'bootstrap-runner.ps1') | Should -BeTrue
