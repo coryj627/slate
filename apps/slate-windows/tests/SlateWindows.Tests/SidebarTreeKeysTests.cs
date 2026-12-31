@@ -1742,6 +1742,86 @@ public sealed class SidebarTreeKeysTests : IDisposable
     });
 
     /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): a key let go after the keys went to another source
+    /// sends the window no release. A context menu takes the keys into its popup, and its
+    /// key events stop there (ContextMenu.IgnoreModelParentBuildRoute, which the popup's
+    /// root defers to), so the window's own key-up route never hears Z go up. The keys
+    /// leaving the window end the hold, so a fresh Ctrl+Z after Z was let go there says
+    /// the busy sentence again, and going there and back says nothing. Where the desktop
+    /// gives a popup the keys, they go by a context menu opened as Sort and group opens its
+    /// own; where it refuses them (#1680), by a second source, a child window of the host
+    /// window. The log line names the path, and the fact never skips.
+    /// </summary>
+    [Fact]
+    public void AReleaseWhereTheKeysWentAwayThenAFreshCtrlZSaysWaitAgain() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("wait-away"));
+        TreeViewItem row = OpenWithTheKeyUpRoute(host);
+        host.RouteTheKeysLeavingThroughTheShell();
+        var item = new CheckMenuItem { Header = "Name (A to Z)", IsCheckable = true };
+        var menu = new ContextMenu
+        {
+            PlacementTarget = row,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+        };
+        _ = menu.Items.Add(item);
+        menu.Opened += (_, _) => item.Focus();
+        System.Windows.Interop.HwndSource? second = null;
+        try
+        {
+            int before = HoldCtrlZSayingWaitOnce(host, row);
+
+            menu.IsOpen = true;
+            PumpedDispatcher.Drain();
+            bool menuHasTheKeys = menu.IsKeyboardFocusWithin;
+            string path = menuHasTheKeys ? "a context menu" : "a second source";
+            TestContext.Current.TestOutputHelper?.WriteLine($"keys moved by: {path}");
+            if (!menuHasTheKeys)
+            {
+                menu.IsOpen = false;
+                PumpedDispatcher.Drain();
+                Assert.True(
+                    ReferenceEquals(row, Keyboard.FocusedElement),
+                    "premise: keys moved by: a second source: the context menu took no keys, yet they left the row.");
+                second = ASecondSource(row);
+                UIElement keys = Assert.IsAssignableFrom<UIElement>(second.RootVisual);
+                _ = Keyboard.Focus(keys);
+                PumpedDispatcher.Drain();
+                Assert.True(
+                    ReferenceEquals(keys, Keyboard.FocusedElement),
+                    "premise: keys moved by: a second source: the desktop refused the second source the keys, so a release there was not measured.");
+            }
+
+            LetZGoAway(row, path);
+            menu.IsOpen = false;
+            PumpedDispatcher.Drain();
+            if (!ReferenceEquals(row, Keyboard.FocusedElement))
+            {
+                _ = row.Focus();
+                PumpedDispatcher.Drain();
+            }
+
+            Assert.True(ReferenceEquals(row, Keyboard.FocusedElement), $"premise: keys moved by: {path}: the keys did not come back to the row.");
+            Assert.True(WaitsSaid(host, before) == 1, $"keys moved by: {path}: the keys going there and back said wait.");
+            PressCtrlZ(host, row);
+
+            int said = WaitsSaid(host, before);
+            Assert.True(said == 2, $"keys moved by: {path}: a fresh Ctrl+Z after Z was let go there said wait {said - 1} times, not once.");
+        }
+        finally
+        {
+            menu.IsOpen = false;
+            if (!ReferenceEquals(row, Keyboard.FocusedElement))
+            {
+                _ = row.Focus();
+            }
+
+            second?.Dispose();
+            ClearTheChangeFlag(host.Sidebar);
+        }
+    });
+
+    /// <summary>
     /// Plan 47 CB-46, 46-51b (#2190): the window's hold rule on its own. A
     /// hold says wait at its first press, and its repeats say nothing.
     /// </summary>
@@ -1866,6 +1946,81 @@ public sealed class SidebarTreeKeysTests : IDisposable
 
         Assert.True(seen.Count == 1, $"premise: Z's release reached the keys' row {seen.Count} times.");
         return seen[0];
+    }
+
+    /// <summary>Lets Z go where the keys are now, in a source other than
+    /// <paramref name="row"/>'s window: a key-up raised on the element with the keys, as
+    /// the keyboard raises it there, and checks that it came there once and never reached
+    /// the window, whose own key-up route would end the hold. A key's tunnelling release
+    /// runs the same route the other way, so the bubbling one answers for both.</summary>
+    private static void LetZGoAway(TreeViewItem row, string path)
+    {
+        UIElement keys = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+        Window? window = Window.GetWindow(row);
+        Assert.True(window is not null, "premise: the keys' row is in no window.");
+        PresentationSource? away = PresentationSource.FromVisual(keys);
+        Assert.True(
+            away is not null && !ReferenceEquals(away, PresentationSource.FromVisual(window)),
+            $"premise: keys moved by: {path}: the keys are not in a source of their own.");
+        int atTheKeys = 0;
+        int atTheWindow = 0;
+        KeyEventHandler keysProbe = (_, e) =>
+        {
+            if (e.Key == Key.Z)
+            {
+                atTheKeys++;
+            }
+        };
+        KeyEventHandler windowProbe = (_, e) =>
+        {
+            if (e.Key == Key.Z)
+            {
+                atTheWindow++;
+            }
+        };
+        keys.AddHandler(Keyboard.KeyUpEvent, keysProbe, handledEventsToo: true);
+        window.AddHandler(Keyboard.KeyUpEvent, windowProbe, handledEventsToo: true);
+        try
+        {
+            var release = new KeyEventArgs(Keyboard.PrimaryDevice, away, Environment.TickCount, Key.Z)
+            {
+                RoutedEvent = Keyboard.KeyUpEvent,
+            };
+            keys.RaiseEvent(release);
+            PumpedDispatcher.Drain();
+        }
+        finally
+        {
+            keys.RemoveHandler(Keyboard.KeyUpEvent, keysProbe);
+            window.RemoveHandler(Keyboard.KeyUpEvent, windowProbe);
+        }
+
+        Assert.True(atTheKeys == 1, $"premise: keys moved by: {path}: Z's release reached the element with the keys {atTheKeys} times.");
+        Assert.True(
+            atTheWindow == 0,
+            $"premise: keys moved by: {path}: Z's release reached the row's window {atTheWindow} times, where its own key-up route ends the hold.");
+    }
+
+    /// <summary>A second source for the keys: a child window of <paramref name="row"/>'s
+    /// window with a button of its own as its root, so the keys going to it leave the
+    /// row's window as they leave it for a popup.</summary>
+    private static System.Windows.Interop.HwndSource ASecondSource(TreeViewItem row)
+    {
+        const int wsChild = 0x40000000;
+        const int wsVisible = 0x10000000;
+        Window? window = Window.GetWindow(row);
+        Assert.True(window is not null, "premise: the keys' row is in no window.");
+        var parameters = new System.Windows.Interop.HwndSourceParameters("a second source", 120, 40)
+        {
+            ParentWindow = new System.Windows.Interop.WindowInteropHelper(window).Handle,
+            WindowStyle = wsChild | wsVisible,
+        };
+        var source = new System.Windows.Interop.HwndSource(parameters)
+        {
+            RootVisual = new Button { Content = "a second source" },
+        };
+        PumpedDispatcher.Drain();
+        return source;
     }
 
     /// <summary>How many times the busy sentence was said since
@@ -2161,6 +2316,24 @@ public sealed class SidebarTreeKeysTests : IDisposable
             (typeof(MainWindow).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException($"MainWindow.{name} is gone."))
             .CreateDelegate<KeyEventHandler>(Shell);
+
+        /// <summary>Plan 47 CB-46, 46-51b (#2190): the shipped window's handler for the keys
+        /// leaving it (<c>MainWindow.Window_KeysWentToAnotherSource</c>) on this host window,
+        /// past handled as the window registers it, where the window has one. On code without
+        /// it nothing is wired, so a fact that needs it fails on what is said.</summary>
+        public void RouteTheKeysLeavingThroughTheShell()
+        {
+            MethodInfo? handler = typeof(MainWindow).GetMethod(
+                "Window_KeysWentToAnotherSource",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            if (handler is not null)
+            {
+                _window!.AddHandler(
+                    Keyboard.LostKeyboardFocusEvent,
+                    handler.CreateDelegate<KeyboardFocusChangedEventHandler>(Shell),
+                    handledEventsToo: true);
+            }
+        }
 
         public TreeViewItem FocusRow(FileTreeNodeViewModel node)
         {
