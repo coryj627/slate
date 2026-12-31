@@ -29,7 +29,7 @@ public sealed partial class ShellAccessibilityTests
         string recents = Path.Combine(ShellLaunch.Root, "recent-vaults.json");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ShellGate_WritesItsRecentsUnderTheRunsOwnRoot), logDirectory, () =>
         {
             process = StartShellProcess(vaultRoot, logDirectory);
             if (Environment.UserInteractive)
@@ -69,13 +69,7 @@ public sealed partial class ShellAccessibilityTests
                 nameof(ShellGate_WritesItsRecentsUnderTheRunsOwnRoot),
                 logDirectory,
                 TimeSpan.FromSeconds(30));
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(ShellGate_WritesItsRecentsUnderTheRunsOwnRoot), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -98,7 +92,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
 
         static bool RecordsVault(string recentsJson, string vault)
         {

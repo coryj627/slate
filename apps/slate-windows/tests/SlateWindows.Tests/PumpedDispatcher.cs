@@ -59,7 +59,10 @@ internal static class PumpedDispatcher
     /// host until the CI job's limit. A watchdog ends the frame and wakes
     /// the thread's message loop directly — the dispatcher's own wake-up
     /// goes through the window that is missing — and the drain fails
-    /// fast.</remarks>
+    /// fast. Ending a frame posts a wake to the dispatcher, which the ended
+    /// frame never runs; the drain takes its own back, so the next drain
+    /// runs, and <see cref="DrainCounted"/> counts, only what others
+    /// posted.</remarks>
     public static void Drain() => Drain(DrainBound);
 
     /// <summary><see cref="Drain()"/> with an explicit bound.</summary>
@@ -67,12 +70,32 @@ internal static class PumpedDispatcher
     {
         var frame = new DispatcherFrame();
         bool ran = false;
+        DispatcherOperation? wake = null;
+        DispatcherHooks hooks = Dispatcher.CurrentDispatcher.Hooks;
+        int owner = Environment.CurrentManagedThreadId;
+        void TakeTheWake(object? sender, DispatcherHookEventArgs e)
+        {
+            // Another thread may post while the hook is set; its operation
+            // is not this frame's.
+            if (Environment.CurrentManagedThreadId == owner)
+            {
+                wake ??= e.Operation;
+            }
+        }
         _ = Dispatcher.CurrentDispatcher.BeginInvoke(
             DispatcherPriority.Background,
             () =>
             {
                 Volatile.Write(ref ran, true);
-                frame.Continue = false;
+                hooks.OperationPosted += TakeTheWake;
+                try
+                {
+                    frame.Continue = false;
+                }
+                finally
+                {
+                    hooks.OperationPosted -= TakeTheWake;
+                }
             });
         uint thread = GetCurrentThreadId();
         using (new Timer(
@@ -99,12 +122,34 @@ internal static class PumpedDispatcher
         {
             Dispatcher.PushFrame(frame);
         }
+        _ = wake?.Abort();
         if (!Volatile.Read(ref ran))
         {
             throw new TimeoutException(
                 $"The dispatcher did not run a background frame within {bound.TotalSeconds:0.#} s; "
                 + "a dispatcher whose message window could not be created (desktop heap exhausted?) never will.");
         }
+    }
+
+    /// <summary><see cref="Drain()"/>, answering how many other operations
+    /// its frame ran: every operation the dispatcher completed while the
+    /// frame pumped, less the frame's own. A settle reads a zero as a pass
+    /// in which nothing on the dispatcher ran.</summary>
+    internal static int DrainCounted()
+    {
+        DispatcherHooks hooks = Dispatcher.CurrentDispatcher.Hooks;
+        int completed = 0;
+        void Count(object? sender, DispatcherHookEventArgs e) => completed++;
+        hooks.OperationCompleted += Count;
+        try
+        {
+            Drain();
+        }
+        finally
+        {
+            hooks.OperationCompleted -= Count;
+        }
+        return Math.Max(0, completed - 1);
     }
 
     /// <summary>The watchdog's direct wake of a thread blocked in its message

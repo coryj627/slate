@@ -34,7 +34,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "beta.md"), "# Beta\n\n" + ReadingFocusBetaText + " [[alpha]].\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ReadingView_IsTheEditorStop), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -138,12 +138,11 @@ public sealed partial class ShellAccessibilityTests
             // focus when the focused surface collapses.
             PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.SHIFT, VirtualKeyShort.KEY_E);
             AssertEventuallyFocused(WaitForEditor(window, automation, "beta.md editor", TimeSpan.FromSeconds(10)), "Ctrl+Shift+E back did not land the editor.");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>The reading surface holds keyboard focus and what its Text

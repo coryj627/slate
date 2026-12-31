@@ -1395,7 +1395,16 @@ public sealed class TestWaitCensus
     /// short a settle fails red, never green. The word "unswept", which held
     /// the gate's entries until plan 47 CB-7 weighed each, is no reason any
     /// more.</summary>
-    private static readonly string[] GateOnlyReasons = ["registration"];
+    private static readonly string[] GateOnlyReasons = ["registration", InputLanding];
+
+    /// <summary>The gate's word for FlaUI's Wait.UntilInputIsProcessed after
+    /// a key, a click, a focus or a pattern call, where the next step reads
+    /// or sends what that input changes and nothing the gate watches says
+    /// the app has taken it. Its entry names that next step after the colon,
+    /// so each can later wait on what it reads. It holds input waits only:
+    /// <see cref="InputLandingFaults"/> refuses an entry whose member stands
+    /// fewer input waits as sites than its input-landing entries count.</summary>
+    private const string InputLanding = "input-landing";
 
     /// <summary>Rule 2's own word: an elapsed ceiling kept because no seam
     /// observes what the call really waited. Its entry names the seam that
@@ -1437,6 +1446,10 @@ public sealed class TestWaitCensus
             {
                 faults.Add($"reason: {file} ({member}) says {NoWaitWitness} and names no seam after it");
             }
+            else if (word == InputLanding && (!reason.Contains(':') || reason[(reason.IndexOf(':') + 1)..].Trim().Length == 0))
+            {
+                faults.Add($"reason: {file} ({member}) says {InputLanding} and names no next step after it");
+            }
             if (count < 1)
             {
                 faults.Add($"count: {file} ({member}) holds {count}; an entry holds at least one");
@@ -1464,6 +1477,31 @@ public sealed class TestWaitCensus
             if (has < holds)
             {
                 faults.Add($"stale: {file} ({member}) has {has} and the list holds {holds}");
+            }
+        }
+        return faults;
+    }
+
+    /// <summary>The input-landing entries of <paramref name="pinned"/> that
+    /// hold more than FlaUI's input waits: per (file, member), the count of
+    /// its input-landing entries against the input waits rule 1 reads there
+    /// as sites, so a Thread.Sleep never stands under the word.</summary>
+    internal static IReadOnlyList<string> InputLandingFaults(
+        IReadOnlyList<DelayCall> sites,
+        IReadOnlyList<(string File, string Member, int Count, string Reason)> pinned)
+    {
+        List<string> faults = [];
+        var landing = pinned
+            .Where(entry => entry.Reason.Split(':')[0].Trim() == InputLanding)
+            .GroupBy(entry => (entry.File, entry.Member))
+            .ToDictionary(group => group.Key, group => group.Sum(entry => entry.Count));
+        foreach (((string file, string member), int holds) in landing.OrderBy(pair => pair.Key))
+        {
+            int waits = sites.Count(call => call.Kind == DelayKind.InputWait && call.At.File == file && call.At.Member == member);
+            if (waits < holds)
+            {
+                faults.Add($"kind: {file} ({member}) holds {holds} under {InputLanding} and stands {waits} input waits; "
+                    + "the word holds Wait.UntilInputIsProcessed only");
             }
         }
         return faults;
@@ -1707,6 +1745,19 @@ public sealed class TestWaitCensus
         string gateOnly = Assert.Single(PinnedListFaults(found, [("A.cs", "Waits", 2, "registration"), holds], UnitDelayReasons));
         Assert.StartsWith("reason: A.cs (Waits)", gateOnly);
         Assert.Empty(PinnedListFaults(found, [("A.cs", "Waits", 2, "registration"), holds], GateDelayReasons));
+
+        string inputOnly = Assert.Single(PinnedListFaults(
+            found, [("A.cs", "Waits", 2, InputLanding + ": the next key"), holds], UnitDelayReasons));
+        Assert.StartsWith("reason: A.cs (Waits)", inputOnly);
+        Assert.Empty(PinnedListFaults(found, [("A.cs", "Waits", 2, InputLanding + ": the next key"), holds], GateDelayReasons));
+
+        string stepless = Assert.Single(PinnedListFaults(found, [("A.cs", "Waits", 2, InputLanding), holds], GateDelayReasons));
+        Assert.StartsWith("reason: A.cs (Waits)", stepless);
+        Assert.Contains("next step", stepless);
+
+        string blankStep = Assert.Single(PinnedListFaults(found, [("A.cs", "Waits", 2, InputLanding + ": "), holds], GateDelayReasons));
+        Assert.StartsWith("reason: A.cs (Waits)", blankStep);
+        Assert.Contains("next step", blankStep);
 
         string unswept = Assert.Single(PinnedListFaults(found, [("A.cs", "Waits", 2, "unswept"), holds], GateDelayReasons));
         Assert.StartsWith("reason: A.cs (Waits)", unswept);
@@ -2757,7 +2808,9 @@ public sealed class TestWaitCensus
 
     // ---- Rule 1: no new fixed delay stands before an assertion ------------
     //
-    // A delay is Thread.Sleep(...); a Task.Delay(...) that is awaited, blocked
+    // A delay is Thread.Sleep(...); FlaUI's Wait.UntilInputIsProcessed(...),
+    // which in FlaUI 5.0.0 sleeps for the span it is handed (200 ms asked
+    // took 217) and waits on nothing; a Task.Delay(...) that is awaited, blocked
     // on (.Wait(), .GetAwaiter().GetResult()) or handed as a direct argument
     // to any call but Task.WhenAny; or a call to a method named PumpFor or
     // RunDispatcherFor. A fixed pump is a fixed sleep on a dispatcher thread.
@@ -2794,7 +2847,8 @@ public sealed class TestWaitCensus
     // to anything else, a fact's RunSta(() => { ... }) included, is searched
     // like a method body.
     //
-    // What binds and what is read as spelled. Thread.Sleep, Task.Delay,
+    // What binds and what is read as spelled. Thread.Sleep, FlaUI's
+    // Wait.UntilInputIsProcessed (the Wait of FlaUI.Core.Input), Task.Delay,
     // Task.WhenAny, Task.Run, Task.Factory.StartNew,
     // ThreadPool.QueueUserWorkItem and new Thread(...) are read by their bound
     // symbols, so another type's Sleep is no delay; where a call does not
@@ -2838,12 +2892,10 @@ public sealed class TestWaitCensus
     //     property and called by the fact reads as a hold, and so does a
     //     body the fact awaits at once
     //     (await Task.Run(() => { Thread.Sleep(500); }));
-    //   FlaUI's Wait.UntilInputIsProcessed in the gate. It is a fixed
-    //     sleep: FlaUI 5.0.0 sleeps for the span it is handed. The gate
-    //     called it 77 times in 11 files on 2026-11-16, most of them
-    //     after a key or a click and before a wait on a condition. Plan 47
-    //     CB-7 weighed it and did not sweep it: a recorded deferral, on
-    //     "Plan 47 deferred finds".
+    //   whether an input wait's next step waits on the input's outcome
+    //     itself: Wait.UntilInputIsProcessed is a site like any sleep, and
+    //     its entry says, after input-landing's colon, what the next step
+    //     reads or sends.
 
     /// <summary>How rule 1 reads one call to a delay's name.</summary>
     internal enum Standing
@@ -2859,12 +2911,14 @@ public sealed class TestWaitCensus
     internal enum DelayKind
     {
         Sleep,
+        InputWait,
         TaskDelay,
         FixedPump,
     }
 
     /// <summary>One call to a delay's name (<c>Thread.Sleep</c>,
-    /// <c>Task.Delay</c>, <c>PumpFor</c> or <c>RunDispatcherFor</c>), and how
+    /// <c>Task.Delay</c>, <c>Wait.UntilInputIsProcessed</c>, <c>PumpFor</c> or
+    /// <c>RunDispatcherFor</c>), and how
     /// rule 1 reads it.</summary>
     internal sealed record DelayCall(ClockSite At, string Name, DelayKind Kind, Standing Standing);
 
@@ -2884,16 +2938,27 @@ public sealed class TestWaitCensus
     /// unit project. The gate's project calls none of the other three; it
     /// held 51 Thread.Sleep then and 36 after its own sweep (plan 47 CB-7),
     /// most of them the pause of a poll. Plan 47's 46-43a turned six of
-    /// HotExitTests' pumps into waits on a seam, which left 28 PumpFor, so
-    /// that floor sits two below the count, as it did at 32. Fewer means the
-    /// rule lost sight of that name, not that the project waits less.</summary>
+    /// HotExitTests' pumps into waits on a seam, which left 28 PumpFor. The
+    /// dispatcher facts' eight pumps after a drain became waits for the
+    /// epoch watch's next check, and four more of HotExitTests' became waits
+    /// on the store's asked calls, which left 16, so that floor sits two
+    /// below the count, as it did at 28. Three rescan drains became waits on
+    /// a scheduler's fixed point, three Thread.Sleep fewer, so that floor
+    /// moves down three; two citation drains became waits on their leaf's
+    /// publish, and the history and sync drains traded a counted loop for a
+    /// poll, two Task.Delay fewer, so that floor moves down two. Plan 47's
+    /// 46-36 has rule 1 read FlaUI's Wait.UntilInputIsProcessed: the gate
+    /// called it 86 times on 2026-12-28 and 67 after 46-36. Fewer means the
+    /// rule lost sight of that name, not that the project waits
+    /// less.</summary>
     private static readonly (string Project, string Name, int Calls)[] DelayCallsAtLeast =
     [
-        (UnitProject, "Thread.Sleep", 60),
-        (UnitProject, "Task.Delay", 39),
-        (UnitProject, "PumpFor", 26),
+        (UnitProject, "Thread.Sleep", 57),
+        (UnitProject, "Task.Delay", 37),
+        (UnitProject, "PumpFor", 14),
         (UnitProject, "RunDispatcherFor", 4),
         (GateProject, "Thread.Sleep", 33),
+        (GateProject, "Wait.UntilInputIsProcessed", 67),
     ];
 
     /// <summary>The unit project's fixed delays as they stand, each with the
@@ -2901,28 +2966,17 @@ public sealed class TestWaitCensus
     /// colon, what it holds. The census first read 80 sites here, on
     /// 2026-11-16, and the sweep that followed (plan 47 CB-6) left 67. Read
     /// with arrow-bodied helpers counted, the list held 68 on 2026-11-16:
-    /// 26 Thread.Sleep, 8 Task.Delay and 34 fixed pumps. An entry that names
-    /// a missing seam stays until the product has one.</summary>
+    /// 26 Thread.Sleep, 8 Task.Delay and 34 fixed pumps. Plan 47's 46-34
+    /// gave nineteen entries a state to wait on: the epoch watch's next
+    /// check, the hot-exit store's asked calls, a citation leaf's own
+    /// publish, and the history, sync, graph and Connections schedulers'
+    /// published fixed point. An entry that names a missing seam stays until
+    /// the product has one.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] UnitFixedDelays =
     [
-        ("AccessibilityNotificationDispatcherTests.cs", "AfterExpiryALineWaitsForTheProviderInsteadOfBeingLost", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "AProviderThatConnectsFirstHoldsTheQueueUntilTheAdvise", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "AProviderThatIsNeverAdvisedDrainsThreeSecondsAfterItConnects", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "LinesPostedDuringTheHoldAreQueuedAndNoneIsRaised", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "AHoldThatRunsOutWhileAClientListensDeliversAndSaysSo", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "ARestartedReaderWaitsForItsOwnAdviseNotTheOldHold", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "AfterDoneALineWaitsWhileReadinessRegressesAndOneTickDeliversIt", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
         ("AccessibilityNotificationDispatcherTests.cs", "AQueuedLineIsDroppedThirtySecondsAfterItsPostNeverRaisedLate", 1,
-            "late-arrival: the stopped poll ticks no more"),
-        ("AccessibilityNotificationDispatcherTests.cs", "EachQueuedLineExpiresAtItsOwnDeadlineNeverTheWholeQueue", 1,
-            "late-arrival: 750 ms of ticks after the drain raise nothing more"),
+            "late-arrival: 600 ms, over two poll intervals, pass with the tick count unchanged; the count standing still "
+            + "is the claim, so no state could end the wait"),
         ("AccessibilityNotificationDispatcherTests.cs", "TheLaunchWindowStartsAtTheFirstFrameNotAtConstruction", 1,
             "deliberate-hold: 250 ms of start-up pass before the first frame, and the launch clock still reads zero"),
         ("BasesExportTests.cs", "AnExportInsideTheVaultIsAnEchoAndSpeaksOnce", 1,
@@ -2934,17 +2988,14 @@ public sealed class TestWaitCensus
             "deliberate-hold: a millisecond for events to land between the register and the unregister"),
         ("Censuses/CanonicalHighlightCensus.cs", "LoadedCoordinatorQuiescesAndRefreshesForEditScrollAndResize", 2,
             "late-arrival: 160 ms after a refresh settles no further refresh comes"),
-        ("CitationAsyncInterleavingTests.cs", "QuiesceAsync", 1, "quiesce: 40 drains of the seed and both leaves"),
-        ("CitationAsyncInterleavingTests.cs", "AFailedSeedStopsBothLeavesReadingCoreNotJustTheBibliography", 1,
-            "quiesce: 40 drains of the leaf, then no row has been resolved"),
-        ("CitationAsyncInterleavingTests.cs", "AReloadPublishesTheClearBeforeTheNewReadLands", 1,
-            "quiesce: 40 drains of the leaf, so the first load's publications are all in before they are counted"),
+        ("CitationAsyncInterleavingTests.cs", "QuiesceAsync", 1,
+            "quiesce: 40 drains of the seed and both leaves; the leaves publish to the test host's context, which runs a "
+            + "post on the pool, so no barrier orders behind a publish, and its ten callers read different end states"),
         ("EditorPopoverOutsideChangeTests.cs", "AwayAndBack", 1,
             "timeout-under-test: away past ForegroundRescanRoute.MinimumAway (2 s), so the return runs what waited"),
         ("EditorPopoverOutsideChangeTests.cs", "EveryRunReasonKeepsThePopover", 1,
             "timeout-under-test: past the open scan's 5 s Foreground cooldown, so the Foreground run is not skipped; "
             + "the lifecycle's scan clock has no seam the shown window's bench reaches"),
-        ("HistoryAsyncInterleavingTests.cs", "QuiesceAsync", 1, "quiesce: 10 drains, since a drained body can queue follow-up work"),
         ("HotExitTests.cs", "AChangedSnapshotIsWrittenAfterTheDebounce", 1,
             "late-arrival: 200 ms into the fact's own 5 s debounce the second edit is not written"),
         ("HotExitTests.cs", "ALateDiscardNeverReKeepsTheTextItDiscarded", 1, "late-arrival: after the discard resolves nothing keeps the text again"),
@@ -2952,19 +3003,14 @@ public sealed class TestWaitCensus
             "late-arrival: with the fence held, and after its release, the discarded text is not stored"),
         ("HotExitTests.cs", "AStaleEntryEqualToTheFileRestoresUnsavedAndStaysKept", 1, "late-arrival: the restored entry is not retired"),
         ("HotExitTests.cs", "AnOlderClaimsOutcomeNeverForgetsTheNewerClaim", 1,
-            "deliberate-hold: a gap between the episode's end and the next edit while the first claim is held"),
-        ("HotExitTests.cs", "AnOlderClaimsOutcomeNeverForgetsTheNewerClaim", 1,
-            "timeout-under-test: past the writer's debounce, so the second claim is issued"),
-        ("HotExitTests.cs", "AnOlderClaimsOutcomeNeverForgetsTheNewerClaim", 1,
-            "late-arrival: the older claim's outcome arrives and the newer claim stays"),
+            "late-arrival: the newer claim stays after the older claim's outcome; the window guards that nothing follows "
+            + "the outcome, and what does not happen has no state to wait on"),
         ("HotExitTests.cs", "ASessionEndFlushClaimsAsTheTabsOwnClaim", 1, "late-arrival: a refused claim stores nothing"),
         ("HotExitTests.cs", "PeersSharingAnOlderTextMakeOneRecoveredNoteUnderAFreeName", 2,
             "distinct-timestamp: the three kept entries need different times"),
-        ("HotExitTests.cs", "AClaimForAReaderEndedEpisodeIsRetired", 1, "deliberate-hold: the claim stays held while the reader ends the episode"),
         ("HotExitTests.cs", "AnOldClaimsLateOutcomeNeverCountsForANewOne", 1,
-            "deliberate-hold: a gap between the episode's end and the next edit while the old write is held"),
-        ("HotExitTests.cs", "AnOldClaimsLateOutcomeNeverCountsForANewOne", 1,
-            "late-arrival: the old write's outcome arrives and the new text stays stored"),
+            "late-arrival: the new text stays stored after the old write's outcome; the window guards that nothing "
+            + "follows the outcome, and what does not happen has no state to wait on"),
         ("HotExitTests.cs", "ARefusedDiscardKeepsTheWriterFencedUntilItResolves", 1, "late-arrival: the fenced writer stores no later edit"),
         ("HotExitTests.cs", "ADiscardedUnkeptTabEditedLaterIsKept", 1, "late-arrival: after the discard resolves no entry is stored"),
         ("HotExitTests.cs", "ASessionEndThatIgnoresCancelAbandons", 1, "late-arrival: after the session ends no retirement runs"),
@@ -2973,16 +3019,16 @@ public sealed class TestWaitCensus
         ("ExitWatchTests.cs", "SlowCleanUp", 1,
             "timeout-under-test: an exit handler that outlasts ExitWatch.SlowHandler, so the watch names it"),
         ("PanelWorkSchedulerTests.cs", "Run", 1, "deliberate-hold: the compute body is held for the delay its caller asks"),
-        ("RescanTests.cs", "TheHistoryPanelReloadsAfterARescan", 1, "quiesce: 20 turns of both queues, then no history load has run"),
-        ("RescanTests.cs", "Settle", 2, "quiesce: counted turns of both queues, in one fact's own Settle and in the harness's"),
-        ("RescanTests.cs", "DependentsHarness", 1, "quiesce: 20 turns of both queues before the harness is handed over"),
-        ("RescanTests.Round5.cs", "TheGraphAndConnectionsProbesAreTwoOperationsAtTheSeam", 1,
-            "quiesce: 20 turns of both queues after the graph tab opens"),
-        ("SaveChainAdmissionTests.cs", "Settle", 1, "quiesce: 20 pumped turns, for a fact that asserts nothing happened"),
+        ("RescanTests.cs", "Settle", 2,
+            "quiesce: counted turns of both queues, in TheGraphProbesAfterARescan's own Settle, whose fact asserts a probe "
+            + "count never rises twice, and in the harness's, which 76 sites across the rescan facts call; no one scheduler "
+            + "holds what those sites settle, and they are not given a state one by one here"),
+        ("SaveChainAdmissionTests.cs", "Settle", 1,
+            "quiesce: 20 pumped turns in the harness's Settle, which 36 sites call; no one scheduler holds what those sites "
+            + "settle, and they are not given a state one by one here"),
         ("StaThreadTests.cs", "Late", 1,
             "deliberate-hold: the runner starts its wait a second late, through the after-start seam"),
         ("Support/ExitWatch.cs", "WatchTheExit", 1, "watchdog: the exit watch notes a process still alive after its wait"),
-        ("SyncDiagnosticsAsyncTests.cs", "QuiesceAsync", 1, "quiesce: 10 drains of the panel"),
         ("SyncDiagnosticsLifecycleTests.cs", "ABlockingUiHopNeverStallsTheWatcherTeardown", 1,
             "timeout-under-test: past the injected 150 ms marker debounce, so the fire is in flight"),
         ("SyncMarkerWatcherTests.cs", "ARootMarkerCreationFiresOnceAfterTheQuietPeriod", 1,
@@ -3011,7 +3057,11 @@ public sealed class TestWaitCensus
     /// that says why it is not a wait on a condition and, after the colon,
     /// what it holds. The census first read 31 sites here, on 2026-11-16.
     /// Plan 47 CB-7 gave 19 of them a state to wait on, a settled frame or a
-    /// watch that counts reads, and left these twelve.</summary>
+    /// watch that counts reads, and left these twelve. Plan 47's 46-36 had
+    /// rule 1 read FlaUI's Wait.UntilInputIsProcessed: 77 of the gate's 86
+    /// calls stood as sites, 19 of them before a wait on their input's own
+    /// outcome, and those 19 left. The entries after the twelve hold the
+    /// other 58.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] GateFixedDelays =
     [
         ("FocusSettleWatchTests.cs", "SlowReadsThatAllSeeTheRowPass", 1,
@@ -3042,6 +3092,78 @@ public sealed class TestWaitCensus
             "registration: the focus listener settles before its queue is cleared"),
         ("ShellAccessibilityTests.Rescan.cs", "AssertAWatcherRunKeepsTheReadersRow", 1,
             "late-arrival: after the watcher's run reaches the tree, no focus event comes"),
+        ("GridConformanceTests.cs", "MatrixConformanceHolds", 1,
+            "input-landing: the second S press reaches the grid after the first sort lands"),
+        ("GridConformanceTests.cs", "PressChord", 3,
+            "input-landing: Ctrl and Alt register before the key, and the chord lands before its caller reads"),
+        ("ShellAccessibilityTests.AppMenu.cs", "AppMenu_APointerRestingWhereItOpensLeavesTheKeysOnTheFirstRow", 1,
+            "deliberate-hold: a gap between two pointer moves, so WPF reads a move within Exit"),
+        ("ShellAccessibilityTests.AppMenu.cs", "AppMenu_APointerRestingWhereItOpensLeavesTheKeysOnTheFirstRow", 1,
+            "deliberate-hold: the pointer rests where the menu opens before it opens"),
+        ("ShellAccessibilityTests.CanvasBoard.cs", "StepDown", 1,
+            "deliberate-hold: the pointer rests on its last step"),
+        ("ShellAccessibilityTests.Menus.cs", "Menus_ALongMenuScrollsToItsLastRow", 1,
+            "input-landing: the window's move lands before Alt+W opens the menu"),
+        ("ShellAccessibilityTests.NoteHeader.cs", "NoteHeader_AMovedPointerHoversAndAStillClickWorksTheRow", 1,
+            "deliberate-hold: a gap between two pointer moves, so WPF reads a move within the row"),
+        ("ShellAccessibilityTests.NoteHeader.cs", "RestingPlaceOn", 1,
+            "deliberate-hold: the pointer rests away from the menu before it opens"),
+        ("ShellAccessibilityTests.NoteHeader.cs", "RestThePointerAt", 1,
+            "deliberate-hold: the pointer rests where it was put before the fact reads it"),
+        ("ShellAccessibilityTests.NoteHeader.cs", "AssertALandingRowStaysUnderARestingPointer", 3,
+            "deliberate-hold: the pointer rests away before each open, and pauses between two moves within the row"),
+        ("ShellAccessibilityTests.Palette.cs", "OpenPaletteByChord", 1,
+            "input-landing: the files tree's focus lands before Ctrl+Shift+P"),
+        ("ShellAccessibilityTests.Rescan.cs", "InvokeFilesSidebarRefreshFromTheMenu", 1,
+            "input-landing: the invoked refresh starts before its caller reads the tree"),
+        ("ShellAccessibilityTests.Rescan.cs", "InvokeRefreshButton", 1,
+            "input-landing: the invoked refresh starts before its caller reads the tree"),
+        ("ShellAccessibilityTests.Rescan.cs", "AssertQuickOpenFinds", 1,
+            "input-landing: the sidebar filter's focus lands before Ctrl+O"),
+        ("ShellAccessibilityTests.Settings.cs", "ChooseThemeByKeys", 1,
+            "input-landing: the theme key lands before its caller reads the frame"),
+        ("ShellAccessibilityTests.SheetFence.cs", "Templates_PromptTabTraversalStaysInTheSheet", 1,
+            "late-arrival: Ctrl+Shift+R under the sheet opens no Bulk Rename sheet"),
+        ("ShellAccessibilityTests.SheetFence.cs", "Templates_PromptUndoLeavesTheNoteAlone", 1,
+            "late-arrival: Ctrl+Z in the sheet does not reach the note behind it"),
+        ("ShellAccessibilityTests.SpokenChords.cs", "SpokenChords_MenusPaletteAndOverlays_MatchTheTable", 1,
+            "input-landing: Quick Open's results for the set query publish before the axe scan"),
+        ("ShellAccessibilityTests.cs", "CitationSurfaces_GridsSheetsAndChords_AreClean", 3,
+            "input-landing: the DOI row's focus before Tab, the app menu's collapse before Ctrl+J, and the cleared field before Ctrl+Shift+J"),
+        ("ShellAccessibilityTests.cs", "CommandPalette_OpensFiltersInvokesAndRestoresFocus_IsClean", 2,
+            "input-landing: the files tree's focus before Ctrl+Shift+P, and the row's selection before Enter"),
+        ("ShellAccessibilityTests.cs", "SearchOverlay_OpensSearchesActivatesAndRestoresFocus_IsClean", 2,
+            "input-landing: the files tree's focus before Ctrl+Shift+F, and Escape's close before the teardown walk"),
+        ("ShellAccessibilityTests.cs", "Templates_PickerPromptsCreateAndCancel_AreClean", 4,
+            "input-landing: the files tree's focus before Ctrl+Shift+N, the picker's focus before each Enter, and the typed text before Ctrl+S"),
+        ("ShellAccessibilityTests.cs", "FileManagement_CreateRenameDuplicateMoveDelete_IsClean", 1,
+            "input-landing: the typed stem lands in the rename box before Enter"),
+        ("ShellAccessibilityTests.cs", "CanvasAuthoring_NewCanvasCardEditorAndUndo_AreReachable", 5,
+            "input-landing: a focus or a selection lands before the next chord or key, and Ctrl+Alt+T lands before the row count is sampled"),
+        ("ShellAccessibilityTests.cs", "CanvasMarks_ToggleListJumpDeleteAndUndo_AreReachable", 2,
+            "input-landing: the outline tree's focus lands before the next chord"),
+        ("ShellAccessibilityTests.cs", "CanvasVerbs_GroupConnectDuplicateLinkConvertAndUndo_AreReachable", 1,
+            "input-landing: the outline tree's focus lands before the next chord"),
+        ("ShellAccessibilityTests.cs", "SeatTree", 1,
+            "input-landing: the seated row's focus lands before its caller's chord"),
+        ("ShellAccessibilityTests.cs", "SelectRow", 1,
+            "input-landing: the row's focus and selection land before its caller's chord"),
+        ("ShellAccessibilityTests.cs", "CanvasModes_MoveResizeAndConnectPicker_AreReachable", 1,
+            "input-landing: the outline tree's focus lands before the next chord"),
+        ("ShellAccessibilityTests.cs", "CanvasSurfaces_OutlineTreeSelectionAndActivation_AreClean", 2,
+            "input-landing: the group's collapse before its state is read, and its expand before the selection leg"),
+        ("ShellAccessibilityTests.cs", "CanvasSurfaces_NavigatorFilterAndWhereAmI_AreClean", 1,
+            "input-landing: the filter's set value lands before it is read back"),
+        ("ShellAccessibilityTests.cs", "GraphSurfaces_TableSortSelectionAndActivation_AreClean", 1,
+            "input-landing: Ctrl+Alt+S's sort lands before the axe scan; the Note column reads ascending under the default sort too, and no column header shows its sort to UIA"),
+        ("ShellAccessibilityTests.cs", "SelectGraphVerbosity", 1,
+            "input-landing: the verbosity row's invoke lands before the menu is checked closed"),
+        ("ShellAccessibilityTests.cs", "ReassertForegroundForAChord", 1,
+            "input-landing: the window's focus lands before its caller's chord"),
+        ("ShellAccessibilityTests.cs", "PressChord", 6,
+            "input-landing: each modifier registers before the key, and the chord lands before its caller reads"),
+        ("ShellAccessibilityTests.cs", "PressKey", 1,
+            "input-landing: the key lands before its caller reads"),
     ];
 
     [Fact]
@@ -3064,16 +3186,23 @@ public sealed class TestWaitCensus
                     + "it has lost sight of the name.");
             }
 
-            IReadOnlyList<string> faults = PinnedListFaults(
-                [.. calls.Where(call => call.Standing == Standing.Site).Select(call => call.At)],
-                project == UnitProject ? UnitFixedDelays : GateFixedDelays,
-                project == UnitProject ? UnitDelayReasons : GateDelayReasons);
+            DelayCall[] sites = [.. calls.Where(call => call.Standing == Standing.Site)];
+            (string File, string Member, int Count, string Reason)[] pinned = project == UnitProject ? UnitFixedDelays : GateFixedDelays;
+            List<string> faults =
+            [
+                .. PinnedListFaults(
+                    [.. sites.Select(call => call.At)],
+                    pinned,
+                    project == UnitProject ? UnitDelayReasons : GateDelayReasons),
+                .. InputLandingFaults(sites, pinned),
+            ];
             AddUnless(
                 failures,
                 faults.Count == 0,
                 $"{project}: a fixed delay stands before an assertion, and the pinned list does not hold it as it is.\n"
                 + "new: wait on the condition, or add an entry and say in the PR why none could be waited on.\n"
                 + "stale: lower or remove it.\n"
+                + $"kind: an {InputLanding} entry holds FlaUI's Wait.UntilInputIsProcessed only.\n"
                 + string.Join("\n", faults));
         }
         AssertNoneFailed(failures);
@@ -3092,6 +3221,112 @@ public sealed class TestWaitCensus
     private static void AssertNoneFailed(List<string> failures) =>
         Assert.True(failures.Count == 0, string.Join("\n\n", failures));
 
+    /// <summary>Rule 1 on planted gate facts: FlaUI's
+    /// Wait.UntilInputIsProcessed is read as the site, the poll or the wait
+    /// condition it stands in, and another type's method of that name is no
+    /// delay. The gate's compilation binds FlaUI, so the planted call binds
+    /// to FlaUI.Core.Input's Wait.</summary>
+    [Theory]
+    [MemberData(nameof(PlantedGateInputWaits))]
+    public void RuleOneReadsFlaUIsInputWaitInAPlantedGateFact(string form, string planted, string expected)
+    {
+        CSharpCompilation gate = Walk.Value.Single(project => project.Name == GateProject).Compilation;
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(
+            PlantedGateOpening + planted + "\n}\n",
+            (CSharpParseOptions)gate.SyntaxTrees.First().Options,
+            path: "Planted.cs");
+        Assert.DoesNotContain(tree.GetDiagnostics(), diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        CSharpCompilation compilation = gate.AddSyntaxTrees(tree);
+        Diagnostic[] unbound = [.. compilation.GetSemanticModel(tree).GetDiagnostics()
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
+        Assert.True(
+            unbound.Length == 0,
+            $"premise: {form}: the planted source does not bind in the gate:\n" + string.Join("\n", unbound.Select(d => d.ToString())));
+
+        string seen = string.Join("; ", DelayCalls(compilation, [tree], _ => "Planted.cs")
+            .Select(call => $"{call.At.Member}: {Said(call.Standing)}"));
+        if (seen.Length == 0)
+        {
+            seen = "clean";
+        }
+        Assert.True(expected == seen, $"{form}: expected {expected}, rule 1 answered {seen}");
+    }
+
+    /// <summary>What every planted gate fact stands in: FlaUI's input
+    /// namespace, a flag, a key and a wait helper.</summary>
+    private const string PlantedGateOpening =
+        "using FlaUI.Core.Input;\nnamespace SlateWindows.AccessibilityTests.Planted;\n"
+        + "sealed class P { public bool done; private static void Press() { } "
+        + "private static bool WaitUntil(Func<bool> condition) => condition();\n";
+
+    public static TheoryData<string, string, string> PlantedGateInputWaits() => new()
+    {
+        {
+            "an input wait after a key, then a check",
+            "void F() { Press(); Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250)); "
+                + "if (!done) { throw new InvalidOperationException(); } }",
+            "F: site"
+        },
+        { "an input wait with no span", "void F() { Press(); Wait.UntilInputIsProcessed(); }", "F: site" },
+        { "an input wait as a helper's arrow body", "void Settle() => Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250));", "Settle: site" },
+        {
+            "an input wait in a poll",
+            "void F() { while (!done) { Press(); Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(100)); } }",
+            "F: poll"
+        },
+        {
+            "an input wait in a wait's condition",
+            "void F() { WaitUntil(() => { Press(); Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(100)); return done; }); }",
+            "F: wait condition"
+        },
+        {
+            "another type's UntilInputIsProcessed",
+            "static class Wait { public static void UntilInputIsProcessed(TimeSpan? span = null) { } } "
+                + "void F() { Wait.UntilInputIsProcessed(); }",
+            "clean"
+        },
+    };
+
+    /// <summary>The input-landing check on a planted gate source: the word
+    /// holds FlaUI's input waits only, so a Thread.Sleep pinned under it, or
+    /// more input-landing entries than a member's input waits, is refused,
+    /// and an input wait under it, or a sleep under another word, is left to
+    /// the pinned list.</summary>
+    [Fact]
+    public void AnInputLandingEntryHoldsOnlyInputWaits()
+    {
+        CSharpCompilation gate = Walk.Value.Single(project => project.Name == GateProject).Compilation;
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(
+            PlantedGateOpening
+                + "void Slept() { Press(); System.Threading.Thread.Sleep(250); }\n"
+                + "void Waited() { Press(); Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(250)); }\n"
+                + "}\n",
+            (CSharpParseOptions)gate.SyntaxTrees.First().Options,
+            path: "Planted.cs");
+        CSharpCompilation compilation = gate.AddSyntaxTrees(tree);
+        Diagnostic[] unbound = [.. compilation.GetSemanticModel(tree).GetDiagnostics()
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
+        Assert.True(
+            unbound.Length == 0,
+            "premise: the planted source does not bind in the gate:\n" + string.Join("\n", unbound.Select(d => d.ToString())));
+        DelayCall[] sites = [.. DelayCalls(compilation, [tree], _ => "Planted.cs").Where(call => call.Standing == Standing.Site)];
+        string read = string.Join("; ", sites.Select(call => $"{call.At.Member}: {call.Kind}"));
+        Assert.True(
+            read == "Slept: Sleep; Waited: InputWait",
+            $"premise: rule 1 reads one sleep and one input wait, each a site; it read {read}");
+
+        Assert.Empty(InputLandingFaults(sites, [("Planted.cs", "Waited", 1, InputLanding + ": the next key")]));
+        Assert.Empty(InputLandingFaults(sites, [("Planted.cs", "Slept", 1, "deliberate-hold: the gap is the scenario")]));
+
+        string slept = Assert.Single(InputLandingFaults(sites, [("Planted.cs", "Slept", 1, InputLanding + ": the next key")]));
+        Assert.StartsWith("kind: Planted.cs (Slept)", slept);
+
+        string over = Assert.Single(InputLandingFaults(
+            sites,
+            [("Planted.cs", "Waited", 1, InputLanding + ": the next key"), ("Planted.cs", "Waited", 1, InputLanding + ": the key after")]));
+        Assert.StartsWith("kind: Planted.cs (Waited)", over);
+    }
+
     /// <summary>Rule 1's reading of every call to a delay's name in
     /// <paramref name="sources"/>.</summary>
     internal static IReadOnlyList<DelayCall> DelayCalls(
@@ -3104,7 +3339,7 @@ public sealed class TestWaitCensus
             foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 string? name = ClockSyntax.NameCalled(call.Expression);
-                if (name is not ("Sleep" or "Delay" or "PumpFor" or "RunDispatcherFor"))
+                if (name is not ("Sleep" or "Delay" or "UntilInputIsProcessed" or "PumpFor" or "RunDispatcherFor"))
                 {
                     continue;
                 }
@@ -3113,6 +3348,7 @@ public sealed class TestWaitCensus
                 {
                     "Sleep" => ClockSyntax.IsMemberOf(call, model, "Thread", "System.Threading") ? DelayKind.Sleep : null,
                     "Delay" => ClockSyntax.IsMemberOf(call, model, "Task", "System.Threading.Tasks") ? DelayKind.TaskDelay : null,
+                    "UntilInputIsProcessed" => ClockSyntax.IsMemberOf(call, model, "Wait", "FlaUI.Core.Input") ? DelayKind.InputWait : null,
                     _ => DelayKind.FixedPump,
                 };
                 if (kind is not { } known)
@@ -3124,6 +3360,7 @@ public sealed class TestWaitCensus
                 {
                     DelayKind.Sleep => "Thread.Sleep",
                     DelayKind.TaskDelay => "Task.Delay",
+                    DelayKind.InputWait => "Wait.UntilInputIsProcessed",
                     _ => name,
                 };
                 calls.Add(new DelayCall(at, called, known, StandingOf(call, known, model)));
@@ -5173,7 +5410,10 @@ public sealed class TestWaitCensus
     // FactAttribute); a lambda handed as the body to StaThread.Run or
     // RunPumped, or to a member that hands its own delegate parameter to one
     // of them (one level); a lambda handed to PumpedDispatcher.Run or to an
-    // xUnit Assert method; a method that implements IDisposable.Dispose or
+    // xUnit Assert method; a lambda handed as the journey or the teardown to
+    // the gate's GateJourney.Run, which runs both on the calling thread, when
+    // the call itself stands where no park does (#1955); a method that
+    // implements IDisposable.Dispose or
     // IAsyncDisposable.DisposeAsync. Everything else is a park: a seam
     // lambda, a worker, a local function, a member of a double.
     //
@@ -6278,6 +6518,11 @@ public sealed class TestWaitCensus
         public static bool IsStaRun(IMethodSymbol method) =>
             method.Name is "Run" or "RunPumped" && IsMemberOf(method, "StaThread", "SlateWindows.Tests");
 
+        /// <summary>#1955: the gate's launch-and-teardown seam, which runs a
+        /// journey and its teardown on the thread that calls it.</summary>
+        public static bool IsGateJourneyRun(IMethodSymbol method) =>
+            method.Name == "Run" && IsMemberOf(method, "GateJourney", "SlateWindows.AccessibilityTests");
+
         private static bool IsPumpedRun(IMethodSymbol method) =>
             method.Name == "Run" && IsMemberOf(method, "PumpedDispatcher", "SlateWindows.Tests");
 
@@ -6670,6 +6915,12 @@ public sealed class TestWaitCensus
             if (IsStaRun(declared))
             {
                 return parameter?.Name == "body";
+            }
+            if (IsGateJourneyRun(declared))
+            {
+                // The seam runs both on the thread that calls it, so they
+                // are on the fact's thread only where the call is.
+                return parameter?.Name is "journey" or "teardown" && !IsParked(taking);
             }
             return parameter is not null && StaWrappers().Contains((declared, parameter.Ordinal));
         }
@@ -10250,6 +10501,11 @@ public sealed class TestWaitCensus
         { "a 30 s wait in a theory body", UnitProject, "[Theory] [InlineData(1)] public void F(int n) { _ = gate.Wait(TimeSpan.FromSeconds(30)); }", "clean" },
         { "in a lambda handed straight to StaThread.Run", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.Run(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
         { "in a lambda handed to StaThread.Run<T>", UnitProject, "[Fact] public void F() { int n = SlateWindows.Tests.StaThread.Run<int>(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); return 1; }); Assert.Equal(1, n); }", "clean" },
+        { "in a lambda handed to GateJourney.Run as its journey", GateProject, "[Fact] public void F() => SlateWindows.AccessibilityTests.GateJourney.Run(\"f\", \"logs\", () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }, () => { });", "clean" },
+        { "in a lambda handed to GateJourney.Run as its teardown", GateProject, "[Fact] public void F() => SlateWindows.AccessibilityTests.GateJourney.Run(\"f\", \"logs\", () => { }, () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
+        { "in a journey handed to GateJourney.Run from a helper", GateProject, "void Helper() => SlateWindows.AccessibilityTests.GateJourney.Run(\"f\", \"logs\", () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }, () => { });", "5a" },
+        { "in the evidence a fact hands GateJourney.Run", GateProject, "[Fact] public void F() => SlateWindows.AccessibilityTests.GateJourney.Run(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); return (\"f\", \"logs\"); }, () => { }, () => { });", "5a" },
+        { "a seam lambda inside a GateJourney.Run journey", GateProject, "[Fact] public void F() => SlateWindows.AccessibilityTests.GateJourney.Run(\"f\", \"logs\", () => { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }; }, () => { });", "5a" },
         { "a seam lambda inside a RunSta body", UnitProject, "[Fact] public void F() => RunSta(() => { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }; });", "5a" },
         { "in a local function inside a fact", UnitProject, "[Fact] public void F() { void Hold() { _ = gate.Wait(TimeSpan.FromSeconds(30)); } Hold(); }", "5a" },
         { "in a lambda handed to a two-level wrapper", UnitProject, "[Fact] public void F() => RunStaTwice(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "5a" },

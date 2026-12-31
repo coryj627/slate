@@ -184,7 +184,7 @@ public sealed partial class ShellAccessibilityTests
         };
         int attempt = 1;
         Process? process = null;
-        try
+        GateJourney.Run(() => (Path.Combine(evidence, $"attempt-{attempt}"), Path.GetDirectoryName(DiagramLinesLog(testRoot, attempt))!), () =>
         {
             process = LaunchDiagramLines(DiagramLinesAttempt(testRoot, attempt));
             if (!HasInteractiveDesktop(process, "reading-diagram-lines"))
@@ -300,15 +300,7 @@ public sealed partial class ShellAccessibilityTests
                     + $"{DiagramLinesCount(one.Panics)}); attempt 2: {exception.Message}",
                     exception);
             }
-        }
-        catch (Exception)
-        {
-            // #2091: the failing attempt's app logs outlive the folder the
-            // finally deletes.
-            PreserveEvidence(Path.Combine(evidence, $"attempt-{attempt}"), Path.GetDirectoryName(DiagramLinesLog(testRoot, attempt))!);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null)
             {
@@ -327,7 +319,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>#2091: the folder of one attempt of the diagram Line fact: its

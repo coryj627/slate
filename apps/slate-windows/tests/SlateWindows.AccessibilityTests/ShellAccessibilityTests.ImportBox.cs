@@ -30,7 +30,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "alpha.md"), "# Alpha\n\nBody.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ImportBox_CancelGivesTheKeysBackToImportAndF6MovesOn), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -94,8 +94,7 @@ public sealed partial class ShellAccessibilityTests
             AssertEventuallyFocused(
                 WaitForElement(window, "ContentPane", TimeSpan.FromSeconds(10)),
                 "F6 from Import… did not move on to the empty editor pane.");
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -116,6 +115,6 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 }

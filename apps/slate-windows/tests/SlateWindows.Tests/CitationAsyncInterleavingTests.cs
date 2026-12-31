@@ -314,12 +314,14 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
         seed.Complete(new BibliographySeedOutcome(
             BibliographySeedStatus.Failed, ["library.bib: permission denied"]));
 
+        // The publish is posted to the context the leaf captured, which
+        // need not run it in order with a drain's barrier, so the wait is
+        // on the publish itself.
+        int published = 0;
+        citations.RowsPublished += (_, _) => Interlocked.Increment(ref published);
         citations.NoteChanged("cited.md");
-        for (int round = 0; round < 40; round++)
-        {
-            await citations.DrainForTests();
-            await Task.Delay(2);
-        }
+        await DrainUntilAsync(
+            citations.DrainForTests, () => Volatile.Read(ref published) > 0, "the citation rows were never published");
 
         // The rows exist — the note really does cite two keys — but not
         // one of them claims to have been resolved.
@@ -3053,29 +3055,33 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
         var seed = new BibliographySeed();
         leaf.AttachSeed(seed);
         seed.Complete(new BibliographySeedOutcome(BibliographySeedStatus.Seeded, []));
+        // The counters are subscribed before the first load, so the wait
+        // below ends on the first load's own publish, which is posted to
+        // the context the leaf captured.
+        int entriesPublished = 0;
+        int unresolvedPublished = 0;
+        leaf.EntriesPublished += (_, _) => Interlocked.Increment(ref entriesPublished);
+        leaf.UnresolvedPublished += (_, _) => Interlocked.Increment(ref unresolvedPublished);
         leaf.EnsureLoaded();
-        for (int round = 0; round < 40; round++)
-        {
-            await leaf.DrainForTests();
-            await Task.Delay(2);
-        }
+        await DrainUntilAsync(
+            leaf.DrainForTests,
+            () => Volatile.Read(ref entriesPublished) > 0 && leaf.Entries.Count > 0,
+            "the first load's entries were never published");
         Assert.NotEmpty(leaf.Entries);
 
         // Re-gate so the reload's read cannot land immediately.
         var held = new BibliographySeed();
         leaf.AttachSeed(held);
-        int entriesPublished = 0;
-        int unresolvedPublished = 0;
-        leaf.EntriesPublished += (_, _) => entriesPublished++;
-        leaf.UnresolvedPublished += (_, _) => unresolvedPublished++;
+        Volatile.Write(ref entriesPublished, 0);
+        Volatile.Write(ref unresolvedPublished, 0);
 
         leaf.ForceReload();
 
         // The clear is announced to the view immediately, so nothing
         // stale stays bound while the new read is in flight.
         Assert.Empty(leaf.Entries);
-        Assert.Equal(1, entriesPublished);
-        Assert.Equal(1, unresolvedPublished);
+        Assert.Equal(1, Volatile.Read(ref entriesPublished));
+        Assert.Equal(1, Volatile.Read(ref unresolvedPublished));
     }
 
     /// <summary>

@@ -23,7 +23,7 @@ public sealed partial class ShellAccessibilityTests
         string logs = Path.Combine(root, "logs");
         Directory.CreateDirectory(device);
         Process? process = null;
-        try
+        GateJourney.Run(nameof(TitleBar_ButtonsAreNamedAndWindowPatternsWork), logs, () =>
         {
             using var automation = new UIA3Automation();
             process = LaunchWith(device, logs);
@@ -75,12 +75,11 @@ public sealed partial class ShellAccessibilityTests
 
             WaitForElement(window, "CaptionClose", TimeSpan.FromSeconds(5)).Patterns.Invoke.Pattern.Invoke();
             Assert.True(process.WaitForExit(15_000), "Close didn't close the window.");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             process?.WaitForExit(10_000);
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 }

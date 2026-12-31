@@ -47,7 +47,7 @@ public sealed partial class ShellAccessibilityTests
             + "]}");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasBoard_TheFirstNameSearchReturnsAnOffWindowItem), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(startInfo);
@@ -137,13 +137,7 @@ public sealed partial class ShellAccessibilityTests
 
             // The board after both realizations, scanned with its new children.
             AssertAxeClean(process, "canvas-board-first-search");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(CanvasBoard_TheFirstNameSearchReturnsAnOffWindowItem), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             process?.Kill(entireProcessTree: true);
             process?.Dispose();
@@ -154,7 +148,7 @@ public sealed partial class ShellAccessibilityTests
             catch (IOException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -187,7 +181,7 @@ public sealed partial class ShellAccessibilityTests
             + "]}");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasBoard_ALongLabelledEdgeZoomedInLeavesTheBoardAxeClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(startInfo);
@@ -263,13 +257,7 @@ public sealed partial class ShellAccessibilityTests
                 $"premise: \"Beside\" at {besideBounds} is not off the board at {boardBounds}.");
 
             AssertAxeClean(process, "canvas-board-covering");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(CanvasBoard_ALongLabelledEdgeZoomedInLeavesTheBoardAxeClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             process?.Kill(entireProcessTree: true);
             process?.Dispose();
@@ -280,7 +268,7 @@ public sealed partial class ShellAccessibilityTests
             catch (IOException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -308,7 +296,7 @@ public sealed partial class ShellAccessibilityTests
             + "{\"id\":\"loop\",\"fromNode\":\"c\",\"toNode\":\"c\",\"toEnd\":\"arrow\",\"label\":\"" + LongLabel + "\"}]}");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasBoard_APointerOnAChipOverACardShowsTheChipsLabel), logDirectory, () =>
         {
             // FlaUI's Mouse makes this process DPI-aware on first use: touch it before reading any
             // rectangle, so rectangles and pointer moves share one coordinate space.
@@ -354,7 +342,6 @@ public sealed partial class ShellAccessibilityTests
             System.Drawing.Rectangle chip = loop.Properties.BoundingRectangle.Value;
             window.SetForeground();
             Mouse.MoveTo(new System.Drawing.Point(cardRect.X + 6, cardRect.Y + 6));
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(400));
             Assert.True(
                 Retry.WhileFalse(
                     () => TooltipText(automation, process.Id, LongTitle)?.Properties.Name.ValueOrDefault == LongTitle,
@@ -376,7 +363,6 @@ public sealed partial class ShellAccessibilityTests
                 "the card's tooltip closed as the pointer moved onto it (1.4.13: hoverable).");
 
             Mouse.MoveTo(new System.Drawing.Point(chip.X + (chip.Width / 2), chip.Y + (chip.Height / 2)));
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(400));
             string shown = "(nothing)";
             AutomationElement? tip = Retry.WhileNull(
                 () =>
@@ -398,13 +384,7 @@ public sealed partial class ShellAccessibilityTests
                     () => TooltipText(automation, process.Id, LongLabel, LongTitle)?.Properties.Name.ValueOrDefault == LongLabel,
                     TimeSpan.FromSeconds(3)).Success,
                 "the chip's tooltip closed as the pointer moved onto it (1.4.13: hoverable).");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(CanvasBoard_APointerOnAChipOverACardShowsTheChipsLabel), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             Mouse.MoveTo(new System.Drawing.Point(5, 5));
             process?.Kill(entireProcessTree: true);
@@ -416,7 +396,7 @@ public sealed partial class ShellAccessibilityTests
             catch (IOException)
             {
             }
-        }
+        });
     }
 
     /// <summary>The real pointer stepped down one pixel at a time, as a slow hand moves it, so it

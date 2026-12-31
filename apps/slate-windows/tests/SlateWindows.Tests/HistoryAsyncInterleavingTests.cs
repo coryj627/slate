@@ -70,14 +70,23 @@ public sealed class HistoryAsyncInterleavingTests : IDisposable
         }
     }
 
-    /// <summary>Drain repeatedly: a drained body can have queued
-    /// follow-up work (the mark, a cursor restart) that the drain's
-    /// snapshot missed.</summary>
+    /// <summary>Drains to the panel's fixed point: two passes in a row
+    /// that each find no work listed before the drain and none after it.
+    /// A drained body can have queued follow-up work (the mark, a cursor
+    /// restart) that one drain's snapshot missed, and the null context
+    /// publishes inline, so an ended body has published. Each drain, and
+    /// the run of passes that found work, are bounded by
+    /// <see cref="Parks.Bound"/>.</summary>
     private static async Task QuiesceAsync(HistoryViewModel history)
     {
-        for (int round = 0; round < 10; round++)
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int quiet = 0;
+        while (quiet < 2)
         {
-            await history.DrainForTests();
+            bool idle = history.PendingWorkForTests == 0;
+            await history.WhenPublishedAsync().WaitAsync(Parks.Bound);
+            quiet = idle && history.PendingWorkForTests == 0 ? quiet + 1 : 0;
+            Assert.True(quiet > 0 || clock.Elapsed < Parks.Bound, "the history panel never reached its fixed point");
             await Task.Delay(2);
         }
     }

@@ -161,7 +161,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vaultRoot, "note.md"), FindNote);
 
         Process? process = null;
-        try
+        GateJourney.Run(name, logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -189,14 +189,7 @@ public sealed partial class ShellAccessibilityTests
             WaitForTreeItemStartingWith(filesTree, automation, "note.md").Patterns.SelectionItem.Pattern.Select();
             AutomationElement editor = WaitForEditor(window, automation, "note.md editor", TimeSpan.FromSeconds(10));
             journey(process, window, automation, editor);
-        }
-        catch (Exception exception) when (exception is not Xunit.Sdk.SkipException)
-        {
-            // Under the journey's name, which is what the fact handed in.
-            PreserveEvidence(name, logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -218,6 +211,6 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 }

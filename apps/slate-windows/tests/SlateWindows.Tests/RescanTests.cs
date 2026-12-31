@@ -942,12 +942,9 @@ public sealed partial class RescanTests
 
         h.Write("y.md", "y1, not the shown note\n");
         h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
-        for (int turn = 0; turn < 20; turn++)
-        {
-            h.Context.Drain();
-            PumpedDispatcher.Drain();
-            Thread.Sleep(5);
-        }
+        // A load the rescan started is listed until it ends, so at the
+        // panel's fixed point none ran.
+        h.SettleSchedulers("the history panel", h.Workspace.History);
 
         Assert.Equal(0, Volatile.Read(ref loads));
 
@@ -1199,12 +1196,10 @@ public sealed partial class RescanTests
             () => ReadingText(host).Contains("Embedded before.", StringComparison.Ordinal),
             "the embed's first render");
         h.Workspace.History.NoteChanged("embedded.md");
-        for (int turn = 0; turn < 20; turn++)
-        {
-            h.Context.Drain();
-            PumpedDispatcher.Drain();
-            Thread.Sleep(5);
-        }
+        // The dependents with a scheduler here: the history panel and the
+        // Connections leaf (one note is open, so no base, dashboard or graph
+        // is). The reading model's render is the wait above.
+        h.SettleSchedulers("the dependents' first loads", h.Workspace.History, h.Workspace.Connections);
 
         h.Events.Clear();
         return h;
@@ -2238,12 +2233,19 @@ public sealed partial class RescanTests
 
         public override SynchronizationContext CreateCopy() => this;
 
-        public void Drain()
+        public void Drain() => _ = DrainCounted();
+
+        /// <summary><see cref="Drain"/>, answering how many callbacks it
+        /// ran.</summary>
+        public int DrainCounted()
         {
+            int ran = 0;
             while (_queue.TryDequeue(out (SendOrPostCallback Callback, object? State) work))
             {
                 work.Callback(work.State);
+                ran++;
             }
+            return ran;
         }
 
         /// <summary>Drain this queue AND the fact thread's WPF dispatcher
@@ -2465,6 +2467,42 @@ public sealed partial class RescanTests
                 Context.Drain();
                 PumpedDispatcher.Drain();
                 Thread.Sleep(5);
+            }
+        }
+
+        /// <summary>This queue and the WPF dispatcher drained, then each
+        /// scheduler run to its fixed point: published (every tracked body
+        /// ended, then a barrier behind the publications they posted). A
+        /// pass is quiet only when neither drain ran a callback and every
+        /// scheduler listed no work before its wait and none after it; two
+        /// quiet passes in a row end the settle. Work a drained callback
+        /// starts is listed until it ends, so once this returns a fact reads
+        /// what that work did, or that none ran. A run of passes that each
+        /// see work ends at <see cref="Parks.Bound"/>.</summary>
+        public void SettleSchedulers(string what, params SlateWindows.Panels.PanelWorkScheduler[] schedulers)
+        {
+            var clock = Stopwatch.StartNew();
+            int quiet = 0;
+            while (quiet < 2)
+            {
+                bool idle = Context.DrainCounted() == 0;
+                idle &= PumpedDispatcher.DrainCounted() == 0;
+                foreach (SlateWindows.Panels.PanelWorkScheduler scheduler in schedulers)
+                {
+                    idle &= scheduler.PendingWorkForTests == 0;
+                    Context.Await(scheduler.WhenPublishedAsync(), what);
+                    idle &= scheduler.PendingWorkForTests == 0;
+                }
+
+                // The waits drain both queues to run their barriers; what
+                // the callbacks they ran posted in turn is counted here.
+                idle &= Context.DrainCounted() == 0;
+                idle &= PumpedDispatcher.DrainCounted() == 0;
+                quiet = idle ? quiet + 1 : 0;
+                if (quiet == 0 && clock.Elapsed > Parks.Bound)
+                {
+                    throw new TimeoutException($"{what} never reached its fixed point");
+                }
             }
         }
 

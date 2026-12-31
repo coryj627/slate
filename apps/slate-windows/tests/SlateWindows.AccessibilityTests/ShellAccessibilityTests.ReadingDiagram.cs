@@ -40,7 +40,7 @@ public sealed partial class ShellAccessibilityTests
                 + "The paragraph after the diagrams.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ReadingDiagram_TextIsReadableBeforeTheDiagramRenders), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -126,8 +126,7 @@ public sealed partial class ShellAccessibilityTests
                 complete >= 0 && landed > complete,
                 $"the projection did not complete before the diagram stage landed\n"
                 + $"census diag: {(diag.Length <= 2500 ? diag : diag[^2500..])}");
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -149,6 +148,6 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 }

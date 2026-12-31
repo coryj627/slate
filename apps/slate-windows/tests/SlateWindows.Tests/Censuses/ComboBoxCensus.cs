@@ -233,9 +233,12 @@ public sealed class ComboBoxCensus
         MethodDeclarationSyntax real = Assert.IsType<MethodDeclarationSyntax>(GateMethod(journey));
         Assert.True(ChecksTheOpenList(real, automationId), $"{journey} does not scan {automationId}'s open list before checking its rows.");
 
+        // The scan's own statement, not one that holds it: a journey's body is
+        // a lambda inside its GateJourney.Run statement.
         ExpressionStatementSyntax scan = Assert.Single(
             real.DescendantNodes().OfType<ExpressionStatementSyntax>(),
-            statement => statement.ToString().Contains("AssertAxeClean", StringComparison.Ordinal)
+            statement => !statement.DescendantNodes().OfType<ExpressionStatementSyntax>().Any()
+                && statement.ToString().Contains("AssertAxeClean", StringComparison.Ordinal)
                 && statement.ToString().Contains($"\"{surface}\"", StringComparison.Ordinal));
         MethodDeclarationSyntax withoutTheScan = real.RemoveNode(scan, SyntaxRemoveOptions.KeepNoTrivia)!;
         Assert.True(CallsTheHelperOn(withoutTheScan, automationId));

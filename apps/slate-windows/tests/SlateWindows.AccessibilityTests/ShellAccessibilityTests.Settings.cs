@@ -27,23 +27,17 @@ public sealed partial class ShellAccessibilityTests
         string device = Path.Combine(root, "device");
         string logs = Path.Combine(root, "logs");
         Directory.CreateDirectory(device);
-        try
+        GateJourney.Run(nameof(ThemePreference_ChoosingLightStaysLightAcrossARestart), logs, () =>
         {
             Choose(root, device, logs, "Light", VirtualKeyShort.HOME, expectLight: true);
             Assert.Contains("\"theme\": \"light\"", GateFile.ReadText(Path.Combine(device, "preferences.json")), StringComparison.Ordinal);
             AssertFirstPaint(device, logs, expectLight: true, thenChoose: VirtualKeyShort.DOWN);
             Assert.Contains("\"theme\": \"dark\"", GateFile.ReadText(Path.Combine(device, "preferences.json")), StringComparison.Ordinal);
             AssertFirstPaint(device, logs, expectLight: false, thenChoose: null);
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(ThemePreference_ChoosingLightStaysLightAcrossARestart), logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>DS-11 (#1812): the manager's half, which no hosted fact can build. Windows accent
@@ -92,7 +86,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.Equal(expected, GoldShows(window));
         }
 
-        try
+        GateJourney.Run(nameof(AccentColor_WindowsAccentDrawsAtOnceAndAcrossARestart), logs, () =>
         {
             using var automation = new UIA3Automation();
             if (OpenSheet(automation) is not Window window) { return; }
@@ -123,18 +117,12 @@ public sealed partial class ShellAccessibilityTests
             PressKey(VirtualKeyShort.UP);
             Retry.WhileFalse(() => ComboValue(combo) == "Slate gold", TimeSpan.FromSeconds(5));
             WaitForGold(window, expected: true);
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(AccentColor_WindowsAccentDrawsAtOnceAndAcrossARestart), logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             process?.WaitForExit(10_000);
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     private static bool HasPixel(AutomationElement window, int rgb)
@@ -608,7 +596,7 @@ public sealed partial class ShellAccessibilityTests
         Directory.CreateDirectory(vault);
         File.WriteAllText(Path.Combine(vault, "alpha.md"), "# alpha\n\nBody.\n");
         Process? process = null;
-        try
+        GateJourney.Run(nameof(SettingsSheet_NamesFocusAndAxe_AreClean), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -710,11 +698,10 @@ public sealed partial class ShellAccessibilityTests
 
             PressKey(VirtualKeyShort.ESCAPE);
             AssertEventuallyFocused(row, "Esc didn't give focus back to the row.");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 }

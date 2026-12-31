@@ -36,7 +36,7 @@ public sealed partial class ShellAccessibilityTests
             "<svg xmlns='http://www.w3.org/2000/svg' width='160' height='60'><rect width='160' height='60' fill='teal'/></svg>");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ReadingSurface_AMousePressBesideAnElementKeepsItInADrag), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -167,8 +167,7 @@ public sealed partial class ShellAccessibilityTests
             }
 
             Assert.True(failures.Count == 0, string.Join("\n", failures));
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -190,7 +189,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>#1708 (the merge judge's M1): where to press beside an

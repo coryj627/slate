@@ -111,7 +111,6 @@ public sealed class GridConformanceTests
             PressChord(VirtualKeyShort.KEY_S);
             Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(500));
             PressChord(VirtualKeyShort.KEY_S);
-            Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(500));
             Assert.True(
                 SpinWait.SpinUntil(
                     () => grid.Patterns.Grid.Pattern.GetItem(0, 0).Name
@@ -478,7 +477,6 @@ public sealed class GridConformanceTests
     private static void FocusCell(AutomationElement cell)
     {
         cell.Focus();
-        Wait.UntilInputIsProcessed();
         Assert.True(
             SpinWait.SpinUntil(
                 () => cell.Properties.HasKeyboardFocus.ValueOrDefault,

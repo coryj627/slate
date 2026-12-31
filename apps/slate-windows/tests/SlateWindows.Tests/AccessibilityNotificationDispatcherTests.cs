@@ -421,7 +421,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         Task connect = TimerHarness.Later(() => launch.Connected = true);
         Assert.True(TimerHarness.PumpUntil(() => launch.Raised.Count >= 2), "no tick drained the lines once the provider connected");
         connect.GetAwaiter().GetResult();
-        TimerHarness.PumpFor(TimeSpan.FromMilliseconds(750));
+        launch.PumpUntilTheNextCheck();
         Assert.Equal(["Pane resized, 60 percent.", "Right pane hidden."], launch.Raised);
         Assert.Equal(
             ["dropped=1, unready too long", "expired, never ready", "lines=2, droppedOldest=0, at=30000ms, advise=present, drained=advise"],
@@ -455,7 +455,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         Task advise = TimerHarness.Later(() => launch.Advised = true);
         Assert.True(TimerHarness.PumpUntil(() => launch.Raised.Count >= 2), "no tick drained the queue once the advise landed");
         advise.GetAwaiter().GetResult();
-        TimerHarness.PumpFor(TimeSpan.FromMilliseconds(750));
+        launch.PumpUntilTheNextCheck();
         Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised);
         Assert.Equal(["lines=2, droppedOldest=0, at=1800ms, advise=present, drained=advise"], launch.Drains);
         Assert.Equal((1, 1), (launch.PollsStarted, launch.PollsStopped));
@@ -483,7 +483,7 @@ public sealed class AccessibilityNotificationDispatcherTests
 
         launch.Now = connectedAt + AccessibilityNotificationDispatcher.AdviseHold;
         Assert.True(TimerHarness.PumpUntil(() => launch.Raised.Count >= 2), "the hold never ran out");
-        TimerHarness.PumpFor(TimeSpan.FromMilliseconds(750));
+        launch.PumpUntilTheNextCheck();
         Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised);
         Assert.Equal(["lines=2, droppedOldest=0, at=4000ms, advise=absent, drained=timeout"], launch.Drains);
         Assert.Equal((1, 1), (launch.PollsStarted, launch.PollsStopped));
@@ -514,7 +514,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         Task advise = TimerHarness.Later(() => launch.Advised = true);
         Assert.True(TimerHarness.PumpUntil(() => launch.Raised.Count >= 4), "no tick drained the queue once the advise landed");
         advise.GetAwaiter().GetResult();
-        TimerHarness.PumpFor(TimeSpan.FromMilliseconds(750));
+        launch.PumpUntilTheNextCheck();
         Assert.Equal(
             ["Vault opened.", "Scanning vault. 2 files to index.", "Scan complete. 2 files indexed.", "Editor pane 1 of 1, Empty pane."],
             launch.Raised);
@@ -550,7 +550,7 @@ public sealed class AccessibilityNotificationDispatcherTests
 
         launch.Now = TimeSpan.FromMilliseconds(6500);
         Assert.True(TimerHarness.PumpUntil(() => launch.Raised.Count >= 1), "the fresh hold never ran out");
-        TimerHarness.PumpFor(TimeSpan.FromMilliseconds(750));
+        launch.PumpUntilTheNextCheck();
         Assert.Equal(["Vault opened."], launch.Raised);
         Assert.Equal(["lines=1, droppedOldest=0, at=6500ms, advise=absent, drained=timeout"], launch.Drains);
     });
@@ -600,7 +600,7 @@ public sealed class AccessibilityNotificationDispatcherTests
 
         launch.Now = TimeSpan.FromSeconds(23);
         Assert.True(TimerHarness.PumpUntil(() => launch.Raised.Count >= 2), "the restarted reader's hold never ran out");
-        TimerHarness.PumpFor(TimeSpan.FromMilliseconds(750));
+        launch.PumpUntilTheNextCheck();
         Assert.Equal(["Vault opened.", "Right pane hidden."], launch.Raised);
         Assert.Equal(
             [
@@ -803,7 +803,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         Assert.True(TimerHarness.PumpUntil(() => launch.Raised.Count == 3), "no tick delivered the line once a client listened again");
         listen.GetAwaiter().GetResult();
 
-        TimerHarness.PumpFor(TimeSpan.FromMilliseconds(750));
+        launch.PumpUntilTheNextCheck();
         Assert.Equal(["Vault opened.", "Right pane hidden.", "Right pane shown."], launch.Raised);
         Assert.Equal(Enumerable.Repeat("lines=1, droppedOldest=0, at=0ms, advise=present, drained=advise", 3), launch.Drains);
         Assert.Equal((3, 3), (launch.PollsStarted, launch.PollsStopped));
@@ -888,7 +888,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         Task connect = TimerHarness.Later(() => launch.Connected = true);
         Assert.True(TimerHarness.PumpUntil(() => launch.Raised.Count >= 1), "no tick delivered the young line once readiness returned");
         connect.GetAwaiter().GetResult();
-        TimerHarness.PumpFor(TimeSpan.FromMilliseconds(750));
+        launch.PumpUntilTheNextCheck();
         Assert.Equal(["Pane resized, 60 percent."], launch.Raised);
         Assert.Equal(
             ["dropped=1, unready too long", "expired, never ready", "lines=1, droppedOldest=0, at=58999ms, advise=present, drained=advise"],
@@ -1657,6 +1657,18 @@ public sealed class AccessibilityNotificationDispatcherTests
 
         /// <summary>Runs this thread's dispatcher for the whole duration.</summary>
         internal static void PumpFor(TimeSpan duration) => _ = Pump(() => false, duration);
+
+        /// <summary>Pumps until the epoch watch has ticked once more. A
+        /// drain stops the poll, and with the pair held and the queue empty
+        /// its own check starts the watch, whose tick is the next check: the
+        /// one that would raise a late line. The fact's Raised and Drains
+        /// asserts after this read what that check left. A watch that never
+        /// ticks fails here at the bound.</summary>
+        internal void PumpUntilTheNextCheck()
+        {
+            int watchTicks = WatchTicks;
+            Assert.True(PumpUntil(() => WatchTicks > watchTicks), "no check followed the drain");
+        }
 
         internal void Post(params string[] lines)
         {

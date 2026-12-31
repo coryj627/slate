@@ -37,7 +37,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(settingsPath, "{\"version\":1,\"sort\":\"bogus\"}");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(SidebarSettings_RetryRecoversAReadOnlyFileReachably), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -120,8 +120,7 @@ public sealed partial class ShellAccessibilityTests
                 "the notice or its Retry stayed in the tree after a successful retry.");
 
             AssertAxeClean(process, "sidebar-settings-retry");
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -142,7 +141,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>The sidebar's status TextBlock has no id of its own; it

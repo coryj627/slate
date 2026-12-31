@@ -28,7 +28,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "alpha.md"), "# Alpha\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(Menus_ALongMenuScrollsToItsLastRow), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -97,8 +97,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.Contains(lastRow, namedItems);
             AssertItemNamesAreSpeakable(process, "long-menu");
             PressKey(VirtualKeyShort.ESCAPE);
-        }
-        finally
+        }, () =>
         {
             if (process is not null)
             {
@@ -117,6 +116,6 @@ public sealed partial class ShellAccessibilityTests
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 }
