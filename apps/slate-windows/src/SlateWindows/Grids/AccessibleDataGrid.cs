@@ -46,6 +46,9 @@ internal sealed class AccessibleDataGrid : UserControl
     private readonly ContextMenu _persistentMenu = new();
     private readonly ObservableCollection<object> _items = new();
     private IReadOnlyList<AccessibleGridColumn> _columns = Array.Empty<AccessibleGridColumn>();
+    // The binds this grid has had: a landing that waits for its cell is made
+    // only in the bind it was asked in (SeatCellLater).
+    private int _binds;
     private IReadOnlyList<AccessibleGridRowAction> _rowActions =
         Array.Empty<AccessibleGridRowAction>();
     private Func<object, string?>? _rowAudioDescription;
@@ -517,12 +520,7 @@ internal sealed class AccessibleDataGrid : UserControl
             return;
         }
 
-        DataGridColumn readers = column ?? ReadersColumn();
-        SelectorFocus.SeatLater(
-            _grid,
-            () => _items.Contains(row)
-                && _grid.Columns.Contains(readers)
-                && SeatCell(row, readers, silent: true) == LandingSeat.Seated);
+        SeatCellLater(row, column ?? ReadersColumn(), silent: true);
     }
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's fix (C) for R3-1: the host's
@@ -826,14 +824,28 @@ internal sealed class AccessibleDataGrid : UserControl
         LandingSeat seat = SeatCell(item, column, silent);
         if (seat == LandingSeat.NotYet && seatLater)
         {
-            SelectorFocus.SeatLater(
-                _grid,
-                () => _items.Contains(item)
-                    && _grid.Columns.Contains(column)
-                    && SeatCell(item, column, silent) == LandingSeat.Seated);
+            SeatCellLater(item, column, silent);
         }
 
         return seat;
+    }
+
+    /// <summary>Seats a cell that cannot take the keys yet once it can, while
+    /// the keys have not moved (<see cref="SelectorFocus.SeatLater"/>) and the
+    /// grid has not been bound again. A bind sets the reader's place itself, and
+    /// a landing from before it would move them back. The bind ends the wait,
+    /// not the cell's absence: a bind of the same column set keeps the columns
+    /// (<see cref="KeepColumns"/>), and rows that are records compare equal
+    /// across binds.</summary>
+    private void SeatCellLater(object item, DataGridColumn column, bool silent)
+    {
+        int bind = _binds;
+        SelectorFocus.SeatLater(
+            _grid,
+            () => bind == _binds
+                && _items.Contains(item)
+                && _grid.Columns.Contains(column)
+                && SeatCell(item, column, silent) == LandingSeat.Seated);
     }
 
     private LandingSeat SeatCell(object item, DataGridColumn column, bool silent)
@@ -1048,22 +1060,29 @@ internal sealed class AccessibleDataGrid : UserControl
         int previousColumnIndex = _grid.CurrentCell.Column is { } previousColumn
             ? _grid.Columns.IndexOf(previousColumn)
             : -1;
-        _grid.Columns.Clear();
-        for (int index = 0; index < columns.Count; index++)
+        // #2087: a bind of the column set the grid shows keeps its columns
+        // (KeepColumns), so a cell peer a client holds still finds its cell;
+        // any other set is built afresh. Either way a landing that waited for a
+        // cell of the last bind ends here (SeatCellLater).
+        _binds++;
+        if (!KeepColumns(columns))
         {
-            AccessibleGridColumn column = columns[index];
-            var gridColumn = new AccessibleGridTextColumn(column, index, this)
+            _grid.Columns.Clear();
+            for (int index = 0; index < columns.Count; index++)
             {
-                // #2050: a header object, so the column header's peer keeps
-                // the header's underscores in its name (GridHeaderText).
-                Header = new GridHeaderText(column.Header),
-                CanUserSort = column.Sort is not null
-                    || (column.IsExternallySortable && ExternalSortHandler is not null),
-                // The comparator sorts; a KVC-style member path never
-                // does (the mac prototype-key precedent).
-                SortMemberPath = index.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            };
-            _grid.Columns.Add(gridColumn);
+                AccessibleGridColumn column = columns[index];
+                var gridColumn = new AccessibleGridTextColumn(column, index, this)
+                {
+                    // #2050: a header object, so the column header's peer keeps
+                    // the header's underscores in its name (GridHeaderText).
+                    Header = new GridHeaderText(column.Header),
+                    CanUserSort = CanSort(column),
+                    // The comparator sorts; a KVC-style member path never
+                    // does (the mac prototype-key precedent).
+                    SortMemberPath = index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                };
+                _grid.Columns.Add(gridColumn);
+            }
         }
 
         // Plan 47 CB-35b (#2070), fix (C) and the lead's D1: a new document's
@@ -1125,6 +1144,69 @@ internal sealed class AccessibleDataGrid : UserControl
                 }
             }
         }
+    }
+
+    /// <summary>#2087: whether a column built for <paramref name="column"/> sorts:
+    /// by its comparator, or in core where the grid hands its sorts to the
+    /// host.</summary>
+    private bool CanSort(AccessibleGridColumn column) =>
+        column.Sort is not null
+        || (column.IsExternallySortable && ExternalSortHandler is not null);
+
+    /// <summary>
+    /// #2087: a bind of the column set the grid already shows keeps the grid's
+    /// columns. A cell item peer a client holds (a screen reader's focused cell
+    /// among them) is made for its row and its column, so with its column kept
+    /// it finds its cell again once its row is shown, and reads "Header: value"
+    /// and its place, not the row's record and a display index of -1. Every
+    /// host builds its column models afresh for each bind, so the set is the
+    /// same when each place has the same header, the same kind (the row header
+    /// or not; a comparator, a sort in core, or neither) and sorts as this bind
+    /// would have it sort. A kept column takes this bind's model, so the cells
+    /// it generates are this bind's, and drops what a column this bind built
+    /// would not have (<see cref="AccessibleGridTextColumn.Retake"/>); the
+    /// columns go back to their own order, as a built set stands. A bind while
+    /// an edit is open builds afresh, as every bind did before, so an open edit
+    /// meets the bind it always met. So does a bind after the window's tree took
+    /// an edit away and before the grid comes back
+    /// (<see cref="EndTheEditTheTreeTookAway"/>): WPF's editing cell, rebuilt for
+    /// no row, still stands on its column until then.
+    /// </summary>
+    /// <returns>Whether the columns were kept; false leaves them untouched for
+    /// the build.</returns>
+    private bool KeepColumns(IReadOnlyList<AccessibleGridColumn> columns)
+    {
+        if (_editing || _editTakenByTheTree || columns.Count == 0 || _grid.Columns.Count != columns.Count)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < columns.Count; index++)
+        {
+            if (_grid.Columns[index] is not AccessibleGridTextColumn kept
+                || !kept.Stands(columns[index], index, CanSort(columns[index])))
+            {
+                return false;
+            }
+        }
+
+        for (int index = 0; index < columns.Count; index++)
+        {
+            ((AccessibleGridTextColumn)_grid.Columns[index]).Retake(columns[index]);
+        }
+
+        // A reader's drag changed the order; a built set stands in its own.
+        // Setting each column to its place, in order, leaves the ones before it
+        // where they are.
+        for (int index = 0; index < columns.Count; index++)
+        {
+            if (_grid.Columns[index].DisplayIndex != index)
+            {
+                _grid.Columns[index].DisplayIndex = index;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -1457,8 +1539,12 @@ internal sealed class AccessibleDataGrid : UserControl
             RecordTheReadersColumn();
         }
 
+        // #2087: a reset of the rows under a kept column can leave the current
+        // cell on no row (DependencyProperty.UnsetValue, the column kept), and a
+        // host's cell delegate is never handed that.
         if (_grid.CurrentCell.Item is not object row
             || row == CollectionView.NewItemPlaceholder
+            || row == DependencyProperty.UnsetValue
             || _grid.CurrentCell.Column is not AccessibleGridTextColumn column)
         {
             return;
@@ -2272,7 +2358,7 @@ internal enum GridEditCommitNavigation
 /// the optional accessibility hint as HelpText.</summary>
 internal sealed class AccessibleGridTextColumn : DataGridTextColumn
 {
-    private readonly AccessibleGridColumn _column;
+    private AccessibleGridColumn _column;
     private readonly AccessibleDataGrid? _owner;
 
     public AccessibleGridTextColumn(
@@ -2284,6 +2370,37 @@ internal sealed class AccessibleGridTextColumn : DataGridTextColumn
     }
 
     public int ColumnIndex { get; }
+
+    /// <summary>#2087: whether this column stands where a bind would build a
+    /// column for <paramref name="column"/> at <paramref name="index"/>, sorting
+    /// as <paramref name="canUserSort"/> says: the same place, header, kind and
+    /// sorting. The cells are not compared; a kept column takes the new model's
+    /// (<see cref="Retake"/>).</summary>
+    internal bool Stands(AccessibleGridColumn column, int index, bool canUserSort) =>
+        ColumnIndex == index
+        && CanUserSort == canUserSort
+        && Header is GridHeaderText { Text: var header }
+        && string.Equals(header, column.Header, StringComparison.Ordinal)
+        && _column.IsRowHeader == column.IsRowHeader
+        && (_column.Sort is null) == (column.Sort is null)
+        && _column.IsExternallySortable == column.IsExternallySortable;
+
+    /// <summary>#2087: a bind of the same column set keeps this column and hands
+    /// it the new model, so the cells it generates from now on are that bind's.
+    /// What a column the bind built would not have goes: the sort mark (the
+    /// sort's re-apply, or the host's indicator, sets it again), a width the
+    /// reader dragged or the grid measured, a read-only flag, a cell style and a
+    /// name set on the column. The grid puts the order back
+    /// (<c>KeepColumns</c>).</summary>
+    internal void Retake(AccessibleGridColumn column)
+    {
+        _column = column;
+        ClearValue(SortDirectionProperty);
+        ClearValue(WidthProperty);
+        ClearValue(IsReadOnlyProperty);
+        ClearValue(CellStyleProperty);
+        ClearValue(AutomationProperties.NameProperty);
+    }
 
     /// <summary>W4-6 in-grid editing: the editor is a plain TextBox
     /// seeded and wired by the owning grid — the DataGrid's own
