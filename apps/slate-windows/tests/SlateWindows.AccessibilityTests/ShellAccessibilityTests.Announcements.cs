@@ -351,13 +351,15 @@ public sealed partial class ShellAccessibilityTests
     /// <summary>
     /// The first step's mark after a launch. Slate's launch settles once
     /// (R-1, OD-7) and logs how, under <c>SLATE_UIA_DIAGNOSTICS=1</c>
-    /// (<c>AnnouncementLaunchSettled</c>, #1326): <c>drained</c> — the lines
+    /// (<c>AnnouncementLaunchSettled</c>, #1326): <c>drained</c>, the lines
     /// posted before readiness queued and replayed together, on UIA's advise
-    /// or once the three-second hold ran out; <c>ready-empty</c> — ready at
-    /// its first line, nothing queued, every line raised as it was posted (the
-    /// CI shell gate's path: the journey's own listener is advised before the
-    /// first launch line, and no drain is ever logged); or a launch line lost
-    /// unspoken — <c>dropped</c> or <c>expired</c> — a defect this fails on at
+    /// or once the three-second hold ran out, and never before 1.5 s after the
+    /// window first came to the front or the launch's thirty seconds,
+    /// whichever comes first (#2021), now the CI shell gate's usual path;
+    /// <c>ready-empty</c>, ready with nothing queued, every line raised as it
+    /// was posted: the first check that finds every term met, a post or the
+    /// epoch watch's tick, came before any line had to wait; or a launch line
+    /// lost unspoken, <c>dropped</c> or <c>expired</c>, a defect this fails on at
     /// once. A step taken before the launch settled would count its lines as
     /// the step's own, so this waits for the settled line (the thirty-second
     /// launch window bounds it), then for a quiet second (<see cref="QuietMark"/>).

@@ -26,7 +26,8 @@ namespace SlateWindows;
 /// raised on is <see cref="NotificationSource"/>'s.
 /// </para>
 /// <para>
-/// OD-7 (2026-09-24), readiness: ONE predicate in every phase — a listening
+/// OD-7 (2026-09-24), readiness: ONE predicate in every phase, to which the
+/// launch alone adds the window's term (#2021, below): a listening
 /// client, a connected status provider, and either the Notification advise
 /// in WPF's map or <see cref="AdviseHold"/> of that client and provider
 /// present together without it. A raise into a process UIA has not yet
@@ -46,7 +47,8 @@ namespace SlateWindows;
 /// tick or a post) drains the queue
 /// once, in order, through the same raiser. Every queued line expires
 /// <see cref="LaunchWindow"/> after its own post and is dropped unspoken,
-/// never raised late — never a wholesale clear — so the poll always ends.
+/// never raised late but in one launch case (#2021, below), never a
+/// wholesale clear, so the poll always ends.
 /// The launch phase is bookkeeping only and moves forward once: from
 /// Unadvised to Done when readiness is first observed and the queue drained,
 /// or to Expired when <see cref="LaunchWindow"/> passes after the first frame
@@ -64,6 +66,21 @@ namespace SlateWindows;
 /// Nothing is composed: every line is raised with core's rendered text and
 /// processing, and a line that asks for every notification to be delivered
 /// carries its own activity ID (see <see cref="LineActivityId"/>).
+/// </para>
+/// <para>
+/// #2021, at launch only (the owner's call of 2026-12-28): Slate holds its first lines until
+/// <see cref="WindowFrontWait"/> after its window first comes to the front, the system's
+/// foreground window (<see cref="WindowAtFront"/>), since a screen reader drops a line raised
+/// before the focus event that follows the foreground change (<see cref="WindowTermHolds"/>).
+/// While the phase is Unadvised this term is part of readiness, asked last; the first check at
+/// which it holds, a post or the poll's tick, drains the queue, and the launch is Done. A
+/// window that never comes to the front holds the lines to <see cref="LaunchWindow"/>, and
+/// the window never holds a line past the launch: when the first check at or after the limit
+/// finds every other term met, as the check before it did with the window's term alone unmet,
+/// the launch is Done and the lines are raised through the same drain, not dropped, the one
+/// case where a line can go out after its own deadline, however late that check comes. A line
+/// any other term held to its deadline is dropped there, as before. Once the launch has
+/// settled, Done or Expired, the window is never asked again.
 /// </para>
 /// </remarks>
 internal sealed class AccessibilityNotificationDispatcher
@@ -166,6 +183,17 @@ internal sealed class AccessibilityNotificationDispatcher
     // is not held afresh (contract 40 AR-27).
     private TimeSpan? _pairedSince;
 
+    // #2021: the window's front stamp, the first moment on the launch clock at which the window
+    // was seen to be the system's foreground window (at its activation or at a launch check);
+    // null before. Never reset: the owner's rule counts from the first time.
+    private TimeSpan? _frontSince;
+
+    // #2021: whether the last check found every other readiness term met during the launch and
+    // the window's term alone unmet, so that the window alone held the lines then. Every check
+    // writes it once it has asked the terms; only the first check at or after LaunchWindow reads
+    // it, and that check ends the launch. Always false with no window to wait for.
+    private bool _onlyTheWindowHeld;
+
     // The last per-line activity ID number handed out (see LineActivityId);
     // monotonic for this dispatcher, so no two such lines share an ID.
     private long _lineSequence;
@@ -187,6 +215,12 @@ internal sealed class AccessibilityNotificationDispatcher
             LaunchSeams.ForProduction(source))
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (Window.GetWindow(source) is { } window)
+        {
+            WindowAtFront = () => IsTheForegroundWindow(
+                new System.Windows.Interop.WindowInteropHelper(window).Handle, ForegroundWindow());
+            window.Activated += (_, _) => StampFront(_launch.Elapsed());
+        }
     }
 
     // The native raise is a static UIA call, so nothing can override it.
@@ -256,8 +290,9 @@ internal sealed class AccessibilityNotificationDispatcher
 
     /// <summary>#2021: whether the window this dispatcher speaks for is the system's foreground
     /// window now, or null when there is no window to wait for. Each launch check asks it until
-    /// it first answers true, and that moment is the window's front stamp. Null unless a fact
-    /// sets it.</summary>
+    /// it first answers true, and that moment is the window's front stamp. The element
+    /// constructor reads its source's own window, and stamps at that window's activation too;
+    /// for the other constructor it is null unless a fact sets it.</summary>
     internal Func<bool>? WindowAtFront { get; init; }
 
     /// <summary>#2021: the system's foreground window now, for the front check
@@ -267,7 +302,7 @@ internal sealed class AccessibilityNotificationDispatcher
 
     /// <summary>#2021 test seam: the window's front stamp on the launch clock, null until the
     /// window was first seen at the front.</summary>
-    internal TimeSpan? FrontStamp => null;
+    internal TimeSpan? FrontStamp => _frontSince;
 
     /// <summary>#2021: whether the window whose handle is <paramref name="handle"/> is the
     /// system's foreground window, <paramref name="foreground"/>, the change a screen reader
@@ -277,7 +312,7 @@ internal sealed class AccessibilityNotificationDispatcher
     /// with no handle yet is not at the front, even while no window is and GetForegroundWindow
     /// answers zero too. Pure, so the facts read the check itself.</summary>
     internal static bool IsTheForegroundWindow(IntPtr handle, IntPtr foreground) =>
-        throw new NotImplementedException();
+        handle != IntPtr.Zero && handle == foreground;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
@@ -290,7 +325,7 @@ internal sealed class AccessibilityNotificationDispatcher
     /// lines out. Pure, so the facts read the rule itself.
     /// </summary>
     internal static bool WindowTermHolds(TimeSpan? frontSince, TimeSpan now) =>
-        throw new NotImplementedException();
+        frontSince is { } front && now - front >= WindowFrontWait;
 
     /// <summary>
     /// The rendered-pair primitive (W6-1 PR A, contract A5). A
@@ -320,16 +355,26 @@ internal sealed class AccessibilityNotificationDispatcher
     /// <summary>
     /// One check (every post, every tick of the poll and of the epoch watch):
     /// the ONE readiness
-    /// predicate, the same in every phase — R-1's listening client (UIA's own
+    /// predicate, the same in every phase but for the window's term, which
+    /// the launch alone adds (below): R-1's listening client (UIA's own
     /// answer), a connected status provider, and the Notification advise in
     /// WPF's map or the pair's <see cref="AdviseHold"/> run out, each
     /// asked every time and never short-circuited (codex round 2). Ready, the
     /// queue drains once, in order, and then the posted line is raised.
     /// Unready, the posted line is queued and nothing is raised. Lines past
-    /// their own deadline go first, so none is raised late. The phase is
+    /// their own deadline go first, so none is raised late, but in the one
+    /// launch case below. The phase is
     /// bookkeeping only, never a path that raises without readiness (codex
     /// round 19); the check that moves it writes the launch's settled line,
-    /// after the drain's own (#1326).
+    /// after the drain's own (#1326). #2021 adds one term during the launch
+    /// only, the window's (<see cref="WindowLetsTheLaunchSpeak"/>), asked
+    /// once every other term holds, and every launch check also looks for
+    /// the window at the front (<see cref="StampFront"/>). The first check at
+    /// or after the launch's limit raises, rather than drops, the lines only
+    /// the window held: every other term met there and at the check before,
+    /// where the window's term alone held them back. It raises them however
+    /// late that check comes, so a line posted at the first frame can go out
+    /// after its own deadline by as long as that check is late.
     /// </summary>
     private void Check(QueuedLine? posted)
     {
@@ -343,10 +388,29 @@ internal sealed class AccessibilityNotificationDispatcher
         }
 
         TimeSpan now = _launch.Elapsed();
-        DropExpiredLines(now);
         _pairedSince = clientsListening && connected ? _pairedSince ?? now : null;
         bool heldLongEnough = _pairedSince is { } since && now - since >= AdviseHold;
-        bool ready = clientsListening && connected && (advised || heldLongEnough);
+        bool othersHold = clientsListening && connected && (advised || heldLongEnough);
+
+        // #2021: the first check at or after the launch's limit raises below, rather than drops
+        // here, the lines that only the window held: every other term is met at this check and
+        // was at the check before, where the window's term alone held them back. However late
+        // this check comes, they are raised. A line any other term held to its deadline goes
+        // first, as before, the provider's among them when it first connects at this check.
+        bool windowHeldThemToTheLimit = _phase == LaunchPhase.Unadvised && now >= LaunchWindow && othersHold
+            && _onlyTheWindowHeld;
+        if (!windowHeldThemToTheLimit)
+        {
+            DropExpiredLines(now);
+        }
+
+        // #2021: during the launch only, the window's front looked for at every check, and the
+        // window's term asked last.
+        StampFront(now);
+        bool ready = othersHold && (_phase != LaunchPhase.Unadvised || WindowLetsTheLaunchSpeak(now));
+
+        // #2021: what the next check reads should the launch's limit arrive by then.
+        _onlyTheWindowHeld = othersHold && !ready;
         bool launchSettles = false;
         if (_phase == LaunchPhase.Unadvised)
         {
@@ -388,6 +452,35 @@ internal sealed class AccessibilityNotificationDispatcher
 
         WatchWhilePaired();
     }
+
+    /// <summary>
+    /// #2021: stamps the window's first moment at the front, once, while the launch has not
+    /// settled: at the window's activation when it is then the foreground window, and at every
+    /// launch check until then, the poll's ticks among them. A window that comes forward later,
+    /// or whose activation came while another program held the foreground, is stamped at the
+    /// first check that sees it there, up to a poll late while lines wait; a late stamp only
+    /// lengthens the hold.
+    /// </summary>
+    private void StampFront(TimeSpan now)
+    {
+        if (_phase == LaunchPhase.Unadvised && _frontSince is null && WindowAtFront is { } atFront && atFront())
+        {
+            _frontSince = now;
+        }
+    }
+
+    /// <summary>
+    /// #2021, the window's term: asked only while the phase is Unadvised and only once every
+    /// other readiness term holds. True when there is no window to wait for; once
+    /// <see cref="LaunchWindow"/> has arrived, so the window never outlasts the launch; or when
+    /// <see cref="WindowTermHolds"/> says so for the front stamp. A window not yet seen at the
+    /// front holds the lines to that limit. A true answer makes the check ready and moves the
+    /// phase to Done, which is final, so the term is met once and never asked again. The launch
+    /// clock is monotonic (a <see cref="Stopwatch"/> from the first frame), so a change to the
+    /// system clock neither holds the lines longer nor releases them early.
+    /// </summary>
+    private bool WindowLetsTheLaunchSpeak(TimeSpan now) =>
+        WindowAtFront is null || now >= LaunchWindow || WindowTermHolds(_frontSince, now);
 
     /// <summary>
     /// The epoch watch's one rule, applied after every check: it runs exactly
@@ -526,7 +619,10 @@ internal sealed class AccessibilityNotificationDispatcher
     /// <summary>OD-7, codex round 20: each queued line expires
     /// <see cref="LaunchWindow"/> after its own post, in every phase, and is
     /// dropped unspoken — oldest first, never the whole queue at once — which
-    /// is what ends the poll when readiness never comes.</summary>
+    /// is what ends the poll when readiness never comes. #2021: Check skips it
+    /// once, at the first check at or after the launch's limit, when the check
+    /// before found the window alone holding the lines and every other term
+    /// still holds; that check then raises them.</summary>
     private void DropExpiredLines(TimeSpan now)
     {
         int dropped = 0;
