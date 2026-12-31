@@ -251,4 +251,46 @@ public sealed partial class AccessibleDataGridTests
             }
         });
     }
+
+    /// <summary>A landing on a cell that has no container yet waits for it. It is
+    /// made while the grid shows the bind it was asked in, and not once the grid
+    /// is bound again: the reader's place is then the new bind's, and a landing
+    /// from before would move it back. Both binds give the same rows and the same
+    /// column set, so the columns are kept and only the bind can end the wait.
+    /// The grid is in no window, so no cell can take the keys at once.</summary>
+    [Theory]
+    [InlineData("the grid's", false)]
+    [InlineData("the grid's", true)]
+    [InlineData("a row's", false)]
+    [InlineData("a row's", true)]
+    public void ALandingThatWaitsForItsCellEndsWhenTheGridIsBoundAgain(string landing, bool boundAgain)
+    {
+        RunSta(() =>
+        {
+            var grid = new AccessibleDataGrid();
+            IReadOnlyList<object> rows = FreshWidgets();
+            void Bind() =>
+                grid.Bind(WidgetColumns(), rows, "3 rows.", "Widgets", rowKey: RowKey, rowAutomationName: Identity);
+            Bind();
+            DataGridColumn first = grid.Grid.Columns[0];
+            if (landing == "a row's")
+            {
+                grid.SeatRowCellLater(rows[0]);
+            }
+            else
+            {
+                Assert.False(grid.FocusCurrentOrFirstCell(), "premise: a grid in no window took the keys");
+            }
+
+            if (boundAgain)
+            {
+                Bind();
+                Assert.True(ReferenceEquals(first, grid.Grid.Columns[0]), "premise: the bind built new columns");
+            }
+            Assert.True(grid.SelectRow(row => ReferenceEquals(row, rows[2])), "premise: the third row is not bound");
+            PumpedDispatcher.Drain();
+
+            Assert.Same(boundAgain ? rows[2] : rows[0], grid.Grid.CurrentCell.Item);
+        });
+    }
 }
