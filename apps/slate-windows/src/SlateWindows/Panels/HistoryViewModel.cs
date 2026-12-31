@@ -151,6 +151,9 @@ internal sealed record HistorySinceOpenState(
 /// draft, notice, and refusal live here so a republish re-renders
 /// them instead of orphaning the view elements a completion closed
 /// over (red team round 1).</summary>
+/// <remarks>Plan 47 CB-46, 46-51b (#2190): <c>RefusalPress</c> counts the
+/// refusals staged on this row, so a second press refused with the same
+/// sentence is a new staging.</remarks>
 internal sealed record HistoryDestinationStaging(
     bool ForDeletedFile,
     string NotePath,
@@ -160,8 +163,6 @@ internal sealed record HistoryDestinationStaging(
     string Notice,
     string Draft,
     string? Refusal,
-    // Plan 47 CB-46, 46-51b (#2190): the refusals staged on this row, so a
-    // second press refused with the same sentence is a new staging.
     int RefusalPress = 0);
 
 /// <summary>
