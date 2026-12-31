@@ -281,6 +281,14 @@ public partial class MainWindow : Window
         // Plan 47 CB-46, 46-51b (#2190): a key let go while the window is away sends it no
         // release, so a hold's mark ends when the window deactivates.
         Deactivated += (_, _) => _waitSaidThisHold.Forget();
+        // Plan 47 CB-46, 46-51b (#2190): a key let go after the keys went to another source,
+        // a context menu's popup or another of the shell's windows, sends this window no
+        // release either, so a hold's mark ends when the keys leave. Past handled, so a focus
+        // move an element marked handled still ends it.
+        AddHandler(
+            Keyboard.LostKeyboardFocusEvent,
+            new KeyboardFocusChangedEventHandler(Window_KeysWentToAnotherSource),
+            handledEventsToo: true);
         // #2103: an Alt+numpad entry, counted where WPF counts it: on the composition WPF
         // begins for the entry's first digit and updates for each one after it.
         AddHandler(TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted));
@@ -2119,7 +2127,9 @@ public partial class MainWindow : Window
     /// <summary>Plan 47 CB-46, 46-51b (#2190): what a held key has said while the chords
     /// say wait, so a hold says the busy sentence once. Its mark ends at the key's release
     /// (<see cref="Window_KeyUp"/>), at a release the seal takes (<see cref="SealTakes"/>),
-    /// and when the window deactivates, after which no release may come.</summary>
+    /// when the window deactivates, and when the keys go to another source
+    /// (<see cref="Window_KeysWentToAnotherSource"/>), after both of which no release may
+    /// come.</summary>
     private readonly WaitSaidThisHold _waitSaidThisHold = new();
 
     private static Key TheKeyOfThePress(KeyEventArgs e) => e.Key switch
@@ -2128,6 +2138,24 @@ public partial class MainWindow : Window
         Key.System => e.SystemKey,
         _ => e.Key,
     };
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the keys left the window for another source,
+    /// a context menu's popup or another of the shell's windows. A context menu's key events
+    /// stop at its popup (ContextMenu.IgnoreModelParentBuildRoute), so a key let go there
+    /// never reaches <see cref="Window_KeyUp"/>, and the hold's mark ends as the keys leave.
+    /// A move to no element is no move to another source; the window's deactivation forgets
+    /// the mark on its own. The window's source is read off <paramref name="sender"/>, the
+    /// window that heard the move. Registered past handled, a record only: it marks nothing
+    /// handled, moves no focus and says nothing.</summary>
+    private void Window_KeysWentToAnotherSource(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is DependencyObject window
+            && e.NewFocus is DependencyObject keys
+            && PresentationSource.FromDependencyObject(keys) != PresentationSource.FromDependencyObject(window))
+        {
+            _waitSaidThisHold.Forget();
+        }
+    }
 
     /// <summary>The window's bubbling key-up route, after every element's own handlers.
     /// #2103: under a modal surface it takes the release of F10 alone and of a bare Alt,

@@ -66,13 +66,20 @@ public sealed class ShellSealAdmissionCensus
     /// begins or updates for a counted key of an Alt+numpad entry and sets one field; it marks
     /// nothing handled, so the composition goes on as it came, sealed or not, and the key's
     /// release is what the key routes decide. Under the seal the admission takes every key,
-    /// so WPF counts none. Any other body under its name is an offender.</summary>
+    /// so WPF counts none. Plan 47 CB-46, 46-51b (#2190): the record of the keys leaving the
+    /// window hears them go to another source and ends a hold's mark; it marks nothing
+    /// handled, moves no focus and says nothing. Any other body under its name is an
+    /// offender.</summary>
     private static readonly Dictionary<string, string> RecordOnlyHandlers = new()
     {
         ["Window_AltNumpadEntryCounted"] =
             "{if(e.TextComposition.GetType()==typeof(TextComposition)"
             + "&&e.TextComposition.AutoComplete==TextCompositionAutoComplete.Off"
             + "&&(Keyboard.Modifiers&ModifierKeys.Alt)!=0){_altNumpadEntry=true;}}",
+        ["Window_KeysWentToAnotherSource"] =
+            "{if(senderisDependencyObjectwindow&&e.NewFocusisDependencyObjectkeys"
+            + "&&PresentationSource.FromDependencyObject(keys)!=PresentationSource.FromDependencyObject(window))"
+            + "{_waitSaidThisHold.Forget();}}",
     };
 
     /// <summary>The window's preview input routes the admission must hold at
@@ -111,6 +118,10 @@ public sealed class ShellSealAdmissionCensus
     {
         [("MainWindow.xaml.cs", "AccessKeyManager.AccessKeyPressedEvent")] =
             "the seal's own access-key gate: it must see a candidate a menu item already answered",
+        [("MainWindow.xaml.cs", "Keyboard.LostKeyboardFocusEvent")] =
+            "plan 47 CB-46, 46-51b (#2190) record only: Window_KeysWentToAnotherSource ends a hold's mark when the keys go "
+            + "to another source; it marks nothing handled, moves no focus and says nothing, so it acts on nothing the seal "
+            + "took; handled-too because a focus move an element marked handled must still end the mark",
         [("ShellSeal.cs", "AccessKeyManager.AccessKeyPressedEvent")] =
             "the owned window's access-key gate: the shell's own reason, in a modeless window the shell admitted (WB-15)",
         [("SlateTextEditor.cs", "TextCompositionManager.PreviewTextInputStartEvent")] =

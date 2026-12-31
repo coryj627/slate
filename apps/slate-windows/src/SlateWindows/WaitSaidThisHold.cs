@@ -11,8 +11,10 @@ namespace SlateWindows;
 /// The rule keeps one key, as the window did before the rule was a type of its own: a second
 /// key pressed during a hold takes the mark, so the first key's next repeat says the sentence
 /// again. The mark ends when its key goes up, by the window's own key-up route or under the
-/// seal, which takes the release first, and when the window deactivates: a key let go in
-/// another window sends this one no release, and a press after it is a new hold.
+/// seal, which takes the release first; when the window deactivates, since a key let go in
+/// another window sends this one no release; and when the keys go to another source, a
+/// context menu's popup or another of the shell's windows, whose releases never reach the
+/// window either. A press after the mark ends is a new hold.
 /// </summary>
 internal sealed class WaitSaidThisHold
 {
