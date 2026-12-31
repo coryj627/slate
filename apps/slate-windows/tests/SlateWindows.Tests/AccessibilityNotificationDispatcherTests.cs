@@ -945,6 +945,549 @@ public sealed class AccessibilityNotificationDispatcherTests
             launch.Logged);
     }
 
+    /// <summary>#2021, the rule itself: once the window has come to the front, its term holds a
+    /// wait after the first time it did, and not a millisecond sooner.</summary>
+    [Fact]
+    public void TheWindowsTermHoldsAWaitAfterTheWindowFirstComesToTheFront()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan front = TimeSpan.FromSeconds(2);
+        Assert.False(AccessibilityNotificationDispatcher.WindowTermHolds(front, front + wait - TimeSpan.FromMilliseconds(1)));
+        Assert.True(AccessibilityNotificationDispatcher.WindowTermHolds(front, front + wait));
+    }
+
+    /// <summary>#2021, the rule itself: a window that has not come to the front never holds its
+    /// term, at the first frame, a wait in, or at the launch's limit. Only the limit lets its
+    /// lines out, as the dispatcher facts below show.</summary>
+    [Fact]
+    public void AWindowNeverAtTheFrontNeverHoldsItsTerm()
+    {
+        Assert.False(AccessibilityNotificationDispatcher.WindowTermHolds(null, TimeSpan.Zero));
+        Assert.False(AccessibilityNotificationDispatcher.WindowTermHolds(null, AccessibilityNotificationDispatcher.WindowFrontWait));
+        Assert.False(AccessibilityNotificationDispatcher.WindowTermHolds(null, AccessibilityNotificationDispatcher.LaunchWindow));
+    }
+
+    /// <summary>#2021, the rule itself: a window at the front long before the other terms
+    /// hold has served its wait, so its term holds the moment they do.</summary>
+    [Fact]
+    public void AWindowAtTheFrontLongBeforeTheOtherTermsHoldsAsSoonAsTheyDo()
+    {
+        TimeSpan front = TimeSpan.Zero;
+        TimeSpan others = TimeSpan.FromSeconds(5);
+        Assert.True(others - front >= AccessibilityNotificationDispatcher.WindowFrontWait, "premise: the window's wait passed before the other terms held");
+        Assert.True(AccessibilityNotificationDispatcher.WindowTermHolds(front, others));
+    }
+
+    /// <summary>#2021, the owner's rule through the dispatcher: at launch a line waits until a
+    /// wait after the window first comes to the front, as well as for readiness, since a screen
+    /// reader drops a line raised before the focus event that follows the foreground change. A
+    /// client listens, UIA has advised the process and the provider is connected, so only the
+    /// window holds the lines. It comes to the front 400 ms in: the tick a wait after the first
+    /// frame releases nothing, since the wait counts from the front, and the poll's tick a wait
+    /// after the front drains the lines once, in order, and settles the launch. The window is
+    /// never asked again.</summary>
+    [Fact]
+    public void ALaunchLineWaitsAWaitAfterTheWindowFirstComesToTheFront()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan frontAt = TimeSpan.FromMilliseconds(400);
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
+        Assert.False(launch.WindowFront, "premise: the window is not at the front at the first frame");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        Assert.Empty(launch.Raised);
+        Assert.Equal(1, launch.PollsStarted);
+
+        launch.Now = frontAt;
+        launch.WindowFront = true;
+        launch.Tick!();
+        launch.Now = wait;
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        launch.Now = frontAt + wait - TimeSpan.FromMilliseconds(1);
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        Assert.Empty(launch.Settled);
+
+        launch.Now = frontAt + wait;
+        launch.Tick!();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal([$"outcome=drained, lines=2, lost=0, at={(int)(frontAt + wait).TotalMilliseconds}ms, advise=present"], launch.Settled);
+        Assert.Null(launch.Tick);
+
+        int reads = launch.WindowReads;
+        launch.WindowFront = false;
+        launch.Post("Right pane hidden.");
+        Assert.Equal(3, launch.Raised.Count);
+        Assert.Equal(reads, launch.WindowReads);
+    }
+
+    /// <summary>#2021: a launch whose window never comes to the front (a modal dialog is in front
+    /// of it through the launch, or another program keeps the foreground, as in #2021's refused
+    /// launches) holds its first lines to the launch's limit, where they are raised. A client
+    /// listens, UIA has advised the process and the provider is connected from the first frame,
+    /// so only the window holds the lines: the ticks a wait in and a millisecond before the limit
+    /// raise nothing, and the tick at the limit raises them once, in order, through the one
+    /// drain, and settles the launch drained with nothing lost. The launch is then Done: the
+    /// window is never asked again, and a later line is raised at once.</summary>
+    [Fact]
+    public void ALaunchWhoseWindowNeverComesToTheFrontRaisesItsLinesAtTheLaunchsLimit()
+    {
+        TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        Assert.Empty(launch.Raised);
+
+        launch.Now = AccessibilityNotificationDispatcher.WindowFrontWait;
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        launch.Now = limit - TimeSpan.FromMilliseconds(1);
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        Assert.Empty(launch.Settled);
+
+        launch.Now = limit;
+        launch.Tick!();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=30000ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30000ms, advise=present"], launch.Settled);
+        Assert.Null(launch.Tick);
+
+        int reads = launch.WindowReads;
+        launch.Post("Right pane hidden.");
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index.", "Right pane hidden."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(reads, launch.WindowReads);
+    }
+
+    /// <summary>#2021: a window that comes to the front late lets the lines out a wait after its
+    /// own front, and no sooner. Every other term holds from the first frame, so only the window
+    /// holds the lines. A wait in, with no front seen, nothing is raised. The window comes to the
+    /// front ten seconds in; a millisecond before a wait after that nothing is raised, and at the
+    /// wait the lines are raised once, in order, through the one drain, and the launch settles
+    /// drained with nothing lost.</summary>
+    [Fact]
+    public void AWindowThatComesToTheFrontLateReleasesTheLinesAWaitAfterItsFront()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan frontAt = TimeSpan.FromSeconds(10);
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        Assert.Empty(launch.Raised);
+
+        launch.Now = wait;
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        launch.Now = frontAt;
+        launch.WindowFront = true;
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        launch.Now = frontAt + wait - TimeSpan.FromMilliseconds(1);
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        Assert.Empty(launch.Settled);
+
+        launch.Now = frontAt + wait;
+        launch.Tick!();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=11500ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=11500ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: the front is stamped at the first launch check that sees it, whether or
+    /// not the other terms hold yet. The window is at the front from the first frame and the
+    /// provider connects five seconds in, so the window's wait has long passed: the lines go
+    /// out at the check where the provider connects, and the window was asked once.</summary>
+    [Fact]
+    public void AWindowAtTheFrontBeforeTheRestOfReadinessReleasesTheLinesWhenTheRestHolds()
+    {
+        TimeSpan connectedAt = TimeSpan.FromSeconds(5);
+        var launch = new LaunchHarness(withWindow: true) { WindowFront = true };
+        Assert.False(launch.Connected, "premise: the provider is absent at the first frame");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        Assert.Equal(1, launch.WindowReads);
+        Assert.Empty(launch.Raised);
+
+        launch.Now = connectedAt;
+        launch.Connected = true;
+        launch.Tick!();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal([$"outcome=drained, lines=2, lost=0, at={(int)connectedAt.TotalMilliseconds}ms, advise=present"], launch.Settled);
+        Assert.Equal(1, launch.WindowReads);
+    }
+
+    /// <summary>#2021: the window never holds a line past the launch. Held by the window: it
+    /// never comes to the front and the provider connects a second before the launch's limit, so
+    /// from then the window alone holds the lines; when the limit arrives the launch is Done and
+    /// the lines posted at the first frame are raised at that check, not dropped at their own
+    /// deadline. Held by the provider: the window is at the front from the first frame and the
+    /// provider connects only at the limit, so the line posted at the first frame is dropped at
+    /// its deadline, as before, and the later one is raised.</summary>
+    [Fact]
+    public void TheLaunchsLimitRaisesTheLinesOnlyTheWindowHolds()
+    {
+        TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
+        TimeSpan connectedAt = limit - TimeSpan.FromSeconds(1);
+        var heldByTheWindow = new LaunchHarness(withWindow: true);
+        Assert.True(heldByTheWindow.Listening && heldByTheWindow.Advised, "premise: a client listens and UIA has advised the process, so the provider, then the window, holds the lines");
+        Assert.False(heldByTheWindow.Connected, "premise: the provider is absent at the first frame");
+        heldByTheWindow.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        heldByTheWindow.Now = connectedAt;
+        heldByTheWindow.Connected = true;
+        heldByTheWindow.Tick!();
+        Assert.Empty(heldByTheWindow.Raised);
+
+        heldByTheWindow.Now = limit - TimeSpan.FromMilliseconds(1);
+        heldByTheWindow.Tick!();
+        Assert.Empty(heldByTheWindow.Raised);
+
+        heldByTheWindow.Now = limit;
+        heldByTheWindow.Tick!();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], heldByTheWindow.Raised.Select(line => line.Text));
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30000ms, advise=present"], heldByTheWindow.Settled);
+        Assert.DoesNotContain(heldByTheWindow.Drains, line => line.StartsWith("dropped=", StringComparison.Ordinal));
+        Assert.Null(heldByTheWindow.Tick);
+
+        var heldByTheProvider = new LaunchHarness(withWindow: true) { WindowFront = true };
+        Assert.False(heldByTheProvider.Connected, "premise: the provider is absent at the first frame");
+        heldByTheProvider.Post("Vault opened.");
+        heldByTheProvider.Now = TimeSpan.FromSeconds(1);
+        heldByTheProvider.Post("Scanning vault. 2 files to index.");
+        heldByTheProvider.Now = limit;
+        heldByTheProvider.Connected = true;
+        heldByTheProvider.Tick!();
+        Assert.Equal(["Scanning vault. 2 files to index."], heldByTheProvider.Raised.Select(line => line.Text));
+        Assert.Equal(["outcome=dropped, lines=1, lost=1, at=30000ms, advise=present"], heldByTheProvider.Settled);
+    }
+
+    /// <summary>#2021: a window first at the front less than a wait before the launch's limit
+    /// has its lines raised at the limit, not dropped at their deadline: only the window held
+    /// them. Every other term holds from the first frame. The window comes to the front 29 s in;
+    /// that check and the one a millisecond before the limit raise nothing, and the check at the
+    /// limit raises the lines once, in order, through the one drain, and settles the launch
+    /// drained with nothing lost. The rule waits no longer than the limit, so this window has
+    /// one second of its wait, not the whole.</summary>
+    [Fact]
+    public void AWindowFirstAtTheFrontLessThanAWaitBeforeTheLimitHasItsLinesRaisedAtTheLimit()
+    {
+        TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
+        TimeSpan frontAt = TimeSpan.FromSeconds(29);
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
+        Assert.True(limit - frontAt < AccessibilityNotificationDispatcher.WindowFrontWait, "premise: the window comes to the front less than a wait before the limit");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        Assert.Empty(launch.Raised);
+
+        launch.Now = frontAt;
+        launch.WindowFront = true;
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        launch.Now = limit - TimeSpan.FromMilliseconds(1);
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        Assert.Empty(launch.Settled);
+
+        launch.Now = limit;
+        launch.Tick!();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=30000ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30000ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: lines only the window held are raised at the first check after the
+    /// launch's limit, however late that check comes, never dropped at their deadline. Every
+    /// other term holds from the first frame. The window comes to the front 28.3 s in, so its
+    /// wait ends at 29.8 s, before the limit; the check at 29.7 s raises nothing, and the next
+    /// comes only at 30.05 s, past the deadline of the lines posted at the first frame. That
+    /// check raises them once, in order, through the one drain, and settles the launch drained
+    /// with nothing lost.</summary>
+    [Fact]
+    public void LinesOnlyTheWindowHeldAreRaisedByALateCheckPastTheLimit()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
+        TimeSpan frontAt = TimeSpan.FromMilliseconds(28300);
+        TimeSpan lastCheckBefore = TimeSpan.FromMilliseconds(29700);
+        TimeSpan lateCheck = TimeSpan.FromMilliseconds(30050);
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
+        Assert.True(
+            lastCheckBefore < frontAt + wait && frontAt + wait < limit && limit < lateCheck,
+            "premise: the window's wait ends after the last check before the limit and before the limit, and the next check comes after it");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        Assert.Empty(launch.Raised);
+
+        launch.Now = frontAt;
+        launch.WindowFront = true;
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        launch.Now = lastCheckBefore;
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        Assert.Empty(launch.Settled);
+
+        launch.Now = lateCheck;
+        launch.Tick!();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=30050ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30050ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: the window holds no line that another term held to its deadline. A
+    /// client listens and UIA has advised the process; the window never comes to the front, and
+    /// the provider first connects at the launch limit's own check. The provider held the lines
+    /// until then, so that check drops the line posted at the first frame, as before, raises the
+    /// one posted a second later, and settles the launch as dropped with one line lost. The
+    /// launch asked the window while the lines waited.</summary>
+    [Fact]
+    public void ALineTheProviderHeldToTheLimitIsDroppedThoughTheWindowNeverCameToTheFront()
+    {
+        TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
+        var launch = new LaunchHarness(withWindow: true);
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so the provider holds the lines until it connects");
+        Assert.False(launch.Connected, "premise: the provider is absent at the first frame");
+        Assert.False(launch.WindowFront, "premise: the window is not at the front, and it never comes there");
+        launch.Post("Vault opened.");
+        launch.Now = TimeSpan.FromSeconds(1);
+        launch.Post("Scanning vault. 2 files to index.");
+        launch.Now = limit - TimeSpan.FromMilliseconds(1);
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        Assert.True(launch.WindowReads > 0, "the launch asked the window while the lines waited");
+
+        launch.Now = limit;
+        launch.Connected = true;
+        launch.Tick!();
+        Assert.Equal(["Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["outcome=dropped, lines=1, lost=1, at=30000ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: only the launch waits for the window, and once the launch has settled
+    /// the window is never asked again. Done: a window at the front from the first frame lets
+    /// the lines out when the provider connects a wait later, and a window that then leaves the
+    /// front holds no later line. Expired: a launch whose provider never connected expires as
+    /// before; once the provider connects, its later line is raised with the window still away
+    /// from the front.</summary>
+    [Fact]
+    public void OnlyTheLaunchWaitsForTheWindow()
+    {
+        var done = new LaunchHarness(withWindow: true) { WindowFront = true };
+        Assert.False(done.Connected, "premise: the provider is absent at the first frame");
+        done.Post("Vault opened.");
+        done.Now = AccessibilityNotificationDispatcher.WindowFrontWait;
+        done.Connected = true;
+        done.Tick!();
+        Assert.True(done.Settled is [_], "premise: the launch settled when the provider connected");
+        Assert.Equal(1, done.WindowReads);
+        done.WindowFront = false;
+        done.Post("Right pane hidden.");
+        Assert.Equal(["Vault opened.", "Right pane hidden."], done.Raised.Select(line => line.Text));
+        Assert.Equal(1, done.WindowReads);
+
+        var expired = new LaunchHarness(withWindow: true);
+        Assert.False(expired.Connected, "premise: the provider is absent at the first frame");
+        expired.Post("Vault opened.");
+        expired.Now = AccessibilityNotificationDispatcher.LaunchWindow;
+        expired.Tick!();
+        Assert.Empty(expired.Raised);
+        Assert.Equal(["outcome=expired, lines=0, lost=1, at=30000ms, advise=present"], expired.Settled);
+        int readsAtExpiry = expired.WindowReads;
+        Assert.True(readsAtExpiry > 0, "the launch asked the window while it waited");
+
+        expired.Connected = true;
+        expired.Post("Scan complete. 2 files indexed.");
+        Assert.Equal(["Scan complete. 2 files indexed."], expired.Raised.Select(line => line.Text));
+        Assert.Equal(readsAtExpiry, expired.WindowReads);
+    }
+
+    /// <summary>#2021, the production wiring: the element constructor asks whether its source's
+    /// own window is the system's foreground window. Over an element in no window there is
+    /// nothing to wait for. Built before its window is shown, as MainWindow builds its own, it
+    /// asks about that window once it is shown; shown and never activated, the window is not the
+    /// foreground window, and the answer is no. The unit host cannot be relied on to make a
+    /// window the foreground (Windows' foreground lock refuses a process without the last
+    /// input), so the facts below give the foreground in GetForegroundWindow's place for the
+    /// yes.</summary>
+    [Fact]
+    public void TheElementConstructorAsksWhetherItsWindowIsTheForegroundWindow() => RunSta(() =>
+    {
+        Assert.Null(new AccessibilityNotificationDispatcher(new TextBlock()).WindowAtFront);
+
+        var status = new TextBlock { Text = "Vault status" };
+        var window = new Window
+        {
+            Content = status,
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        Func<bool>? atFront = new AccessibilityNotificationDispatcher(status).WindowAtFront;
+        try
+        {
+            window.Show();
+            Assert.False(window.IsActive, "premise: the window is not active, so it is not the foreground window");
+            Assert.NotNull(atFront);
+            Assert.False(atFront());
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021: the check that first sees the window at the front starts its wait and
+    /// raises nothing, even when it comes a wait into the launch, where a wait counted from the
+    /// first frame or from the other terms would end. Every other term holds from the first
+    /// frame, and the window is first seen at the front at the check one wait in: that check
+    /// raises nothing, and the lines go out a wait after the front.</summary>
+    [Fact]
+    public void ALaunchCheckThatFirstSeesTheFrontAWaitInRaisesNothing()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan frontAt = wait;
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
+        Assert.False(launch.WindowFront, "premise: the window is not at the front at the first frame");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        Assert.Empty(launch.Raised);
+
+        launch.Now = frontAt;
+        launch.WindowFront = true;
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+        launch.Now = frontAt + wait - TimeSpan.FromMilliseconds(1);
+        launch.Tick!();
+        Assert.Empty(launch.Raised);
+
+        launch.Now = frontAt + wait;
+        launch.Tick!();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal([$"outcome=drained, lines=2, lost=0, at={(int)(frontAt + wait).TotalMilliseconds}ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021, the foreground check itself: a window whose own handle is the foreground
+    /// window is at the front.</summary>
+    [Fact]
+    public void TheForegroundCheckSaysYesForTheWindowsOwnHandle()
+    {
+        var handle = new IntPtr(0x10010);
+        Assert.True(AccessibilityNotificationDispatcher.IsTheForegroundWindow(handle, handle));
+    }
+
+    /// <summary>#2021, the foreground check itself: a window is not at the front while another
+    /// window is the foreground window.</summary>
+    [Fact]
+    public void TheForegroundCheckSaysNoWhileAnotherWindowIsAtTheFront()
+    {
+        Assert.False(AccessibilityNotificationDispatcher.IsTheForegroundWindow(new IntPtr(0x10010), new IntPtr(0x20020)));
+    }
+
+    /// <summary>#2021, the foreground check itself: a window with no handle yet is not at the
+    /// front, even while no window is and GetForegroundWindow answers zero too.</summary>
+    [Fact]
+    public void TheForegroundCheckSaysNoForAWindowWithNoHandle()
+    {
+        Assert.False(AccessibilityNotificationDispatcher.IsTheForegroundWindow(IntPtr.Zero, IntPtr.Zero));
+    }
+
+    /// <summary>#2021, the production wiring: the window's activation stamps its front only when
+    /// the window is then the foreground window. In #2021's refused launches WPF's activation
+    /// came while another program kept the foreground. An activation while another window is at
+    /// the front stamps nothing; one while the window's own handle is at the front stamps it.
+    /// The foreground is given in GetForegroundWindow's place. Each activation is the
+    /// WM_ACTIVATE Windows sends (<see cref="WindowActivation"/>), so WPF raises the window's
+    /// Activated itself; it raises it only when the window becomes active, so the window is
+    /// deactivated before it is activated the second time.</summary>
+    [Fact]
+    public void TheWindowsActivationStampsTheFrontOnlyWhenTheWindowIsTheForegroundWindow() => RunSta(() =>
+    {
+        var status = new TextBlock { Text = "Vault status" };
+        var window = new Window
+        {
+            Content = status,
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        try
+        {
+            IntPtr handle = new WindowInteropHelper(window).EnsureHandle();
+            window.Show();
+            // Any other handle: another program's window holds the foreground.
+            IntPtr foreground = handle + 1;
+            var dispatcher = new AccessibilityNotificationDispatcher(status) { ForegroundWindow = () => foreground };
+            Assert.True(dispatcher.FrontStamp is null, "premise: no front is stamped before an activation");
+            Assert.False(window.IsActive, "premise: the window is shown unactivated");
+
+            WindowActivation.Activate(window);
+            Assert.True(window.IsActive, "premise: the activation reached the window");
+            Assert.Null(dispatcher.FrontStamp);
+
+            foreground = handle;
+            WindowActivation.Deactivate(window);
+            WindowActivation.Activate(window);
+            Assert.NotNull(dispatcher.FrontStamp);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021, the production wiring over MainWindow's own nesting. MainWindow builds its
+    /// dispatcher in its constructor, before App shows it, on StatusTextBlock, which sits in a
+    /// StatusBarItem of the ShellStatusBar StatusBar, in the ShellStatusBarBorder Border, in a
+    /// Grid docked at the bottom of the window's DockPanel. The element finds its window through
+    /// the logical tree those containers keep, so built the same way before the window is shown,
+    /// the dispatcher finds the window. It asks about that window's own handle, read at each ask:
+    /// before the handle exists the answer is no, and once the handle is made and is the
+    /// foreground, yes. A dispatcher that found no window there would hold nothing.</summary>
+    [Fact]
+    public void TheElementConstructorFindsTheWindowThroughMainWindowsStatusBarNesting() => RunSta(() =>
+    {
+        var status = new TextBlock { Text = "Vault status" };
+        var item = new System.Windows.Controls.Primitives.StatusBarItem { Content = status };
+        var bar = new System.Windows.Controls.Primitives.StatusBar();
+        bar.Items.Add(item);
+        var row = new Grid();
+        row.Children.Add(new Border { Child = bar });
+        var dock = new DockPanel();
+        DockPanel.SetDock(row, Dock.Bottom);
+        dock.Children.Add(row);
+        var window = new Window
+        {
+            Content = dock,
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        IntPtr foreground = IntPtr.Zero;
+        try
+        {
+            Assert.False(window.IsVisible, "premise: the dispatcher is built before the window is shown, as MainWindow builds its own");
+            var dispatcher = new AccessibilityNotificationDispatcher(status) { ForegroundWindow = () => foreground };
+            Func<bool>? atFront = dispatcher.WindowAtFront;
+            Assert.NotNull(atFront);
+            Assert.False(atFront());
+
+            IntPtr handle = new WindowInteropHelper(window).EnsureHandle();
+            Assert.False(window.IsActive, "premise: the window was never activated, so only the foreground check can say yes");
+            foreground = handle;
+            Assert.True(atFront());
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
     /// <summary>OD-7, codex round 1: a screen reader started shortly AFTER
     /// Slate still hears the launch lines. Posted while no client listens at
     /// all, they are queued — not raised, not discarded — and when a client
@@ -1456,10 +1999,13 @@ public sealed class AccessibilityNotificationDispatcherTests
     /// WPF's map has been advised, whether the status provider is connected,
     /// the poll's tick, the clock and the log. A client listens and UIA has
     /// advised the process, and the provider is not yet connected, as at a
-    /// launch's first frame, unless a fact says otherwise.</summary>
+    /// launch's first frame, unless a fact says otherwise. No window holds
+    /// the lines (#2021) unless a fact gives the harness one; a window given
+    /// is not at the front until the fact says so, and the harness counts
+    /// the dispatcher's asks.</summary>
     private sealed class LaunchHarness
     {
-        internal LaunchHarness()
+        internal LaunchHarness(bool withWindow = false)
         {
             Dispatcher = new AccessibilityNotificationDispatcher(
                 (kind, processing, text, activityId) => Raised.Add(new Notification(kind, processing, text, activityId)),
@@ -1480,7 +2026,17 @@ public sealed class AccessibilityNotificationDispatcherTests
                         return new StopPoll(() => Watch = null);
                     },
                     () => Now,
-                    (diagnosticEvent, line) => Logged.Add((diagnosticEvent, line))));
+                    (diagnosticEvent, line) => Logged.Add((diagnosticEvent, line))))
+            {
+                WindowAtFront = withWindow ? ReadFront : null,
+            };
+        }
+
+        /// <summary>#2021: the window's answer to the dispatcher, counted.</summary>
+        private bool ReadFront()
+        {
+            WindowReads++;
+            return WindowFront;
         }
 
         internal AccessibilityNotificationDispatcher Dispatcher { get; }
@@ -1511,6 +2067,14 @@ public sealed class AccessibilityNotificationDispatcherTests
         internal bool Advised { get; set; } = true;
 
         internal bool Connected { get; set; }
+
+        /// <summary>#2021: whether the window given to the harness is the system's
+        /// foreground window now. It is not, unless a fact says so.</summary>
+        internal bool WindowFront { get; set; }
+
+        /// <summary>#2021: how many times the dispatcher has asked whether the
+        /// window is at the front.</summary>
+        internal int WindowReads { get; private set; }
 
         internal TimeSpan Now { get; set; }
 

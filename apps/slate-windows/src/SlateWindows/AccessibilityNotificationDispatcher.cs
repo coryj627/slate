@@ -98,6 +98,17 @@ internal sealed class AccessibilityNotificationDispatcher
     /// before the first frame waits at least this long after it.</summary>
     internal static readonly TimeSpan AdviseHold = TimeSpan.FromSeconds(3);
 
+    /// <summary>
+    /// #2021, the owner's call of 2026-12-28: at launch only, Slate holds its first lines until
+    /// this long after its window first comes to the front (is the system's foreground window,
+    /// the change a screen reader follows), or until <see cref="LaunchWindow"/>, where they are
+    /// raised (<see cref="WindowTermHolds"/>). 1500 ms: in #2021's three launches that took the
+    /// foreground, NVDA's focus event came 646 to 753 ms after it, and every launch line raised
+    /// before that event went unspoken; the wait leaves about twice the longest gap. Measured on
+    /// the launch clock, as <see cref="LaunchWindow"/> and <see cref="AdviseHold"/> are.
+    /// </summary>
+    internal static readonly TimeSpan WindowFrontWait = TimeSpan.FromMilliseconds(1500);
+
     /// <summary>The shared activity ID: a line whose processing supersedes
     /// (MostRecent, ImportantMostRecent) is raised with it, and every other
     /// line with it and its own sequence number (see
@@ -242,6 +253,44 @@ internal sealed class AccessibilityNotificationDispatcher
     /// <summary>WB-9 test seam: every rendered line the window posts, as it
     /// is posted — the hosted open facts read the launch lines here.</summary>
     internal Action<RenderedAnnouncement>? PostedForTests { get; set; }
+
+    /// <summary>#2021: whether the window this dispatcher speaks for is the system's foreground
+    /// window now, or null when there is no window to wait for. Each launch check asks it until
+    /// it first answers true, and that moment is the window's front stamp. Null unless a fact
+    /// sets it.</summary>
+    internal Func<bool>? WindowAtFront { get; init; }
+
+    /// <summary>#2021: the system's foreground window now, for the front check
+    /// (<see cref="IsTheForegroundWindow"/>): GetForegroundWindow, or a fact's own answer in its
+    /// place.</summary>
+    internal Func<IntPtr> ForegroundWindow { get; init; } = GetForegroundWindow;
+
+    /// <summary>#2021 test seam: the window's front stamp on the launch clock, null until the
+    /// window was first seen at the front.</summary>
+    internal TimeSpan? FrontStamp => null;
+
+    /// <summary>#2021: whether the window whose handle is <paramref name="handle"/> is the
+    /// system's foreground window, <paramref name="foreground"/>, the change a screen reader
+    /// follows. WPF's own <see cref="Window.IsActive"/> is not enough: in #2021's refused launches
+    /// Slate raised focus events, so a control inside its window had the keys, while
+    /// GetForegroundWindow never returned that window, and NVDA ignored those events. A window
+    /// with no handle yet is not at the front, even while no window is and GetForegroundWindow
+    /// answers zero too. Pure, so the facts read the check itself.</summary>
+    internal static bool IsTheForegroundWindow(IntPtr handle, IntPtr foreground) =>
+        throw new NotImplementedException();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    /// <summary>
+    /// #2021, the window's term at launch, the owner's rule: with the window at the front since
+    /// <paramref name="frontSince"/>, the term holds once <see cref="WindowFrontWait"/> has
+    /// passed since then, whatever the other terms did. A window that has not come to the front
+    /// (<paramref name="frontSince"/> null) never holds it; only the launch's limit lets its
+    /// lines out. Pure, so the facts read the rule itself.
+    /// </summary>
+    internal static bool WindowTermHolds(TimeSpan? frontSince, TimeSpan now) =>
+        throw new NotImplementedException();
 
     /// <summary>
     /// The rendered-pair primitive (W6-1 PR A, contract A5). A

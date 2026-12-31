@@ -11996,16 +11996,6 @@ public sealed partial class ShellAccessibilityTests
         return cell!;
     }
 
-    /// <summary>
-    /// Put the window in the foreground for a CHORD. Synthesized input
-    /// goes to the foreground queue, and Windows denies
-    /// SetForegroundWindow to a background process unless it owns recent
-    /// input — a synthesized key grants exactly that credential. The tap
-    /// is CONTROL rather than Alt on purpose: a bare Alt tap drops the
-    /// target window into system-menu mode and the next key is eaten by
-    /// menu navigation (the recorded `GridConformanceTests` lesson,
-    /// which matters here because the next key is Ctrl+Alt+S).
-    /// </summary>
     /// <summary>The vault OPEN, as the shell shows it: the files tree exists
     /// only once the vault has opened, and the palette refuses a chord until
     /// then (<c>CommandPaletteNeedsVault</c>, contract P14) — the window
@@ -12015,6 +12005,16 @@ public sealed partial class ShellAccessibilityTests
     private static void WaitForVaultOpen(Window window) =>
         _ = WaitForElement(window, "FilesTree", TimeSpan.FromSeconds(30));
 
+    /// <summary>
+    /// Put the window in the foreground for a CHORD. Synthesized input
+    /// goes to the foreground queue, and Windows denies
+    /// SetForegroundWindow to a background process unless it owns recent
+    /// input: a synthesized key grants exactly that credential. The tap
+    /// is CONTROL rather than Alt on purpose: a bare Alt tap drops the
+    /// target window into system-menu mode and the next key is eaten by
+    /// menu navigation (the recorded `GridConformanceTests` lesson,
+    /// which matters here because the next key is Ctrl+Alt+S).
+    /// </summary>
     private static void ReassertForegroundForAChord(Window window)
     {
         Keyboard.Press(VirtualKeyShort.CONTROL);
@@ -12022,6 +12022,30 @@ public sealed partial class ShellAccessibilityTests
         window.SetForeground();
         window.Focus();
         Wait.UntilInputIsProcessed();
+    }
+
+    /// <summary>
+    /// #2021: bring the window to the front and wait, up to
+    /// <paramref name="bound"/>, until it is the system's foreground window,
+    /// and fail with the desktop's account of the foreground when it is not.
+    /// Slate holds its launch lines until 1.5 s after its window first comes
+    /// to the front, so a journey that waits for one first brings the window
+    /// there. The steps are <see cref="ReassertForegroundForAChord"/>'s, with
+    /// no fixed pause after them: the wait is on the foreground itself. The
+    /// tap is Control, not Alt, for the reason
+    /// <see cref="ReassertForegroundForAChord"/>'s summary gives.
+    /// </summary>
+    private static void BringToTheFront(Window window, TimeSpan bound)
+    {
+        Keyboard.Press(VirtualKeyShort.CONTROL);
+        Keyboard.Release(VirtualKeyShort.CONTROL);
+        window.SetForeground();
+        window.Focus();
+        IntPtr handle = window.Properties.NativeWindowHandle.Value;
+        Assert.True(
+            SpinWait.SpinUntil(() => NativeForeground.GetForegroundWindow() == handle, bound),
+            $"Slate's window did not come to the front within {bound.TotalSeconds} s, so the launch lines it "
+            + "holds for the front would wait to the launch's limit. " + FocusDiagnosis());
     }
 
     /// <summary>Open a canvas by selecting its row in the files tree —

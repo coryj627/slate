@@ -133,7 +133,17 @@ public sealed partial class ShellAccessibilityTests
             // it, and the queue drains — each launch line heard once, in order.
             Window window = WaitForMainWindow(slate, automation, logFile, TimeSpan.FromSeconds(30));
             WaitForElement(window, "RightPaneLeaves", TimeSpan.FromSeconds(30));
-            AwaitHeard(HeardFromSlate, launchLines, TimeSpan.FromSeconds(15), logFile);
+            // #2021: Slate holds its launch lines until 1.5 s after its window
+            // first comes to the front, or to the launch's limit when it never
+            // does, since a screen reader drops lines raised into a window that
+            // is not at the front. The window comes to the front here, the run
+            // waiting on the foreground itself, and it fails, with the
+            // desktop's account of the foreground, when the window does not.
+            // The wait for the lines keeps its own 15 s, which starts once the
+            // window is at the front.
+            TimeSpan launchLineBound = TimeSpan.FromSeconds(15);
+            BringToTheFront(window, launchLineBound);
+            AwaitHeard(HeardFromSlate, launchLines, launchLineBound, logFile);
 
             // A chord-driven line after launch, still with no menu opened. The
             // launch lands the keys on a ROW of the Files tree, never the bare
