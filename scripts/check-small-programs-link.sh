@@ -19,7 +19,25 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 profile="${1:-ci}"
 
-# check <example> <its input> <how its output starts> <symbols it must not have>
+# For each symbol on standard input, the crate that defines it, such as
+# `libmathcat`: the first one in a Rust name. A later one is only a type or
+# the crate that asked for the code, as in the standard library's code to drop
+# a list of MathCAT's items, which can stay behind without MathCAT. A name that
+# is not Rust's, as in a grammar, is printed whole.
+defined_in() {
+    awk '{
+        name = $NF
+        # `Cs<hash>_10libmathcat`: the number is the length of the name.
+        if (match(name, /Cs[0-9A-Za-z]+_[0-9]+/)) {
+            size = substr(name, RSTART, RLENGTH)
+            sub(/^.*_/, "", size)
+            name = substr(name, RSTART + RLENGTH, size + 0)
+        }
+        print name
+    }' | sort -u
+}
+
+# check <example> <its input> <how its output starts> <what it must not have>
 check() {
     local example=$1 input=$2 expected=$3 unwanted=$4 program found symbols linked
     program=$(cargo build --locked --quiet --workspace --example "$example" \
@@ -32,13 +50,13 @@ check() {
         echo "check-small-programs-link: $example printed: $found" >&2
         exit 1
     fi
-    symbols=$(nm "$program")
-    if ! grep -q "$example" <<<"$symbols"; then
+    symbols=$(nm "$program" | defined_in)
+    if ! grep -qx 'slate_core' <<<"$symbols"; then
         echo "check-small-programs-link: $program has no symbols to check" >&2
         exit 1
     fi
 
-    if linked=$(grep -oE "$unwanted" <<<"$symbols" | sort -u); then
+    if linked=$(grep -E "$unwanted" <<<"$symbols"); then
         echo "check-small-programs-link: $example links:" >&2
         echo "$linked" >&2
         exit 1
@@ -46,7 +64,5 @@ check() {
     echo "$example links none of $unwanted ($(wc -c <"$program" | tr -d ' ') bytes, profile $profile)"
 }
 
-check note_syntax 'A [[Note]]' '2..10 Wikilink' 'tree_sitter[a-z_]*'
-# A symbol that ends in `libmathcat` is code of the standard library that was
-# compiled there and is shared; MathCAT's own have their path after the name.
-check latex_to_mathml 'x^2' '<math' 'libmathcat[0-9A-Za-z_]+|tree_sitter[a-z_]*'
+check note_syntax 'A [[Note]]' '2..10 Wikilink' 'tree_sitter'
+check latex_to_mathml 'x^2' '<math' '^libmathcat$|tree_sitter'
