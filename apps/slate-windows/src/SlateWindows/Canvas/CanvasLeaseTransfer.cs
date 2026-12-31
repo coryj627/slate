@@ -218,11 +218,17 @@ internal static class CanvasLeaseTransfer
             }
 
             probeForTests?.Reached(CanvasLoadPoint.Reseed);
+            // #2099: an accepted load's rows are a fresh read of the
+            // file, so they present a commit that no refresh presented,
+            // and writes are admitted again. A load that fails or is
+            // superseded presents nothing, so the commit stays unpresented,
+            // though its first step may already have un-named the rows.
+            // U4: "the load state the acceptance itself writes".
             CanvasPublication successor = snapshot
                 .WithLoaded(lease, population, unit)
+                .WithPresented()
                 .WithLoads(snapshot.Loads.ConsumedBy(request))
                 .WithFilters(snapshot.Filters.Reseeded(reseed))
-                // U4: "the load state the acceptance itself writes".
                 .WithLoadState(CanvasLoadState.Ready, null);
             probeForTests?.Reached(CanvasLoadPoint.BeforeSwap);
             return successor;
@@ -261,12 +267,16 @@ internal static class CanvasLeaseTransfer
     /// CB-37, #1724): a selection the reader published while the refresh
     /// ran is the one the effect keeps, where a seat read before the gate
     /// was stamped over it.</summary>
+    /// <param name="presents">The commit a recovery presents (#2099), whose
+    /// own refresh did not: the same publication clears the
+    /// committed-unpresented state when it still names that commit.</param>
     internal static CanvasRepublishOutcome Republish(
         CanvasPublicationSlot slot,
         CanvasHandleLease lease,
         CanvasPopulation population,
         Func<CanvasPublication, string?> seat,
-        Func<CanvasPublication, System.Collections.Immutable.ImmutableHashSet<string>>? marks = null)
+        Func<CanvasPublication, System.Collections.Immutable.ImmutableHashSet<string>>? marks = null,
+        CanvasOperationId? presents = null)
     {
         ArgumentNullException.ThrowIfNull(slot);
         ArgumentNullException.ThrowIfNull(lease);
@@ -297,6 +307,10 @@ internal static class CanvasLeaseTransfer
                 .WithLoaded(lease, population, unit)
                 .WithFilters(snapshot.Filters.Reseeded(reseed))
                 .WithSelectedIntent(resolved);
+            if (presents is not null && ReferenceEquals(snapshot.CommittedUnpresented, presents))
+            {
+                next = next.WithPresented();
+            }
             // §G TG-3 (GD-7): the mark effect lands in the SAME
             // publication as the refreshed rows — one install, never a
             // second write that a later local mark could race.

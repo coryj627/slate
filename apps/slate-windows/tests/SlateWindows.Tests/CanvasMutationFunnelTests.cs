@@ -48,6 +48,368 @@ public sealed class CanvasMutationFunnelTests
 
         internal CanvasMutationAdmission Apply(string label) =>
             Funnel.Apply(Operation(label), _ => new CanvasAction(label, []), label);
+
+        /// <summary>New Card's shape: the operation selects the card it
+        /// creates.</summary>
+        internal CanvasMutationOperation Creating(string label) => new(
+            new CanvasOperationId(label), new object(), null,
+            Slot.Current.Loaded!, CanvasMutationEffect.SelectCreated);
+
+        /// <summary>The creating operation's write, its preparation naming
+        /// <paramref name="created"/> as the card it creates.</summary>
+        internal CanvasMutationAdmission ApplyCreating(CanvasMutationOperation operation, string created) =>
+            Funnel.Apply(
+                operation,
+                _ =>
+                {
+                    operation.CreatedId = created;
+                    return new CanvasAction("new card", []);
+                },
+                "new card");
+
+        /// <summary>Delete's shape: the operation clears the selection.</summary>
+        internal CanvasMutationOperation Clearing(string label) => new(
+            new CanvasOperationId(label), new object(), null,
+            Slot.Current.Loaded!, CanvasMutationEffect.ClearSelection);
+
+        /// <summary>A write that lands but is not indexed, so its commit is
+        /// unpresented and no refresh runs for it.</summary>
+        internal CanvasMutationOperation LandUnindexed()
+        {
+            Writes.ApplyScript = _ => new VaultException.SavedButUnindexed("rev-landed", "index step died");
+            CanvasMutationOperation landed = Operation("landed");
+            Assert.Equal(
+                CanvasMutationAdmission.Admitted,
+                Funnel.Apply(landed, _ => new CanvasAction("landed", []), "landed"));
+            Writes.ApplyScript = null;
+            Assert.True(
+                ReferenceEquals(landed.Id, Slot.Current.CommittedUnpresented),
+                "premise: the landed write is unpresented.");
+            return landed;
+        }
+    }
+
+    /// <summary>#2099: a commit whose refresh misses the card it created
+    /// (the rows the refresh reads from disk do not hold it) is read from
+    /// disk once more, and those rows lack it too, so they publish nothing,
+    /// the commit stays unpresented and nothing is spoken. The next write is
+    /// refused with the RefreshPending sentence and writes nothing, and the
+    /// refusal reloads the canvas once. The reload's acceptance presents the
+    /// commit, and the write after it is admitted and lands.</summary>
+    [Fact]
+    public void AWriteAfterACommitWhoseRefreshMissedItsCardIsRefusedThenAdmittedAfterTheReload()
+    {
+        var h = new Harness();
+        Assert.False(h.Reads.Rows.Contains("c"), "premise: the rows on disk do not hold the new card.");
+        CanvasPopulation before = h.Slot.Current.Population!;
+        CanvasMutationOperation created = h.Creating("new card");
+        CanvasOperationOutcome? seen = null;
+        created.Completion = outcome => seen = outcome;
+        Assert.Equal(CanvasMutationAdmission.Admitted, h.ApplyCreating(created, "c"));
+        Assert.True(
+            seen == CanvasOperationOutcome.RefreshRefused,
+            $"premise: the commit's refresh missed its card; the commit ended {seen}.");
+        Assert.True(h.Writes.Applies == 1, "premise: the commit wrote once.");
+        Assert.True(h.Reads.Opens == 0, "premise: the harness seeds without an open.");
+        Assert.Equal(2, h.Reads.OutlineReads);
+        Assert.Same(before, h.Slot.Current.Population);
+        Assert.Same(created.Id, h.Slot.Current.CommittedUnpresented);
+        Assert.Null(h.Funnel.TakePublishedReceipt());
+        Assert.Empty(h.Announced);
+
+        Assert.Equal(CanvasMutationAdmission.RecoveryPending, h.Apply("color"));
+
+        CanvasA11yEvent.CanvasMutationRefused refused =
+            Assert.IsType<CanvasA11yEvent.CanvasMutationRefused>(Assert.Single(h.Announced));
+        Assert.Equal(CanvasMutationRefusal.RefreshPending, refused.Reason);
+        Assert.Equal(1, h.Writes.Applies);
+        Assert.Equal(1, h.Reads.Opens);
+        Assert.Equal(CanvasLoadState.Ready, h.Slot.Current.LoadState);
+        Assert.Null(h.Slot.Current.CommittedUnpresented);
+        h.Announced.Clear();
+
+        Assert.Equal(CanvasMutationAdmission.Admitted, h.Apply("color"));
+
+        Assert.Equal(2, h.Writes.Applies);
+        Assert.Empty(h.Announced);
+        Assert.Null(h.Gate.Held);
+    }
+
+    /// <summary>#2099: the reload a refusal requests for a commit whose
+    /// recovery missed fails, so the commit stays unpresented. The reload
+    /// un-named the rows before its read, so a press made after it has no
+    /// basis: the canvas's guards refuse it before the funnel, the verbs with
+    /// the not-ready refusal. A press begun before the reload failed, such as
+    /// a connect whose prompt stayed open, still holds the rows it was made
+    /// against, and the funnel refuses it at the not-ready arm, ahead of the
+    /// recovery's: it writes nothing, and nothing opens the canvas again.</summary>
+    [Fact]
+    public void AFailedReloadLeavesLaterWritesRefusedAndOpensNothingMore()
+    {
+        var h = new Harness();
+        CanvasMutationOperation created = h.Creating("new card");
+        Assert.Equal(CanvasMutationAdmission.Admitted, h.ApplyCreating(created, "c"));
+        Assert.True(
+            ReferenceEquals(created.Id, h.Slot.Current.CommittedUnpresented),
+            "premise: the commit's refresh and its recovery missed the card.");
+        CanvasMutationOperation first = h.Operation("color");
+        CanvasMutationOperation second = h.Operation("color");
+        h.Reads.ReadFault = new VaultException.Io("read failed");
+        Assert.Equal(CanvasMutationAdmission.RecoveryPending, h.Apply("color"));
+        Assert.True(h.Reads.Opens == 1, "premise: the refusal reloaded the canvas once.");
+        Assert.True(
+            ReferenceEquals(created.Id, h.Slot.Current.CommittedUnpresented),
+            "premise: the reload failed and presented nothing.");
+        Assert.True(
+            h.Slot.Current.Loaded is null && h.Slot.Current.LoadState == CanvasLoadState.Failed,
+            "premise: the failed reload left no rows for a new press to stand on.");
+        Assert.Equal(CanvasMutationRefusal.Unavailable, CanvasMutationFunnel.NotReadyReason(h.Slot.Current));
+        h.Announced.Clear();
+
+        Assert.Equal(
+            CanvasMutationAdmission.NotReady,
+            h.Funnel.Apply(first, _ => new CanvasAction("color", []), "color"));
+        CanvasA11yEvent.CanvasMutationRefused refused =
+            Assert.IsType<CanvasA11yEvent.CanvasMutationRefused>(Assert.Single(h.Announced));
+        Assert.Equal(CanvasMutationRefusal.Unavailable, refused.Reason);
+        h.Announced.Clear();
+        Assert.Equal(
+            CanvasMutationAdmission.NotReady,
+            h.Funnel.Apply(second, _ => new CanvasAction("color", []), "color"));
+        refused = Assert.IsType<CanvasA11yEvent.CanvasMutationRefused>(Assert.Single(h.Announced));
+        Assert.Equal(CanvasMutationRefusal.Unavailable, refused.Reason);
+
+        Assert.Equal(1, h.Reads.Opens);
+        Assert.Equal(1, h.Writes.Applies);
+        Assert.Same(created.Id, h.Slot.Current.CommittedUnpresented);
+        Assert.Same(created, h.Funnel.UnpresentedReceiptForTests);
+    }
+
+    /// <summary>#2099: a Delete whose refresh read fails is read from disk
+    /// once more, and an outside edit has put its card back before that
+    /// read. The rows do not show the Delete, so they publish nothing, the
+    /// commit stays unpresented, and the Delete's confirmation is never
+    /// asked for: "Deleted" is not spoken.</summary>
+    [Fact]
+    public void ARecoveredDeleteWhoseCardAnOutsideEditPutBackIsNotConfirmed()
+    {
+        var h = new Harness();
+        _ = h.Slot.Publish(s => s.WithSelectedIntent("a"));
+        // The outside edit: the rows on disk hold Alpha again.
+        h.Reads.Rows = ["a", "b"];
+        h.Reads.ReadFaultOn = read => read == 1 ? new VaultException.Io("read failed") : null;
+        Assert.True(h.Reads.OutlineReads == 0, "premise: the harness seeds without a read, so read 1 is the commit's refresh.");
+        CanvasPopulation before = h.Slot.Current.Population!;
+        CanvasMutationOperation deleted = h.Clearing("delete card");
+        CanvasOperationOutcome? seen = null;
+        deleted.Completion = outcome => seen = outcome;
+
+        Assert.Equal(
+            CanvasMutationAdmission.Admitted,
+            h.Funnel.Apply(
+                deleted,
+                _ => new CanvasAction("delete", [new CanvasOp.DeleteNode("a")]),
+                "delete",
+                confirm: () => throw new InvalidOperationException("the recovered Delete was confirmed.")));
+
+        Assert.True(h.Reads.OutlineReads == 2, "premise: the recovery read the rows once more.");
+        Assert.Equal(CanvasOperationOutcome.RefreshRefused, seen);
+        Assert.Empty(h.Announced);
+        Assert.Same(before, h.Slot.Current.Population);
+        Assert.Same(deleted.Id, h.Slot.Current.CommittedUnpresented);
+        Assert.Null(h.Funnel.TakePublishedReceipt());
+        Assert.Null(h.Gate.Held);
+    }
+
+    /// <summary>#2099: an Ungroup removes its group's node as a Delete
+    /// removes a card's. Its refresh read fails, and an outside edit has put
+    /// the group back before the recovery's read. The rows do not show the
+    /// Ungroup, so they publish nothing, the commit stays unpresented, and
+    /// its confirmation is never asked for.</summary>
+    [Fact]
+    public void ARecoveredUngroupWhoseGroupAnOutsideEditPutBackIsNotConfirmed()
+    {
+        var h = new Harness();
+        _ = h.Slot.Publish(s => s.WithSelectedIntent("a"));
+        // The outside edit: the rows on disk hold the group, "a", again.
+        h.Reads.Rows = ["a", "b"];
+        h.Reads.ReadFaultOn = read => read == 1 ? new VaultException.Io("read failed") : null;
+        Assert.True(h.Reads.OutlineReads == 0, "premise: the harness seeds without a read, so read 1 is the commit's refresh.");
+        CanvasPopulation before = h.Slot.Current.Population!;
+        CanvasMutationOperation ungrouped = h.Clearing("ungroup");
+        CanvasOperationOutcome? seen = null;
+        ungrouped.Completion = outcome => seen = outcome;
+
+        Assert.Equal(
+            CanvasMutationAdmission.Admitted,
+            h.Funnel.Apply(
+                ungrouped,
+                _ => new CanvasAction("ungroup", [new CanvasOp.Ungroup("a")]),
+                "ungroup",
+                confirm: () => throw new InvalidOperationException("the recovered Ungroup was confirmed.")));
+
+        Assert.True(h.Reads.OutlineReads == 2, "premise: the recovery read the rows once more.");
+        Assert.Equal(CanvasOperationOutcome.RefreshRefused, seen);
+        Assert.Empty(h.Announced);
+        Assert.Same(before, h.Slot.Current.Population);
+        Assert.Same(ungrouped.Id, h.Slot.Current.CommittedUnpresented);
+        Assert.Null(h.Funnel.TakePublishedReceipt());
+        Assert.Null(h.Gate.Held);
+    }
+
+    /// <summary>#2099: a refresh-only republish that itself fails leaves the
+    /// fail-safe as it stood. The canvas is read from disk once more and no
+    /// further; the publication still names the commit and the funnel holds
+    /// its receipt; nothing new is installed; and the next write writes
+    /// nothing and speaks the RefreshPending refusal, once.</summary>
+    [Fact]
+    public void ARefreshOnlyRepublishThatFailsLeavesTheFailSafe()
+    {
+        var h = new Harness();
+        h.Reads.ReadFaultOn = read => read == 2 ? new VaultException.Io("read failed") : null;
+        CanvasPopulation before = h.Slot.Current.Population!;
+        Assert.False(h.Reads.Rows.Contains("c"), "premise: the rows on disk do not hold the new card.");
+        CanvasMutationOperation created = h.Creating("new card");
+
+        Assert.Equal(CanvasMutationAdmission.Admitted, h.ApplyCreating(created, "c"));
+
+        Assert.Equal(2, h.Reads.OutlineReads);
+        Assert.Same(created.Id, h.Slot.Current.CommittedUnpresented);
+        Assert.Same(created, h.Funnel.UnpresentedReceiptForTests);
+        Assert.Same(before, h.Slot.Current.Population);
+        Assert.Null(h.Gate.Held);
+        h.Announced.Clear();
+
+        Assert.Equal(CanvasMutationAdmission.RecoveryPending, h.Apply("color"));
+
+        CanvasA11yEvent.CanvasMutationRefused refused =
+            Assert.IsType<CanvasA11yEvent.CanvasMutationRefused>(Assert.Single(h.Announced));
+        Assert.Equal(CanvasMutationRefusal.RefreshPending, refused.Reason);
+        Assert.Equal(1, h.Writes.Applies);
+    }
+
+    /// <summary>#2099: a commit whose refresh read fails once is presented
+    /// by the next read, which holds the card it created. That read's rows
+    /// are the change's own presentation, so the effect seats the card and
+    /// the commit ends installed: the verb's confirmation speaks and the
+    /// editor receipt runs, as after a refresh that never failed.</summary>
+    [Fact]
+    public void ACommitWhoseRefreshReadFailsOnceIsPresentedByItsOwnEffect()
+    {
+        var h = new Harness();
+        h.Reads.Rows = ["a", "b", "c"];
+        h.Reads.ReadFaultOn = read => read == 1 ? new VaultException.Io("read failed") : null;
+        Assert.True(h.Reads.OutlineReads == 0, "premise: the harness seeds without a read, so read 1 is the commit's refresh.");
+        CanvasMutationOperation created = h.Creating("new card");
+        CanvasOperationOutcome? seen = null;
+        created.Completion = outcome => seen = outcome;
+
+        Assert.Equal(CanvasMutationAdmission.Admitted, h.ApplyCreating(created, "c"));
+
+        Assert.Equal(CanvasOperationOutcome.Installed, seen);
+        Assert.Equal(2, h.Reads.OutlineReads);
+        Assert.Equal("c", h.Slot.Current.SelectedIntent);
+        Assert.Null(h.Slot.Current.CommittedUnpresented);
+        Assert.Null(h.Funnel.UnpresentedReceiptForTests);
+        Assert.Null(h.Gate.Held);
+    }
+
+    /// <summary>#2099: the rows that present a Delete whose refresh read
+    /// failed once carry the Delete's receipt, as its refresh's rows would
+    /// have, so the outline returns the keys after them, under an open
+    /// palette too.</summary>
+    [Fact]
+    public void TheRowsThatPresentADeleteWhoseRefreshReadFailedCarryItsReceipt()
+    {
+        var h = new Harness();
+        _ = h.Slot.Publish(s => s.WithSelectedIntent("a"));
+        h.Reads.Rows = ["b"];
+        h.Reads.ReadFaultOn = read => read == 1 ? new VaultException.Io("read failed") : null;
+        Assert.True(h.Reads.OutlineReads == 0, "premise: the harness seeds without a read, so read 1 is the commit's refresh.");
+        CanvasMutationOperation deleted = h.Clearing("delete card");
+        CanvasOperationOutcome? seen = null;
+        deleted.Completion = outcome => seen = outcome;
+
+        Assert.Equal(
+            CanvasMutationAdmission.Admitted,
+            h.Funnel.Apply(deleted, _ => new CanvasAction("delete", []), "delete"));
+
+        Assert.Same(deleted.Receipt, h.Funnel.TakePublishedReceipt());
+        Assert.Equal(CanvasOperationOutcome.Installed, seen);
+        Assert.Equal(2, h.Reads.OutlineReads);
+        Assert.Null(h.Slot.Current.SelectedIntent);
+        Assert.Equal(h.Reads.Rows, h.Slot.Current.Population!.Outline.Select(static row => row.NodeId));
+    }
+
+    /// <summary>#2099: a reload whose rows are accepted reads the file
+    /// afresh, so it presents a commit that no refresh presented, and the
+    /// next write is admitted. The fail-safe sentence's Refresh is then
+    /// true.</summary>
+    [Fact]
+    public void AnAcceptedReloadAdmitsWritesAfterAnUnpresentedCommit()
+    {
+        var h = new Harness();
+        _ = h.LandUnindexed();
+        var loads = new CanvasLoadPipeline(h.Slot, h.Reads);
+        Assert.True(
+            loads.Deliver(loads.Request()!) == CanvasLoadOutcome.Accepted,
+            "premise: the reload's rows were accepted.");
+        h.Announced.Clear();
+
+        Assert.Equal(CanvasMutationAdmission.Admitted, h.Apply("color"));
+
+        Assert.Null(h.Slot.Current.CommittedUnpresented);
+        Assert.Equal(2, h.Writes.Applies);
+        Assert.Empty(h.Announced);
+    }
+
+    /// <summary>#2099, a guard: a reload that fails presents nothing, so the
+    /// commit stays unpresented and the funnel keeps its receipt.</summary>
+    [Fact]
+    public void AFailedReloadLeavesTheCommitUnpresented()
+    {
+        var h = new Harness();
+        CanvasMutationOperation landed = h.LandUnindexed();
+        h.Reads.ReadFault = new VaultException.Io("read failed");
+        var loads = new CanvasLoadPipeline(h.Slot, h.Reads);
+
+        Assert.True(
+            loads.Deliver(loads.Request()!) == CanvasLoadOutcome.Faulted,
+            "premise: the reload failed.");
+
+        Assert.Same(landed.Id, h.Slot.Current.CommittedUnpresented);
+        Assert.Same(landed, h.Funnel.UnpresentedReceiptForTests);
+    }
+
+    /// <summary>#2099, a guard: a reload that a newer one supersedes after
+    /// its reads installs nothing, so the commit stays unpresented.</summary>
+    [Fact]
+    public void ASupersededReloadLeavesTheCommitUnpresented()
+    {
+        var h = new Harness();
+        CanvasMutationOperation landed = h.LandUnindexed();
+        CanvasLoadPipeline loads = null!;
+        CanvasLoadRequest? newer = null;
+        var probe = new CanvasLoadProbeForTests
+        {
+            OnPoint = point =>
+            {
+                if (point == CanvasLoadPoint.Built && newer is null)
+                {
+                    newer = loads.Request();
+                }
+            },
+        };
+        loads = new CanvasLoadPipeline(h.Slot, h.Reads, probeForTests: probe);
+        CanvasLoadRequest older = loads.Request()!;
+
+        CanvasLoadOutcome delivered = loads.Deliver(older);
+
+        Assert.True(
+            delivered == CanvasLoadOutcome.Refused && newer is not null,
+            $"premise: a newer reload superseded this one after its reads; it ended {delivered}.");
+        Assert.Same(landed.Id, h.Slot.Current.CommittedUnpresented);
+        Assert.Same(landed, h.Funnel.UnpresentedReceiptForTests);
     }
 
     /// <summary>§G TG-3 (IG-50): an engine refusal that is neither a

@@ -51,19 +51,46 @@ public sealed class CanvasMutationTests : IDisposable
         _fixture.Dispose();
     }
 
-    private CanvasDocumentViewModel Open()
+    private CanvasDocumentViewModel Open(CanvasLoadProbeForTests? probe = null)
     {
         var document = new CanvasDocumentViewModel(
             _session,
             "board.canvas",
             new CanvasAnnouncer(_announced.Add, TimeSpan.FromMinutes(1)),
-            synchronousForTests: true);
+            synchronousForTests: true,
+            loadProbeForTests: probe);
         document.Load();
         return document;
     }
 
     private string DiskBytes() =>
         File.ReadAllText(Path.Combine(_fixture.Root, "board.canvas"));
+
+    private int NodesOnDisk() => JsonNode.Parse(DiskBytes())!["nodes"]!.AsArray().Count;
+
+    /// <summary>#2099: one mutation refresh, chosen by its count from 1,
+    /// fails after its read, as a refresh read that throws does; every
+    /// other refresh goes through.</summary>
+    private sealed class RefreshFault
+    {
+        internal RefreshFault(int failOn = 1) =>
+            Probe = new CanvasLoadProbeForTests
+            {
+                OnPoint = point =>
+                {
+                    if (point == CanvasLoadPoint.RefreshBuilt && ++Refreshes == failOn)
+                    {
+                        throw new VaultException.Io("the refresh read failed");
+                    }
+                },
+            };
+
+        internal CanvasLoadProbeForTests Probe { get; }
+
+        /// <summary>Every mutation refresh that reached its rows, the
+        /// failed one included.</summary>
+        internal int Refreshes { get; private set; }
+    }
 
     /// <summary>§E TE-11: the REAL verb - every per-verb undo fact
     /// now runs the funnel's checkout path end to end, so a regression
@@ -2261,6 +2288,175 @@ public sealed class CanvasMutationTests : IDisposable
                 && spoken.Text.Contains(CanvasPhrase.UndoChord));
         Undo(document);
         Assert.Equal(before, DiskBytes());
+    }
+
+    /// <summary>#2099: a Delete whose refresh fails once, after the write
+    /// landed, is presented by the next read of the canvas with the
+    /// Delete's own effect, and its confirmation is spoken, so the reader
+    /// knows the card is gone.</summary>
+    [Fact]
+    public void ADeleteWhoseRefreshFailsOnceSpeaksItsConfirmation()
+    {
+        var fault = new RefreshFault();
+        CanvasDocumentViewModel document = Open(fault.Probe);
+        document.SelectNode("a");
+        _announced.Clear();
+
+        document.CanvasDeleteSelection();
+        document.AnnouncerForTests.FlushForTests();
+
+        Assert.True(fault.Refreshes >= 1, "premise: the delete's refresh reached its rows and failed.");
+        Assert.False(DiskBytes().Contains("Alpha", StringComparison.Ordinal), "premise: the delete landed on disk.");
+        Assert.Contains(
+            _announced,
+            spoken => spoken.Text.StartsWith("Deleted ", StringComparison.Ordinal)
+                && spoken.Text.Contains(CanvasPhrase.UndoChord, StringComparison.Ordinal));
+        Assert.DoesNotContain(document.Outline, row => row.NodeId == "a");
+        Assert.Null(document.Selection.Selected);
+        Assert.Null(document.AppliedPublication!.CommittedUnpresented);
+        document.Shutdown();
+    }
+
+    /// <summary>#2099: a New Card whose refresh fails once is presented by
+    /// the next read, which holds the new card: the card is seated, its
+    /// confirmation is spoken, and its editor opens.</summary>
+    [Fact]
+    public void ANewCardWhoseRefreshFailsOnceSpeaksItsConfirmationAndOpensItsEditor()
+    {
+        var fault = new RefreshFault();
+        CanvasDocumentViewModel document = Open(fault.Probe);
+        document.SeatSelectionSilently("a");
+        var editors = new List<string>();
+        document.CreatedEditorRequested += (owner, nodeId) => editors.Add(nodeId);
+        int before = NodesOnDisk();
+        _announced.Clear();
+
+        document.CanvasNewCard();
+        document.AnnouncerForTests.FlushForTests();
+
+        Assert.True(fault.Refreshes >= 1, "premise: the new card's refresh reached its rows and failed.");
+        Assert.True(NodesOnDisk() == before + 1, "premise: the new card landed on disk.");
+        string created = Assert.Single(editors);
+        Assert.Equal(created, document.Selection.Selected);
+        Assert.Contains(
+            _announced, spoken => spoken.Text.StartsWith("Created text card", StringComparison.Ordinal));
+        Assert.Null(document.AppliedPublication!.CommittedUnpresented);
+        document.Shutdown();
+    }
+
+    /// <summary>#2099: after a Delete whose refresh fails once, the Delete's
+    /// confirmation is spoken once and one card goes. The first Delete is
+    /// presented by the next read and clears the selection, so a second one
+    /// pressed after it finds nothing selected.</summary>
+    [Fact]
+    public void TwoDeletesAfterARefreshThatFailsOnceSpeakOneConfirmationAndRemoveOneCard()
+    {
+        var fault = new RefreshFault();
+        CanvasDocumentViewModel document = Open(fault.Probe);
+        int before = NodesOnDisk();
+        document.SelectNode("a");
+        _announced.Clear();
+
+        document.CanvasDeleteSelection();
+        document.CanvasDeleteSelection();
+        document.AnnouncerForTests.FlushForTests();
+
+        Assert.True(fault.Refreshes >= 1, "premise: the first delete's refresh reached its rows and failed.");
+        Assert.Equal(before - 1, NodesOnDisk());
+        Assert.False(DiskBytes().Contains("Alpha", StringComparison.Ordinal));
+        Assert.Equal(
+            1, _announced.Count(spoken => spoken.Text.StartsWith("Deleted ", StringComparison.Ordinal)));
+        document.Shutdown();
+    }
+
+    /// <summary>#2099, the issue's fact on a real session: a commit whose
+    /// refresh misses every time (a card written by a created-card effect
+    /// whose preparation names no card) stays unpresented, and nothing is
+    /// spoken. Pressed again, the write is refused with the RefreshPending
+    /// sentence, so one card is on disk after the two presses, and the
+    /// refusal reloads the canvas. The reload presents the commit, and the
+    /// next write is admitted and lands on disk.</summary>
+    [Fact]
+    public void AWriteAfterACommitWhoseRefreshMissesIsRefusedThenAdmittedAfterTheReload()
+    {
+        CanvasDocumentViewModel document = Open();
+        int before = NodesOnDisk();
+        CanvasMutationOperation? first = null;
+        CanvasMutationAdmission Press()
+        {
+            var operation = new CanvasMutationOperation(
+                new CanvasOperationId("card without its id"),
+                document,
+                null,
+                document.AppliedPublication!.Loaded!,
+                CanvasMutationEffect.SelectCreated);
+            first ??= operation;
+            return document.Funnel.Apply(
+                operation,
+                _ => new CanvasAction(
+                    "create card",
+                    [
+                        new CanvasOp.CreateNode(
+                            SlateUniffiMethods.CanvasNewId(),
+                            new CanvasNodeContent.Text(string.Empty),
+                            4000,
+                            4000,
+                            100,
+                            100,
+                            null),
+                    ]),
+                "create card");
+        }
+        _announced.Clear();
+
+        Assert.Equal(CanvasMutationAdmission.Admitted, Press());
+        document.AnnouncerForTests.FlushForTests();
+
+        Assert.True(first!.CreatedId is null, "premise: the preparation named no created card.");
+        Assert.True(NodesOnDisk() == before + 1, "premise: the first press landed its card.");
+        Assert.True(
+            ReferenceEquals(first.Id, document.AppliedPublication!.CommittedUnpresented),
+            "premise: the commit's refresh and its recovery missed the card.");
+        Assert.Empty(_announced);
+
+        Assert.Equal(CanvasMutationAdmission.RecoveryPending, Press());
+        document.AnnouncerForTests.FlushForTests();
+
+        Assert.Equal(before + 1, NodesOnDisk());
+        Assert.Contains(
+            _announced,
+            spoken => spoken.Text.StartsWith("Your last change is saved but not shown yet.", StringComparison.Ordinal));
+        Assert.Null(document.AppliedPublication!.CommittedUnpresented);
+
+        Assert.True(document.CanvasCommitCardEdit("a", "Alpha rewritten"));
+
+        Assert.Contains("Alpha rewritten", DiskBytes());
+        document.Shutdown();
+    }
+
+    /// <summary>#2099: an undo whose refresh fails once is presented by the
+    /// next read, and the history sentence is spoken, so the reader knows
+    /// the undo was made.</summary>
+    [Fact]
+    public void AnUndoWhoseRefreshFailsOnceSpeaksTheHistorySentence()
+    {
+        var fault = new RefreshFault(failOn: 2);
+        CanvasDocumentViewModel document = Open(fault.Probe);
+        string before = DiskBytes();
+        document.CanvasNewCard();
+        Assert.True(
+            fault.Refreshes == 1 && document.AppliedPublication!.CommittedUnpresented is null,
+            "premise: the new card's own refresh presented it.");
+        _announced.Clear();
+
+        document.CanvasUndo();
+        document.AnnouncerForTests.FlushForTests();
+
+        Assert.True(fault.Refreshes >= 2, "premise: the undo's refresh reached its rows and failed.");
+        Assert.True(before == DiskBytes(), "premise: the undo landed on disk.");
+        Assert.Contains(_announced, spoken => spoken.Text.Contains("Undid", StringComparison.Ordinal));
+        Assert.Null(document.AppliedPublication!.CommittedUnpresented);
+        document.Shutdown();
     }
 
     /// <summary>§G2 TG2-5 (G2-10): Duplicate of the SELECTION — a copy with

@@ -18,6 +18,7 @@ internal sealed class CanvasFakeLoadSource : ICanvasLoadSource
     private ulong _next;
     private int _opens;
     private int _closes;
+    private int _outlineReads;
 
     internal string[] Rows { get; set; } = ["a", "b"];
 
@@ -31,9 +32,16 @@ internal sealed class CanvasFakeLoadSource : ICanvasLoadSource
 
     internal Exception? ReadFault { get; set; }
 
+    /// <summary>A fault for one outline read, chosen by the read's count
+    /// from 1; a null answer lets that read through.</summary>
+    internal Func<int, Exception?>? ReadFaultOn { get; set; }
+
     internal Exception? CloseFault { get; set; }
 
     internal int Opens => Volatile.Read(ref _opens);
+
+    /// <summary>Every outline read asked for, a faulted one included.</summary>
+    internal int OutlineReads => Volatile.Read(ref _outlineReads);
 
     internal int TotalCloses => Volatile.Read(ref _closes);
 
@@ -92,9 +100,15 @@ internal sealed class CanvasFakeLoadSource : ICanvasLoadSource
 
     public CanvasOutlineRow[] Outline(ulong handle)
     {
+        int read = Interlocked.Increment(ref _outlineReads);
         if (ReadFault is { } fault)
         {
             throw fault;
+        }
+
+        if (ReadFaultOn?.Invoke(read) is { } scripted)
+        {
+            throw scripted;
         }
 
         Record($"outline:{handle}");
