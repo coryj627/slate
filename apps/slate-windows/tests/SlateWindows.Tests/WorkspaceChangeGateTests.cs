@@ -140,9 +140,11 @@ public sealed class WorkspaceChangeGateTests
         var answers = new ConcurrentQueue<string>();
         string[] during = [];
         int said = -1;
+        string? historyDuring = "unread";
 
         rig.DuringARename(() =>
         {
+            historyDuring = workspace.History.Path;
             int before = rig.BusyCount();
             workspace.CommitRestoreAsVersion(
                 rig.OldestVersion, "a date", "h-copy.md", (ok, refusal) => answers.Enqueue($"restore as: {ok}, {refusal}"));
@@ -151,6 +153,9 @@ public sealed class WorkspaceChangeGateTests
             during = [.. answers];
             said = rig.BusyCount() - before;
         });
+        Assert.True(
+            historyDuring == "h.md",
+            $"premise: inside the change the history showed {historyDuring ?? "nothing"}, not h.md");
         Assert.True(
             PumpedDispatcher.PumpUntil(() => answers.Count == 2 && workspace.SavesIdle, TimeSpan.FromSeconds(30)),
             $"premise: the two answers never came ({string.Join("; ", answers)})");
@@ -193,9 +198,11 @@ public sealed class WorkspaceChangeGateTests
         };
         int said = -1;
         string asked = "unread";
+        bool baseShownDuring = false;
 
         rig.DuringARename(() =>
         {
+            baseShownDuring = workspace.ActiveBaseDocument is { State: BaseLoadState.Ready };
             int before = rig.BusyCount();
             workspace.BasesExportCsvCommand.Execute(null);
             workspace.BasesExportMarkdownCommand.Execute(null);
@@ -203,6 +210,7 @@ public sealed class WorkspaceChangeGateTests
             asked = $"scope asked {scopes}, path asked {picks}";
         });
 
+        Assert.True(baseShownDuring, "premise: inside the change the active tab showed no ready base");
         Assert.Equal("scope asked 0, path asked 0", asked);
         Assert.Equal(2, said);
 
@@ -251,9 +259,14 @@ public sealed class WorkspaceChangeGateTests
     /// <summary>Save to View inside a rename: refused inline with the wait
     /// line, as Save As Base is, and not said; the builder stays and the view
     /// is not written. After the rename the same save writes the view's
-    /// filter. The file is read once the base's own work has ended: a save
-    /// the gate let through writes on the base's worker, so a read with no
-    /// wait came first and found the file unchanged whatever the gate did.
+    /// filter. The refused save's file is read once the base's own work has
+    /// ended: a save the gate let through writes on the base's worker, so a
+    /// read with no wait came first and found the file unchanged whatever the
+    /// gate did. The second save's file is read once that save has said it
+    /// saved: the line comes in the write's own completion, after the write
+    /// and after the refusal is cleared. A read while the file changed met
+    /// the write's own handle on it, and one just after the write came before
+    /// the refusal was cleared.
     /// Red at the base, and with the gate taken out, on the file: the view's
     /// filter is written inside the change, and no refusal shows.</summary>
     [Fact]
@@ -277,15 +290,18 @@ public sealed class WorkspaceChangeGateTests
         string errorDuring = "unread";
         BaseQueryBuilderViewModel? sheetDuring = null;
         int said = -1;
+        bool baseShownDuring = false;
 
         rig.DuringARename(() =>
         {
+            baseShownDuring = ReferenceEquals(workspace.ActiveBaseDocument, document);
             int heard = rig.BusyCount();
             workspace.BuilderSaveToView();
             errorDuring = builder.SaveError;
             sheetDuring = workspace.BaseQueryBuilderSheet;
             said = rig.BusyCount() - heard;
         });
+        Assert.True(baseShownDuring, "premise: inside the change the active tab showed another base or none");
         Assert.True(
             PumpedDispatcher.PumpUntil(() => document.PendingWorkForTests == 0),
             "the base's work never ended, so its file cannot be read for the save yet");
@@ -295,11 +311,13 @@ public sealed class WorkspaceChangeGateTests
         Assert.Same(builder, sheetDuring);
         Assert.Equal(0, said);
 
+        int from = rig.Announced.Count;
         workspace.BuilderSaveToView();
         Assert.True(
-            PumpedDispatcher.PumpUntil(() => File.ReadAllText(notes).Contains("held", StringComparison.Ordinal)),
-            $"after the change Save to View wrote nothing: {builder.SaveError}");
+            PumpedDispatcher.PumpUntil(() => rig.Announced.Skip(from).OfType<A11yEvent.BasesBuilderSaved>().Any()),
+            $"after the change Save to View never said it saved: {builder.SaveError}");
         Assert.Equal(string.Empty, builder.SaveError);
+        Assert.Contains("held", File.ReadAllText(notes), StringComparison.Ordinal);
     });
 
     /// <summary>The Queries registry and the builder inside a rename: each
@@ -384,7 +402,8 @@ public sealed class WorkspaceChangeGateTests
     {
         using var rig = new Rig();
         WorkspaceViewModel workspace = rig.Workspace;
-        if (id is ChordTable.Ids.BasesExportCsv or ChordTable.Ids.BasesExportMarkdown)
+        bool export = id is ChordTable.Ids.BasesExportCsv or ChordTable.Ids.BasesExportMarkdown;
+        if (export)
         {
             rig.OpenTheBase();
         }
@@ -409,14 +428,17 @@ public sealed class WorkspaceChangeGateTests
         int from = rig.Announced.Count;
         bool openDuring = false;
         string openedDuring = "unread";
+        bool baseShownDuring = false;
 
         rig.DuringARename(() =>
         {
+            baseShownDuring = workspace.ActiveBaseDocument is { State: BaseLoadState.Ready };
             palette.Invoke(row);
             openDuring = palette.IsOpen;
             openedDuring = $"picker {workspace.TemplatePickerSheet is not null}, builder {workspace.BaseQueryBuilderSheet is not null}, asked {asked}";
         });
 
+        Assert.True(baseShownDuring || !export, "premise: inside the change the active tab showed no ready base for the export row");
         A11yEvent[] heard = [.. rig.Announced.Skip(from)];
         A11yEvent.PaletteCommandUnavailable refused = Assert.Single(heard.OfType<A11yEvent.PaletteCommandUnavailable>());
         Assert.Equal(Busy, SlateUniffiMethods.A11yRender(refused).Text);
@@ -441,7 +463,11 @@ public sealed class WorkspaceChangeGateTests
     /// vault that holds a.md (the note each fact renames), h.md saved
     /// twice, gone.md saved and then deleted, the template Plain, the base
     /// Notes.base and the saved query "All notes", so its palette, its command
-    /// table, its sidebar and its workspace are the app's.</summary>
+    /// table, its sidebar and its workspace are the app's. a.md is selected in
+    /// the Files sidebar once the vault opens: a selection opens its note in
+    /// the current tab, so a rename that selected a.md then would show it in
+    /// place of the note or the base a fact opened. Selected first, the
+    /// rename's own selection opens nothing.</summary>
     internal sealed class Rig : IDisposable
     {
         private readonly SynchronizationContext? _previous;
@@ -506,6 +532,7 @@ public sealed class WorkspaceChangeGateTests
                         && Lifecycle.Workspace is not null,
                     TimeSpan.FromSeconds(30)),
                 "the sidebar never settled");
+            Sidebar.SelectedNode = Assert.Single(Sidebar.RootNodes, node => node.Path == "a.md");
             PumpedDispatcher.Drain();
             Announced.Clear();
         }
@@ -548,7 +575,9 @@ public sealed class WorkspaceChangeGateTests
         }
 
         /// <summary>Renames a.md to a2.md and runs <paramref name="act"/>
-        /// inside the rename, before it commits.</summary>
+        /// inside the rename, before it commits. a.md is selected again only
+        /// when the selection has left it, since that selection opens it in
+        /// the current tab.</summary>
         public void DuringARename(Action act)
         {
             FilesSidebarViewModel sidebar = Sidebar;
@@ -560,7 +589,11 @@ public sealed class WorkspaceChangeGateTests
                 act();
             };
 
-            sidebar.SelectedNode = Assert.Single(sidebar.RootNodes, node => node.Path == "a.md");
+            if (sidebar.SelectedNode is not { Path: "a.md" })
+            {
+                sidebar.SelectedNode = Assert.Single(sidebar.RootNodes, node => node.Path == "a.md");
+            }
+
             sidebar.MutationName = "a2.md";
             Assert.True(sidebar.TryRenameSelected(), $"premise: the rename of a.md did not run: {sidebar.Status}");
             PumpedDispatcher.Drain();

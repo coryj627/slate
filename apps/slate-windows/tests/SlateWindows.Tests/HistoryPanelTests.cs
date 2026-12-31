@@ -1942,9 +1942,13 @@ public sealed class HistoryPanelTests : IDisposable
 
     /// <summary>Plan 47 CB-46, 46-51b (#2190): a second refused Enter in a Restore As row
     /// puts the keys on its refusal again when the refusal reads as the first did: the wait
-    /// line during a change, or the same taken path. The row keeps its path. Red at the base,
-    /// where an equal refusal staged nothing new, so the second press left the keys in the
-    /// box and the reader heard nothing.</summary>
+    /// line during a change, or the same taken path. The row keeps its path. Each press is a
+    /// finger's, with its own message times: posted keys carry the clock's, and two presses
+    /// posted at once put the first one's key-up and the second one's key-down in one step of
+    /// it, after a key-up where no press was made, which the held-Enter rule reads as NVDA
+    /// taking a hold over, so the second press did nothing. Red at the base, where an equal
+    /// refusal staged nothing new, so the second press left the keys in the box and the
+    /// reader heard nothing.</summary>
     [Theory]
     [InlineData("Wait for the current file operation to finish.")]
     [InlineData("A file already exists at note0 (restored).md. Choose a different name.")]
@@ -1960,6 +1964,7 @@ public sealed class HistoryPanelTests : IDisposable
         host.TakeTheKeysTo(host.FirstRestoreAsButton());
         host.FirstRestoreAsButton().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         string path = host.TheDestinationBox("HistoryRestoreAsRow").Text;
+        using var keys = new TimedKeys(host.Window);
         var landed = new List<string>();
 
         for (int press = 1; press <= 2; press++)
@@ -1968,8 +1973,11 @@ public sealed class HistoryPanelTests : IDisposable
             Assert.True(
                 box.Focus() && ReferenceEquals(box, Keyboard.FocusedElement),
                 $"premise: the box refused the keys before press {press} (they are on {Describe(Keyboard.FocusedElement)})");
-            HeldKeys.Down(host.Window, Key.Enter, held: false);
-            HeldKeys.Up(host.Window, Key.Enter);
+            // A finger's press: its key-up 120 ms after its key-down, and the next press a
+            // second after the last.
+            int at = (press - 1) * 1000;
+            keys.Down(at);
+            keys.Up(at + 120);
             PumpedDispatcher.Drain();
             IInputElement focused = Keyboard.FocusedElement;
             landed.Add(focused is TextBlock block && AutomationProperties.GetAutomationId(block) == "HistoryRestoreAsRowRefusal"
