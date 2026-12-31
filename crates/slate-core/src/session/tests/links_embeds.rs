@@ -195,6 +195,37 @@ fn backlinks_follow_the_reading_of_the_whole_note() {
     assert_eq!(sources, ["After.md", "In.md", "Over.md"]);
 }
 
+/// #2359 and #2361, through the index: a link in a table cell leads to its note,
+/// and a `[[` that was left open adds no link and takes none.
+#[test]
+fn an_escaped_bar_and_an_open_link_leave_no_unresolved_link() {
+    let (tmp, session) = make_vault(|p| {
+        p.write_file("Other.md", b"text").unwrap();
+        p.write_file(
+            "Table.md",
+            b"| a | b |\n| - | - |\n| [[Other\\|words]] | x |\n",
+        )
+        .unwrap();
+        p.write_file("Open.md", b"See [[a [[Other]] here.").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    let unresolved = session.list_unresolved_links(Paging::first(10)).unwrap();
+    assert!(unresolved.items.is_empty(), "{:?}", unresolved.items);
+    let page = session.backlinks("Other.md", Paging::first(10)).unwrap();
+    let mut sources: Vec<_> = page.items.iter().map(|b| b.source_path.as_str()).collect();
+    sources.sort_unstable();
+    assert_eq!(sources, ["Open.md", "Table.md"]);
+
+    session.rename_file("Other.md", "New.md").expect("rename");
+    let text = |name: &str| std::fs::read_to_string(tmp.path().join(name)).unwrap();
+    assert_eq!(
+        text("Table.md"),
+        "| a | b |\n| - | - |\n| [[New\\|words]] | x |\n"
+    );
+    assert_eq!(text("Open.md"), "See [[a [[New]] here.");
+}
+
 #[test]
 fn list_unresolved_links_surfaces_dangling_targets() {
     let (_tmp, session) = make_vault(|p| {
@@ -937,6 +968,36 @@ fn resolve_embed_block_takes_the_headings_id_and_the_last_real_one() {
                 None,
                 &CancelToken::new(),
             )
+            .unwrap();
+        match resolution {
+            crate::EmbedResolution::Block { text, .. } => assert_eq!(text, expected),
+            other => panic!("expected Block for {id}, got {other:?}"),
+        }
+    }
+}
+
+/// #2360: an item is shown with all that is under it, and nothing over it.
+#[test]
+fn resolve_embed_block_shows_a_nested_item_with_what_is_under_it() {
+    let (_tmp, session) = make_vault(|p| {
+        p.write_file(
+            "target.md",
+            b"- outer ^top\n  - inner ^mid\n    - under\n  - sibling\n- next\n",
+        )
+        .unwrap();
+        p.write_file("host.md", b"![[target#^mid]]\n").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    for (id, expected) in [
+        ("mid", "- inner ^mid\n    - under"),
+        (
+            "top",
+            "- outer ^top\n  - inner ^mid\n    - under\n  - sibling",
+        ),
+    ] {
+        let target = format!("target#^{id}");
+        let resolution = session
+            .resolve_embed("host.md", &target, None, &CancelToken::new())
             .unwrap();
         match resolution {
             crate::EmbedResolution::Block { text, .. } => assert_eq!(text, expected),

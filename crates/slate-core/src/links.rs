@@ -802,7 +802,7 @@ fn looks_external(url: &str) -> bool {
 /// that lies inside a link as a whole stays a formula in that link.
 ///
 /// A link with a place but no note (`[[#Part]]`) is no link to the index. Its
-/// range is given apart, unless a link begins in it.
+/// range is given apart.
 fn scan_wikilinks_and_formulas(
     source: &str,
     code_ranges: &[(usize, usize)],
@@ -824,18 +824,14 @@ fn scan_wikilinks_and_formulas(
             && !formulas.contains(i)
             && let Some((body_end, has_target)) = ahead.body_end(source, i + 2)
         {
-            let is_in_last = links_to_a_part.last().is_some_and(|last| i < last.1);
             if has_target && let Some(parsed) = try_parse_wikilink(source, bytes, i, body_end) {
-                if is_in_last {
-                    links_to_a_part.pop();
-                }
                 let span_end = parsed.span_end;
                 formulas.last_wikilink = (i, span_end);
                 links.push(parsed);
                 i = span_end;
                 continue;
             }
-            if !has_target && !is_in_last {
+            if !has_target {
                 links_to_a_part.push((i, body_end + 2));
             }
         }
@@ -943,7 +939,8 @@ pub(crate) fn is_escaped_at(bytes: &[u8], pos: usize) -> bool {
 #[derive(Default)]
 struct WikilinkLookahead {
     close: NextMatch,
-    line_end: NextMatch,
+    /// A line end or another `[[`: either ends an open link.
+    cut: NextMatch,
     pipe: NextMatch,
     hash: NextMatch,
 }
@@ -955,7 +952,9 @@ impl WikilinkLookahead {
     /// `None` when there's no `]]` before the next hard line break or
     /// end-of-source: unbalanced brackets are deliberately left as plain text
     /// rather than swallowing the rest of the file, which matches the way
-    /// Obsidian's renderer + index treat them. Also `None` for a link to
+    /// Obsidian's renderer + index treat them. `None` too when another `[[`
+    /// comes first, also after a `|`: whoever leaves a link open and types
+    /// `[[b]]` after it means the second one (#2361). Also `None` for a link to
     /// nothing, `[[]]` or `[[|text]]`. `body_start` must go up from call to
     /// call.
     fn body_end(&mut self, source: &str, body_start: usize) -> Option<(usize, bool)> {
@@ -964,10 +963,10 @@ impl WikilinkLookahead {
         let close = self
             .close
             .at_or_after(body_start, len, |&p| bytes[p..].starts_with(b"]]"))?;
-        let line_end = self
-            .line_end
-            .at_or_after(body_start, len, |&p| bytes[p] == b'\n');
-        if line_end.is_some_and(|at| at < close) {
+        let cut = self.cut.at_or_after(body_start, len, |&p| {
+            bytes[p] == b'\n' || bytes[p..].starts_with(b"[[")
+        });
+        if cut.is_some_and(|at| at < close) {
             return None;
         }
 
@@ -978,7 +977,8 @@ impl WikilinkLookahead {
             .pipe
             .at_or_after(body_start, len, |&p| bytes[p] == b'|')
             .map_or(close, |pipe| pipe.min(close));
-        let first = source[body_start..segment_end]
+        let (segment, _) = split_at_bar(&source[body_start..close], segment_end - body_start);
+        let first = segment
             .chars()
             .inspect(|_| add_steps(1))
             .find(|c| !c.is_whitespace())?;
@@ -1043,35 +1043,48 @@ pub(crate) fn parse_link_to_a_part(source: &str, start: usize, end: usize) -> Op
     })
 }
 
+/// The body of a wikilink before its bar, and the text after it.
+///
+/// The bar is the first `|`. In a table cell it has to be typed as `\|`, so a
+/// backslash right before it belongs to the bar, not to the target (#2359).
+/// That holds outside tables too, as in Obsidian, so that the scan needs no
+/// tables. A later `\|` is part of the text.
+fn split_body(body: &str) -> (&str, Option<&str>) {
+    split_at_bar(body, body.find('|').unwrap_or(body.len()))
+}
+
+/// [`split_body`] when the place of the bar is known: `bar` is the end of
+/// `body` if it has none.
+fn split_at_bar(body: &str, bar: usize) -> (&str, Option<&str>) {
+    let before = &body[..bar];
+    match body[bar..].strip_prefix('|') {
+        Some(text) => (before.strip_suffix('\\').unwrap_or(before), Some(text)),
+        None => (before, None),
+    }
+}
+
 /// The wikilink body's TARGET SEGMENT with its anchor still attached —
-/// everything before the first `|`, trimmed.
+/// everything before the bar, trimmed.
 ///
 /// [`split_wikilink_body`] returns the anchor-CUT target (what the
 /// resolver matches on); the reading pipeline additionally needs the
 /// authored anchor-attached form (`Note#Sec`) because that is what the
-/// activation router carries. Both come from one `|` split here so the
+/// activation router carries. Both come from [`split_body`] so the
 /// two forms can never disagree about where the alias starts (#967).
 pub(crate) fn wikilink_target_segment(body: &str) -> String {
-    match body.find('|') {
-        Some(idx) => body[..idx].trim().to_string(),
-        None => body.trim().to_string(),
-    }
+    split_body(body).0.trim().to_string()
 }
 
 /// Split a wikilink body (text between `[[` and `]]`) into
 /// `(target, display, anchor)`.
 ///
-/// Order of split: first `|` separates display from target; then `#`
+/// Order of split: [`split_body`] separates display from target; then `#`
 /// or `^` on the target side separates the anchor. Anchor `#`/`^` on
 /// the display side stays as literal display text.
 pub(crate) fn split_wikilink_body(body: &str) -> (String, Option<String>, Option<LinkAnchor>) {
-    let (target_segment, display) = match body.find('|') {
-        Some(idx) => (
-            body[..idx].trim().to_string(),
-            Some(body[idx + 1..].trim().to_string()),
-        ),
-        None => (body.trim().to_string(), None),
-    };
+    let (target_segment, display) = split_body(body);
+    let target_segment = target_segment.trim().to_string();
+    let display = display.map(|text| text.trim().to_string());
 
     // Heading-style anchor takes priority over block-ref because
     // Obsidian treats `[[note#heading^block]]` as a heading anchor
@@ -1167,6 +1180,10 @@ mod oracle {
             // Hard line break interrupts an open wikilink. This matches
             // the way Obsidian's renderer + index treat unclosed brackets.
             if bytes[i] == b'\n' {
+                return None;
+            }
+            // So does a second `[[` (#2361).
+            if bytes[i] == b'[' && bytes[i + 1] == b'[' {
                 return None;
             }
             if bytes[i] == b']' && bytes[i + 1] == b']' {
@@ -1455,6 +1472,79 @@ mod tests {
     fn empty_target_is_not_a_link() {
         let links = extract_links("here [[]] and [[ ]] should both vanish");
         assert!(links.is_empty(), "expected no links, got {:?}", links);
+    }
+
+    /// #2359: in a table cell the bar has to be typed as `\|`. As in Obsidian
+    /// 1.16.2, the backslash is no part of the target, in a table or not.
+    #[test]
+    fn a_backslash_before_the_bar_is_no_part_of_the_target() {
+        let heading = |text: &str| Some(LinkAnchor::Heading(text.to_string()));
+        let block = |text: &str| Some(LinkAnchor::Block(text.to_string()));
+        for (link, target, anchor, display) in [
+            (r"[[Other\|words]]", "Other", None, Some("words")),
+            (r"![[pic.png\|200]]", "pic.png", None, Some("200")),
+            (r"[[Other \| words ]]", "Other", None, Some("words")),
+            (
+                r"[[Other#Part\|words]]",
+                "Other",
+                heading("Part"),
+                Some("words"),
+            ),
+            (r"[[Other#^id\|words]]", "Other", block("id"), Some("words")),
+            (r"[[Other^id\|words]]", "Other", block("id"), Some("words")),
+            (r"[[Other\|]]", "Other", None, None),
+            // Only the first bar is a mark, and only one backslash is its own.
+            (r"[[Other\|a\|b]]", "Other", None, Some(r"a\|b")),
+            (r"[[Other|a\|b]]", "Other", None, Some(r"a\|b")),
+            (r"[[Other\\|words]]", r"Other\", None, Some("words")),
+        ] {
+            for source in [
+                format!("Para {link} here."),
+                format!("| a | b |\n| - | - |\n| {link} | x |\n"),
+            ] {
+                let links = extract_links(&source);
+                assert_eq!(links.len(), 1, "{source:?}");
+                let found = &links[0];
+                assert_eq!(found.target_raw, target, "{source:?}");
+                assert_eq!(found.anchor, anchor, "{source:?}");
+                assert_eq!(found.display_text.as_deref(), display, "{source:?}");
+                assert_eq!(&source[found.span_start..found.span_end], link);
+            }
+        }
+        // Nothing but the backslash is no target.
+        for source in [r"[[\|words]]", r"[[ \|words]]"] {
+            assert!(extract_links(source).is_empty(), "{source:?}");
+        }
+        assert_eq!(wikilink_target_segment(r"Other#Part\|words"), "Other#Part");
+    }
+
+    /// #2361: as in Obsidian 1.16.2, a `[[` that is left open takes nothing
+    /// from the link after it.
+    #[test]
+    fn a_second_opener_ends_the_first_link() {
+        for (source, expected) in [
+            ("See [[a [[b]] and [[c]].", vec!["[[b]]", "[[c]]"]),
+            ("See [[a\n[[b]] x", vec!["[[b]]"]),
+            ("See [[a#h [[b]] y.", vec!["[[b]]"]),
+            ("See [[a|x [[b]] y.", vec!["[[b]]"]),
+            ("See ![[a ![[b]] y.", vec!["![[b]]"]),
+            ("See [[a [[b [[c|d]] y.", vec!["[[c|d]]"]),
+            // Three brackets are one opener and a bracket.
+            ("See [[[b]] y.", vec!["[[[b]]"]),
+            ("See [[[[b]] y.", vec!["[[[b]]"]),
+            ("See [[a [b]] y.", vec!["[[a [b]]"]),
+            // One that opens nothing still ends the first.
+            (r"See [[a \[[b]] y.", vec![]),
+            ("See [[a `[[` b]] y.", vec![]),
+            ("See [[a [[]] y.", vec![]),
+        ] {
+            let links = extract_links(source);
+            let texts: Vec<_> = links
+                .iter()
+                .map(|link| &source[link.span_start..link.span_end])
+                .collect();
+            assert_eq!(texts, expected, "{source:?}");
+        }
     }
 
     // --- Markdown shapes ---
@@ -1780,7 +1870,7 @@ mod tests {
     /// Every short text after a `[[`, over the characters the scan looks at.
     #[test]
     fn wikilink_scan_matches_the_old_one_on_every_short_text() {
-        crate::forward_scan::for_each_text("[]|#^a \n", 6, |text| {
+        crate::forward_scan::for_each_text("[]|#^\\a \n", 6, |text| {
             let text = format!("[[{text}");
             assert_eq!(
                 scan_wikilinks(&text, &[]),
@@ -1793,8 +1883,8 @@ mod tests {
     #[test]
     fn wikilink_scan_matches_the_old_one_on_random_notes() {
         let part = prop::sample::select(vec![
-            "[", "[[", "[[", "]]", "]]", "]", "|", "#", "^", "#^", "!", "\\", "`", "```\n", "\n",
-            "\r\n", " ", "\u{a0}", "\u{3000}", "é", "Note",
+            "[", "[[", "[[", "]]", "]]", "]", "|", "\\|", "#", "^", "#^", "!", "\\", "`", "```\n",
+            "\n", "\r\n", " ", "\u{a0}", "\u{3000}", "é", "Note",
         ]);
         proptest!(|(parts in prop::collection::vec(part, 0..60))| {
             let text = parts.concat();
