@@ -1341,6 +1341,130 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 46-73: three faq callouts, the first two with
+    /// the same text.</summary>
+    private const string SpareCallouts =
+        "> [!faq]+ Note Blue\n> Shared body.\n\n"
+        + "> [!faq]+ Note Red\n> Shared body.\n\n"
+        + "> [!faq]+ Note Green\n> Green body.\n\n";
+
+    private const string SpareNote = "# Notes\n\nLine before.\n\n" + SpareCallouts + "Line after.\n";
+
+    /// <summary>Plan 47 CB-46 46-73: of old callouts equally close to a new
+    /// one, it takes one whose text is to spare, so a callout with no close
+    /// title can still take the old callout that holds its text. The reader
+    /// folds "Note Red" and "Note Green"; "Note Blue" and "Note Red" hold the
+    /// same text. In one visit to the editor the author replaces the three
+    /// with "Note Yellow", as close to all three old titles; "Green", close
+    /// only to "Note Green", with its text edited; and "Attic", close to
+    /// none, with the text Blue and Red share. "Note Yellow" takes "Note
+    /// Blue", "Green" keeps its fold, and "Attic" takes "Note Red" and its
+    /// fold by the text.</summary>
+    [Fact]
+    public void AnEquallyCloseCalloutTakesAnOldCalloutWhoseTextIsToSpare()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-text-to-spare", SpareNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Note Red");
+            Toggle(surface, "Note Green");
+            Assert.True(
+                !CalloutOf(surface, "Note Blue").Folded
+                    && CalloutOf(surface, "Note Red").Folded
+                    && CalloutOf(surface, "Note Green").Folded,
+                "premise: the reader folded Note Red and Note Green");
+
+            VisitTheEditor(harness, () => Rewrite(
+                harness,
+                SpareCallouts,
+                "> [!faq]+ Note Yellow\n> Yellow body.\n\n"
+                    + "> [!faq]+ Green\n> Green body, edited.\n\n"
+                    + "> [!faq]+ Attic\n> Shared body.\n\n",
+                refresh: false));
+            AssertFolds(
+                surface,
+                "the three replaced by Note Yellow, Green and Attic in one visit",
+                ("Note Yellow", "Yellow body.", false), ("Green", "Green body, edited.", true), ("Attic", "Shared body.", true));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: the text to spare is counted again each
+    /// time an old callout is taken. As above, the reader folds "Note Red"
+    /// and "Note Green", and "Note Blue" and "Note Red" hold the same text.
+    /// In one visit the author replaces the three with "Note Yellow" and
+    /// "Note Pink", each as close to all three old titles, and "Attic",
+    /// close to none, with the shared text. "Note Yellow" takes "Note Blue",
+    /// which leaves one old callout with the shared text, only enough for
+    /// "Attic"; so "Note Pink" takes "Note Green" and its fold, and "Attic"
+    /// takes "Note Red" and its fold. A count made once, before any old
+    /// callout is taken, would give "Note Pink" "Note Red" and leave "Attic"
+    /// none.</summary>
+    [Fact]
+    public void TheTextToSpareIsCountedAgainAsEachOldCalloutIsTaken()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-text-counted-again", SpareNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Note Red");
+            Toggle(surface, "Note Green");
+            Assert.True(
+                !CalloutOf(surface, "Note Blue").Folded
+                    && CalloutOf(surface, "Note Red").Folded
+                    && CalloutOf(surface, "Note Green").Folded,
+                "premise: the reader folded Note Red and Note Green");
+
+            VisitTheEditor(harness, () => Rewrite(
+                harness,
+                SpareCallouts,
+                "> [!faq]+ Note Yellow\n> Yellow body.\n\n"
+                    + "> [!faq]+ Note Pink\n> Pink body.\n\n"
+                    + "> [!faq]+ Attic\n> Shared body.\n\n",
+                refresh: false));
+            AssertFolds(
+                surface,
+                "the three replaced by Note Yellow, Note Pink and Attic in one visit",
+                ("Note Yellow", "Yellow body.", false), ("Note Pink", "Pink body.", true), ("Attic", "Shared body.", true));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: an equal text never takes a fold from a
+    /// close title. The reader folds Bravo; in one visit to the editor the
+    /// author retitles it "Bravo, revised" and edits its text, and adds Zulu
+    /// with Bravo's old text. Zulu's title is close to none and it needs
+    /// Bravo's text, so the close pair is not taken first, but it is still
+    /// taken before any callout pairs by its text: "Bravo, revised" keeps the
+    /// fold and Zulu opens at its marker.</summary>
+    [Fact]
+    public void ACloseTitleKeepsTheFoldOverACalloutThatHoldsTheOldText()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-close-over-text", WalkNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            AssertFolds(
+                surface,
+                "premise: the reader folded Bravo",
+                ("Alpha", "Alpha body.", false), ("Bravo", "Bravo body.", true), ("Charlie", "Charlie body.", false));
+
+            VisitTheEditor(harness, () =>
+            {
+                Rewrite(
+                    harness,
+                    "> [!faq]+ Bravo\n> Bravo body.",
+                    "> [!faq]+ Bravo, revised\n> Bravo body, edited.",
+                    refresh: false);
+                Rewrite(harness, "Line after.", "> [!faq]+ Zulu\n> Bravo body.\n\nLine after.", refresh: false);
+            });
+            AssertFolds(
+                surface,
+                "Bravo retitled with its text edited and Zulu added with its old text, in one visit",
+                ("Alpha", "Alpha body.", false), ("Bravo, revised", "Bravo body, edited.", true), ("Charlie", "Charlie body.", false), ("Zulu", "Bravo body.", false));
+        });
+    }
+
     /// <summary>Plan 47 CB-46 46-73, the owner's call on 2026-12-28: when no
     /// title left over is close to one last shown (Alpha and Bravo both
     /// retitled entirely in one visit to the editor), a callout left over
