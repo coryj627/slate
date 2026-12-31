@@ -19,7 +19,8 @@
 //! - Nothing begins in code, a formula, HTML, or the address or title of a
 //!   link.
 //! - A **wikilink**, an embed or a **citation** owns all of its text, also
-//!   the code in it, so `[[#Part]]` holds no tag.
+//!   the code in it, so `[[#Part]]` holds no tag. One that is still open at
+//!   the next `[[` is none: `[[a [[b]]` is text and a link to `b`.
 //! - A **citation** in brackets is in one block, and runs into no wikilink,
 //!   Markdown link or comment. If it would, only its `@key` is a citation.
 //! - Only a **Markdown link** can hold other items. It is none if it lies in
@@ -106,7 +107,8 @@ pub enum SyntaxKind {
     /// better one with the same name counts instead.
     BlockId {
         id: String,
-        /// The outermost paragraph, list item, quote or heading that it names.
+        /// What it names: the outermost paragraph, quote or heading that holds
+        /// it, or in a list the innermost item, with all that is under it.
         block: Range<usize>,
     },
 }
@@ -813,13 +815,8 @@ mod tests {
                     // Of a citation that would run into an item, the key stays.
                     ("citation", "comment" | "wikilink" | "embed" | "link") => ("citation", "@k"),
                     (_, "comment") => ("comment", "%%c%%"),
-                    // A wikilink ends at the next `]]`.
-                    ("wikilink", "wikilink" | "embed") => {
-                        ("wikilink", &note[..note.find("]]").unwrap() + 2])
-                    }
-                    ("embed", "wikilink" | "embed") => {
-                        ("embed", &note[..note.find("]]").unwrap() + 2])
-                    }
+                    // Of two wikilinks, the second counts (#2361).
+                    ("wikilink" | "embed", "wikilink" | "embed") => (inner, text),
                     // A citation ends at the next `]`.
                     ("citation", "citation") => ("citation", "[@k, a [@key]"),
                     _ => (outer, whole.as_str()),
@@ -1102,6 +1099,48 @@ mod tests {
         assert_eq!(
             link("[a\u{7f}b](u.md)").display_text.as_deref(),
             Some("a\u{7f}b")
+        );
+    }
+
+    /// #2359 and #2361, also for links with no note, which the index leaves out.
+    #[test]
+    fn a_link_to_a_part_takes_the_escaped_bar_and_the_last_opener() {
+        let tables = NoteDialect {
+            tables: true,
+            ..NoteDialect::default()
+        };
+        for note in [
+            "Para [[#Part\\|words]] here.",
+            "| a | b |\n| - | - |\n| [[#Part\\|words]] | x |\n",
+        ] {
+            for dialect in [NoteDialect::default(), tables] {
+                let found = note_syntax(note, 0, dialect);
+                assert_eq!(
+                    listed(note, &found),
+                    [("wikilink", "[[#Part\\|words]]")],
+                    "{note:?}"
+                );
+                let SyntaxKind::Wikilink(link) = &found.items[0].kind else {
+                    unreachable!()
+                };
+                assert_eq!(link.target_raw, "");
+                assert_eq!(link.anchor, Some(LinkAnchor::Heading("Part".into())));
+                assert_eq!(link.display_text.as_deref(), Some("words"));
+            }
+        }
+
+        let note = "See [[a [[#Part]] here.";
+        let found = read(note);
+        assert_eq!(listed(note, &found), [("wikilink", "[[#Part]]")]);
+        assert_eq!(found.items[0].range, 8..17);
+        // What was left open is text, so it can hold a tag.
+        check(
+            "See [[#a [[#b]] c.",
+            &[("tag", "#a"), ("wikilink", "[[#b]]")],
+        );
+        check(
+            "See [[a #t [[b]] c.",
+            &[("tag", "#t"), ("wikilink", "[[b]]")],
         );
     }
 
@@ -1625,6 +1664,16 @@ A <b title="![[N2]]">w</b> ![[N3]]"#,
                 |note| IndexSyntax::of(note).links,
             );
         }
+        // One more level for every item, up to 32.
+        assert_steady(
+            "ids of nested items",
+            20,
+            |units| {
+                let item = |n: usize| format!("{}- text ^id-{n:06}\n", "  ".repeat(n % 32));
+                (0..units * 32).map(item).collect()
+            },
+            read,
+        );
         assert_steady(
             "ids",
             400,

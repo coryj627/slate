@@ -360,7 +360,9 @@ fn pinned_target_text(
 /// Byte range of the TARGET segment within the link's span text.
 ///
 /// Wikilink span: `!?[[  target  (#|^)anchor? (|alias)? ]]` — the target
-/// runs from after `[[` to the first `#`, `^`, `|`, or `]]`. Whitespace
+/// runs from after `[[` to the first `#`, `^`, `|`, or `]]`. The backslash of
+/// a `\|` is not in `target_raw`, so it stays, and with it the table cell
+/// that the link is in (#2359). Whitespace
 /// padding belongs to the segment only if the resolver would see it;
 /// `target_raw` is the authored form, so locate it exactly and replace
 /// just those bytes (padding survives).
@@ -519,6 +521,25 @@ mod tests {
             apply_edits(text, &edits),
             "Body ![[deep/dir/a#Heading One|the alias]] tail.\n",
             "embed prefix, anchor, and alias preserved; only the target changed"
+        );
+    }
+
+    /// #2359: without its backslash, the bar would end the table cell.
+    #[test]
+    fn the_escaped_bar_of_a_link_in_a_table_survives_rewrite() {
+        let mapping = moved(&[("Other.md", "New.md"), ("pic.png", "img/new.png")]);
+        let text = "| a | b |\n| - | - |\n| [[Other\\|words]] | ![[pic.png\\|200]] |\n\
+                    | [[Other#Part\\|w]] | [[ Other \\| w ]] |\n";
+        let edits = plan(
+            "index.md",
+            text,
+            &mapping,
+            &["index.md", "New.md", "img/new.png"],
+        );
+        assert_eq!(
+            apply_edits(text, &edits),
+            "| a | b |\n| - | - |\n| [[New\\|words]] | ![[img/new.png\\|200]] |\n\
+             | [[New#Part\\|w]] | [[ New \\| w ]] |\n"
         );
     }
 

@@ -212,6 +212,8 @@ the last of two equal ids wins.
   between equal ids, and an id with no block no longer takes the name. An id
   on a heading names the heading alone, and no longer the paragraph above it.
   In a list item or a quote, the item or the quote stays the block.
+  (Changed on 2026-12-31, #2360: in a list, the innermost item that holds the
+  id, with all that is under it.)
 - Obsidian takes an id only at the end of its text. Slate also finds one in the
   middle (`See ^id for more.`). It still does, so that no embed breaks, but
   such an id never wins over one at the end.
@@ -461,6 +463,14 @@ Stylus's specs 1, 5 and 6, and the first parts of 3, 7 and 10, do not wait.
 - #2155, the WebAssembly lane: on `main` since PR #2334. #2299 and #2298 stood
   here too and are done since (§4).
 - `[[#Part]]` as a working link in Slate's own reading view.
+- Changed after this plan, on 2026-12-31, each as Obsidian 1.16.2 does it. The
+  owner decided the last two:
+  - The backslash of `\|` is no part of a wikilink's target, in a table or not
+    (#2359).
+  - An id on a nested list item names that item. The block of an item takes in
+    all that is under it. In a quote, the outermost quote stays the block
+    (#2360).
+  - A second `[[` ends a wikilink that is still open, also after a `|` (#2361).
 - Places where Obsidian and Slate still differ, found on the way:
   - A tag in a comment is listed by Obsidian, not by Slate.
   - Obsidian takes no tag right after punctuation, as in `(#a)`, `"#a"` or

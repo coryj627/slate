@@ -28,10 +28,21 @@
 //!
 //! `paragraph` / `list_item` / `blockquote` / `heading`. Classified via
 //! `pulldown-cmark`'s offset iterator. A heading's block is the heading
-//! alone, not the text under it. In a list item or a blockquote, the item
-//! or the quote is the block. List items + blockquotes get
-//! the same anchor handling as paragraphs — the resolver re-applies
-//! the bullet / quote prefix when it renders the embed.
+//! alone, not the text under it.
+//!
+//! ## Blocks in blocks
+//!
+//! As in Obsidian 1.16.2 (#2360), the outermost block owns the id:
+//!
+//! - In a quote or a callout, that is the outermost quote, also for an id on a
+//!   quote or a list item inside it.
+//! - In a list, it is not the outermost item but the **innermost** one that
+//!   holds the id. A paragraph, heading or quote in an item gives the item.
+//!
+//! The block of a list item is the whole item, with the items and paragraphs
+//! under it. In a quote or a paragraph, the block ends with the line of the id.
+//! The bytes are those of the note, so the lines under a nested item keep
+//! their indentation.
 //!
 //! ## What's NOT a block anchor
 //!
@@ -125,10 +136,15 @@ pub fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
     let body_line = LineTracker::new(source).line_at(body_offset) - 1;
 
     let excluded = crate::note_syntax::IndexSyntax::of(body).where_no_id_is;
-    let mut preview = Preview::default();
+    // By the start of the block: ids of an outer and an inner item can take
+    // turns.
+    let mut previews: HashMap<usize, Preview> = HashMap::new();
     let anchors = anchors(body, &excluded, Options::empty());
     let out = anchors.into_iter().enumerate().map(|(ordinal, anchor)| {
         let block = anchor.block;
+        let preview = previews
+            .entry(block.byte_start)
+            .or_insert_with(|| Preview::at(block.byte_start));
         BlockAnchor {
             ordinal: ordinal as u32,
             block_id: anchor.id.to_string(),
@@ -137,7 +153,7 @@ pub fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
             line_end: body_line + anchor.line_end,
             byte_start: (body_offset + block.byte_start) as u32,
             byte_end: (body_offset + anchor.byte_end) as u32,
-            text_preview: preview.of(body, block.byte_start, anchor.byte_end),
+            text_preview: preview.up_to(body, anchor.byte_end),
         }
     });
     out.collect()
@@ -154,16 +170,17 @@ pub(crate) fn anchors<'a>(
     if !might_contain_anchor(body) {
         return Vec::new();
     }
-    // The parse tells the outermost block that holds each anchor, and where
-    // each run of text ends.
+    // The parse tells the block that owns each anchor, and where each run of
+    // text ends.
     let BlockScan {
         blocks,
+        parts,
         text_ends,
         html,
     } = scan_blocks(body, more);
     let excluded = crate::links::join_ranges([excluded, &html]);
     let mut lines = LineCursor::new(body);
-    let mut owners = OwnerCursor::new(&blocks);
+    let mut owners = OwnerCursor::new(&parts);
     let mut ends = TextEnds { ahead: &text_ends };
 
     // Every id that has a block: enclosing it, or right above it if the id
@@ -172,19 +189,20 @@ pub(crate) fn anchors<'a>(
     let mut chosen: HashMap<&str, usize> = HashMap::new();
     for (anchor_byte, id) in find_anchor_candidates(body, &excluded) {
         let line = lines.line_at(anchor_byte);
-        let Some(block) = owners.owner_of(anchor_byte, line) else {
+        let Some(owner) = owners.owner_of(anchor_byte, line) else {
             continue;
         };
+        let block = blocks[owner];
         // The bounds take in the rest of the anchor's line, so that the
-        // resolver's byte slice includes the `^id`, and the whole of a
-        // heading, so that it stays one.
+        // resolver's byte slice includes the `^id`, the whole of a heading, so
+        // that it stays one, and the whole of a list item.
         let (byte_end, line_end) = (line.end, line.number).max(block.at_least_to);
         let ends_its_text = ends.has(anchor_byte + 1 + id.len());
         let this = found.len();
         found.push(FoundAnchor {
             at: anchor_byte,
             id,
-            block: *block,
+            block,
             byte_end,
             line_end,
             ends_its_text,
@@ -223,17 +241,28 @@ pub(crate) struct BlockRange {
     /// 1-based line number of `byte_start`.
     line_start: u32,
     pub(crate) byte_start: usize,
-    byte_end: usize,
-    /// For a heading, its end without the line end, and that line's number:
-    /// an underlined heading goes on after the line with the id. Zero for the
-    /// other kinds.
+    /// For a heading or a list item, its end without the space after it, and
+    /// that line's number: an underlined heading goes on after the line with
+    /// the id, and so do the items under an item. Zero for the other kinds.
     at_least_to: (usize, u32),
+}
+
+/// A piece of the body that one block owns. An item with items in it has a
+/// piece before, between and after them.
+struct Part {
+    start: usize,
+    end: usize,
+    /// The index of the block.
+    owner: usize,
 }
 
 /// What one parse of a body tells about its blocks.
 struct BlockScan {
-    /// The outermost blocks that can own an anchor.
+    /// The blocks that can own an anchor: the outermost ones, and the items in
+    /// an outermost item.
     blocks: Vec<BlockRange>,
+    /// What each of them owns, in order. No part is empty.
+    parts: Vec<Part>,
     /// Where each run of text ends, without the space after it. A run is what
     /// one paragraph, heading or list item says up to the next block.
     text_ends: Vec<usize>,
@@ -241,13 +270,16 @@ struct BlockScan {
 }
 
 fn scan_blocks(body: &str, more: Options) -> BlockScan {
-    // Track only the OUTERMOST block of each kind so a paragraph
-    // nested in a list item doesn't show up as both kinds. The
-    // outer kind (list_item) wins because it's what the user
-    // typically means when they say "embed this".
+    // A paragraph in a list item or a quote is no block of its own: "embed
+    // this" means the item or the quote. An item in an item is one, unless
+    // both are in a quote.
     let mut depth: i32 = 0;
-    let mut current: Option<(BlockKind, usize)> = None;
+    // The owners that are open, outermost first. More than one only if all
+    // are list items.
+    let mut open: Vec<usize> = Vec::new();
     let mut blocks: Vec<BlockRange> = Vec::new();
+    let mut parts = Parts::default();
+    let mut ends = TrimmedEnds::default();
     let mut text_ends = Vec::new();
     let mut html = Vec::new();
     let mut run: Option<(usize, usize)> = None;
@@ -272,43 +304,106 @@ fn scan_blocks(body: &str, more: Options) -> BlockScan {
             }
             _ => None,
         };
+        let is_in_item = open
+            .last()
+            .is_some_and(|&owner| blocks[owner].kind == BlockKind::ListItem);
         if let Some(kind) = opens {
-            if depth == 0 {
-                current = Some((kind, range.start));
+            if depth == 0 || is_in_item && kind == BlockKind::ListItem {
+                let start = match kind {
+                    BlockKind::ListItem => marker_at(body, range.start),
+                    _ => range.start,
+                };
+                parts.end_at(start, open.last());
+                open.push(blocks.len());
+                blocks.push(BlockRange {
+                    kind,
+                    line_start: lines.line_at(start),
+                    byte_start: start,
+                    at_least_to: (0, 0),
+                });
             }
             depth += 1;
         }
-        if matches!(
-            event,
-            Event::End(
-                TagEnd::Paragraph | TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::Heading(_)
-            )
-        ) {
+        if let Event::End(
+            tag @ (TagEnd::Paragraph | TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::Heading(_)),
+        ) = event
+        {
             depth -= 1;
-            if depth == 0
-                && let Some((kind, start)) = current.take()
-            {
-                let line_start = lines.line_at(start);
-                let at_least_to = if kind == BlockKind::Heading {
-                    let end = start + body[start..range.end].trim_end().len();
-                    (end, lines.line_at(end))
-                } else {
-                    (0, 0)
-                };
-                blocks.push(BlockRange {
-                    kind,
-                    line_start,
-                    byte_start: start,
-                    byte_end: range.end,
-                    at_least_to,
-                });
+            if depth == 0 || is_in_item && tag == TagEnd::Item {
+                parts.end_at(range.end, open.last());
+                if let Some(block) = open.pop().map(|owner| &mut blocks[owner])
+                    && matches!(block.kind, BlockKind::Heading | BlockKind::ListItem)
+                {
+                    let end = ends.of(body, block.byte_start, range.end);
+                    block.at_least_to = (end, lines.line_at(end));
+                }
             }
         }
     }
     BlockScan {
         blocks,
+        parts: parts.list,
         text_ends,
         html,
+    }
+}
+
+/// The place of the marker (`-`, `1.`) of the list item that the parser starts
+/// at `start`. That can be before the marker: the parser counts the indentation
+/// in columns, so after a tab it can be the line end before the item, or the `>`
+/// of a quote around it.
+fn marker_at(body: &str, start: usize) -> usize {
+    let before = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'>');
+    start
+        + body.as_bytes()[start..]
+            .iter()
+            .take_while(|b| before(b))
+            .count()
+}
+
+/// Cuts the body into [`Part`]s, from one end to the next.
+#[derive(Default)]
+struct Parts {
+    list: Vec<Part>,
+    /// Where the last part ended.
+    from: usize,
+}
+
+impl Parts {
+    /// End a part at `end`, which must never go down between calls. Text
+    /// without an `owner` makes none.
+    fn end_at(&mut self, end: usize, owner: Option<&usize>) {
+        let start = std::mem::replace(&mut self.from, end);
+        if let Some(&owner) = owner
+            && start < end
+        {
+            self.list.push(Part { start, end, owner });
+        }
+    }
+}
+
+/// The ends of blocks without the space after them. Items that end together
+/// share that space, and it is read once for all of them.
+#[derive(Default)]
+struct TrimmedEnds {
+    /// The last end asked for.
+    end: usize,
+    /// The same without the space before it.
+    trimmed: usize,
+}
+
+impl TrimmedEnds {
+    /// Where `body[start..end]` ends without the space after it. `end` must
+    /// never go down between calls.
+    fn of(&mut self, body: &str, start: usize, end: usize) -> usize {
+        let new = self.end.clamp(start, end);
+        let text = body[new..end].trim_end().len();
+        add_steps(end - new - text + 1);
+        if text > 0 || new == start {
+            self.trimmed = new + text;
+        }
+        self.end = end;
+        self.trimmed
     }
 }
 
@@ -354,40 +449,39 @@ impl TextEnds<'_> {
     }
 }
 
-/// Finds the block that owns each anchor. The blocks are outermost blocks in
-/// document order, so they are sorted and disjoint, and the anchors are asked
-/// for in order: each block is passed once (#2323).
+/// Finds the block that owns each anchor. The parts are sorted and disjoint,
+/// and the anchors are asked for in order: each part is passed once (#2323).
 struct OwnerCursor<'a> {
-    blocks: &'a [BlockRange],
-    /// How many blocks end at or before the last anchor.
+    parts: &'a [Part],
+    /// How many parts end at or before the last anchor.
     before_anchor: usize,
-    /// How many blocks end at or before the last anchor's line starts.
+    /// How many parts end at or before the last anchor's line starts.
     before_line: usize,
 }
 
 impl<'a> OwnerCursor<'a> {
-    fn new(blocks: &'a [BlockRange]) -> Self {
-        debug_assert!(blocks.windows(2).all(|w| w[0].byte_end <= w[1].byte_start));
+    fn new(parts: &'a [Part]) -> Self {
+        debug_assert!(parts.windows(2).all(|w| w[0].end <= w[1].start));
         Self {
-            blocks,
+            parts,
             before_anchor: 0,
             before_line: 0,
         }
     }
 
-    /// Two cases:
+    /// The index of the block. Two cases:
     ///   - The anchor sits inside a block's range → trailing anchor.
     ///   - The anchor sits on a line immediately following a block's
     ///     end → standalone anchor.
     ///
     /// `line` is the anchor's line. `anchor_byte` must go up from call to call.
-    fn owner_of(&mut self, anchor_byte: usize, line: &Line) -> Option<&'a BlockRange> {
+    fn owner_of(&mut self, anchor_byte: usize, line: &Line) -> Option<usize> {
         // Trailing-anchor case.
-        pass_blocks(self.blocks, &mut self.before_anchor, anchor_byte);
-        if let Some(inner) = self.blocks.get(self.before_anchor)
-            && inner.byte_start <= anchor_byte
+        pass_parts(self.parts, &mut self.before_anchor, anchor_byte);
+        if let Some(part) = self.parts.get(self.before_anchor)
+            && part.start <= anchor_byte
         {
-            return Some(inner);
+            return Some(part.owner);
         }
 
         // Standalone-anchor case: the anchor is on its own line; the
@@ -397,17 +491,18 @@ impl<'a> OwnerCursor<'a> {
         // line above, accommodating the trailing `\n` between the
         // block's end and the anchor line).
         let preceding_line_end = line.start.checked_sub(1)?; // the `\n` byte itself
-        pass_blocks(self.blocks, &mut self.before_line, line.start);
-        self.blocks[..self.before_line]
+        pass_parts(self.parts, &mut self.before_line, line.start);
+        self.parts[..self.before_line]
             .last()
-            .filter(|b| b.byte_end >= preceding_line_end)
+            .filter(|part| part.end >= preceding_line_end)
+            .map(|part| part.owner)
     }
 }
 
-/// Move `passed` over the blocks that end at or before `byte`.
-fn pass_blocks(blocks: &[BlockRange], passed: &mut usize, byte: usize) {
+/// Move `passed` over the parts that end at or before `byte`.
+fn pass_parts(parts: &[Part], passed: &mut usize, byte: usize) {
     add_steps(1);
-    while blocks.get(*passed).is_some_and(|b| b.byte_end <= byte) {
+    while parts.get(*passed).is_some_and(|part| part.end <= byte) {
         add_steps(1);
         *passed += 1;
     }
@@ -540,7 +635,6 @@ fn line_end(bytes: &[u8], start: usize) -> usize {
 /// where the last one stopped, so a block is read once at most.
 #[derive(Default)]
 struct Preview {
-    block_start: usize,
     read_to: usize,
     text: String,
     chars: usize,
@@ -552,16 +646,17 @@ struct Preview {
 impl Preview {
     const CAP: usize = 120;
 
-    /// The preview of `source[start..end]`. For one block, `end` must never go
-    /// down between calls.
-    fn of(&mut self, source: &str, start: usize, end: usize) -> String {
-        if self.block_start != start {
-            *self = Self {
-                block_start: start,
-                read_to: start,
-                ..Self::default()
-            };
+    /// The preview of a block that starts at `start`, with nothing read yet.
+    fn at(start: usize) -> Self {
+        Self {
+            read_to: start,
+            ..Self::default()
         }
+    }
+
+    /// The preview of the block up to `end`, which must never go down between
+    /// calls.
+    fn up_to(&mut self, source: &str, end: usize) -> String {
         if !self.cut {
             for c in source[self.read_to..end].chars() {
                 add_steps(1);
@@ -598,20 +693,59 @@ impl Preview {
 /// be found.
 #[cfg(test)]
 mod oracle {
-    use super::{BlockAnchor, BlockRange, BlockScan, Options, is_id_byte, scan_blocks};
+    use super::{BlockAnchor, BlockKind, BlockScan, Options, is_id_byte, scan_blocks};
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    #[derive(Clone, Copy)]
+    struct Block {
+        kind: BlockKind,
+        start: usize,
+        end: usize,
+    }
+
+    /// Every block of the body, also those in others, in order.
+    fn all_blocks(body: &str) -> Vec<Block> {
+        let events = Parser::new_ext(body, Options::empty()).into_offset_iter();
+        let blocks = events.filter_map(|(event, range)| {
+            let kind = match event {
+                Event::Start(Tag::Paragraph) => BlockKind::Paragraph,
+                Event::Start(Tag::Item) => BlockKind::ListItem,
+                Event::Start(Tag::BlockQuote(_)) => BlockKind::BlockQuote,
+                Event::Start(Tag::Heading { .. }) => BlockKind::Heading,
+                _ => return None,
+            };
+            let (mut start, end) = (range.start, range.end);
+            while kind == BlockKind::ListItem && b"\n\r\t >".contains(&body.as_bytes()[start]) {
+                start += 1;
+            }
+            Some(Block { kind, start, end })
+        });
+        blocks.collect()
+    }
+
+    /// The outermost block that holds `at`, or if that is a list item, the
+    /// innermost item.
+    fn owner_at(blocks: &[Block], at: usize) -> Option<Block> {
+        let holding = || blocks.iter().filter(|b| b.start <= at && at < b.end);
+        let outermost = holding().next()?;
+        let is_item = |b: &&Block| b.kind == BlockKind::ListItem;
+        match outermost.kind {
+            BlockKind::ListItem => holding().rfind(is_item).copied(),
+            _ => Some(*outermost),
+        }
+    }
 
     pub(super) fn extract_blocks(source: &str) -> Vec<BlockAnchor> {
         let body = crate::frontmatter::body_after_frontmatter(source);
         let offset = source.len() - body.len();
         let BlockScan {
-            blocks,
-            text_ends,
-            html,
+            text_ends, html, ..
         } = scan_blocks(body, Options::empty());
+        let blocks = all_blocks(body);
         let literal = crate::links::BodyLinks::of(body).literal_ranges();
         let excluded = crate::links::join_ranges([&literal, &html]);
         // In document order, each with its block if it has one.
-        let anchors: Vec<(usize, String, BlockRange)> = find_anchor_candidates(body, &excluded)
+        let anchors: Vec<(usize, String, Block)> = find_anchor_candidates(body, &excluded)
             .into_iter()
             .filter_map(|(at, id)| {
                 let block = find_owning_block(&blocks, body, at)?;
@@ -634,7 +768,7 @@ mod oracle {
             if winner.0 != *at {
                 continue;
             }
-            let (start, end) = (offset + block.byte_start, offset + block.byte_end);
+            let (start, end) = (offset + block.start, offset + block.end);
             let (line_start, line_end) = line_range(source, start, end);
             out.push(BlockAnchor {
                 ordinal: out.len() as u32,
@@ -650,23 +784,21 @@ mod oracle {
         out
     }
 
-    fn find_owning_block(
-        blocks: &[BlockRange],
-        source: &str,
-        anchor_byte: usize,
-    ) -> Option<BlockRange> {
-        // Trailing-anchor case: linear scan; the per-file block count
-        // is small enough not to need a btree.
-        if let Some(inner) = blocks
-            .iter()
-            .find(|b| anchor_byte >= b.byte_start && anchor_byte < b.byte_end)
-        {
-            // Extend the block to include the rest of the line so the
-            // anchor's text falls inside the returned bounds — the
-            // resolver's byte slice should include the `^id`.
-            let mut extended = *inner;
-            extended.byte_end = end_of_line(source, anchor_byte).max(inner.at_least_to.0);
-            return Some(extended);
+    fn find_owning_block(blocks: &[Block], source: &str, anchor_byte: usize) -> Option<Block> {
+        // To the end of the anchor's line, and a heading or an item to its own
+        // end.
+        let with_the_line = |block: Block| {
+            let is_whole = matches!(block.kind, BlockKind::Heading | BlockKind::ListItem);
+            let own_end = match is_whole {
+                true => block.start + source[block.start..block.end].trim_end().len(),
+                false => 0,
+            };
+            let end = end_of_line(source, anchor_byte).max(own_end);
+            Block { end, ..block }
+        };
+        // Trailing-anchor case.
+        if let Some(owner) = owner_at(blocks, anchor_byte) {
+            return Some(with_the_line(owner));
         }
 
         // Standalone-anchor case: the anchor is on its own line; the
@@ -683,12 +815,9 @@ mod oracle {
         blocks
             .iter()
             .rev()
-            .find(|b| b.byte_end <= anchor_line_start && b.byte_end >= preceding_line_end)
-            .map(|b| {
-                let mut extended = *b;
-                extended.byte_end = end_of_line(source, anchor_byte);
-                extended
-            })
+            .find(|b| b.end <= anchor_line_start && b.end >= preceding_line_end)
+            .and_then(|b| owner_at(blocks, b.end - 1))
+            .map(with_the_line)
     }
 
     fn find_anchor_candidates(source: &str, excluded: &[(usize, usize)]) -> Vec<(usize, String)> {
@@ -943,6 +1072,22 @@ mod tests {
                 N,
             ),
             ("one id again and again", ids(&|_| "word ^i\n\n".into()), 1),
+            (
+                "a long run of spaces in an outer item that goes on",
+                format!(
+                    "- word{}^first\n\n{}",
+                    " ".repeat(100_000),
+                    (0..50)
+                        .map(|n| format!("  - in ^a{n}\n\n  out ^b{n}\n\n"))
+                        .collect::<String>()
+                ),
+                101,
+            ),
+            (
+                "items that end together, before a long run of lines",
+                format!("{}w ^i{}", "- ".repeat(50), "\n".repeat(100_000)),
+                1,
+            ),
             ("formulas", ids(&|n| format!("$x ^no y$ w ^i{n}\n\n")), N),
             (
                 "between code blocks",
@@ -960,16 +1105,19 @@ mod tests {
     /// for every id.
     #[test]
     fn block_scan_takes_the_same_steps_for_each_byte() {
-        let notes: [(&str, &str); 3] = [
+        let notes: [(&str, &str); 4] = [
             ("code, links and ids", "```\nx\n```\n\n`x` [[a]] ^N\n\n"),
             ("ids on their own line", "word\n^N\n\n"),
             ("ids in one paragraph", "word ^N\n"),
+            (
+                "an outer item goes on after each inner one",
+                "  - in ^aN\n\n  out ^bN\n\n",
+            ),
         ];
         for (name, unit) in notes {
             let note = |n: usize| {
-                (0..n)
-                    .map(|i| unit.replace('N', &format!("{i:05}")))
-                    .collect()
+                let units = (0..n).map(|i| unit.replace('N', &format!("{i:05}")));
+                format!("- item\n\n{}", units.collect::<String>())
             };
             assert_steady(name, 500, note, extract_blocks);
         }
@@ -984,6 +1132,22 @@ mod tests {
                 oracle::extract_blocks(text),
                 "{text:?}"
             );
+        });
+    }
+
+    /// The same in a list, with tabs. The block of an item begins with a marker.
+    #[test]
+    fn block_scan_matches_the_old_one_in_every_short_list() {
+        crate::forward_scan::for_each_text("a\n\t->1", 6, |text| {
+            for text in [format!("- a\n{text}- b ^i"), format!("- a\n{text}. b ^i")] {
+                let found = extract_blocks(&text);
+                assert_eq!(found, oracle::extract_blocks(&text), "{text:?}");
+                for block in found.iter().filter(|b| b.kind == BlockKind::ListItem) {
+                    let item = &text[block.byte_start as usize..];
+                    let marker = item.trim_start_matches(|c: char| c.is_ascii_digit());
+                    assert!(marker.starts_with(['-', '.']), "{text:?} {block:?}");
+                }
+            }
         });
     }
 
@@ -1012,6 +1176,8 @@ mod tests {
             "\r\n\r\n",
             "- ",
             "  - ",
+            "\n\t- ",
+            "\n\t\t- ",
             "1. ",
             "> ",
             "# ",
@@ -1082,6 +1248,118 @@ mod tests {
             extract_blocks("> # T ^hid\n")[0].kind,
             BlockKind::BlockQuote
         );
+    }
+
+    /// #2360. As in Obsidian 1.16.2: in a list, the innermost item owns the id,
+    /// with all that is under it. In a quote, the outermost quote does.
+    #[test]
+    fn an_id_on_a_nested_item_is_that_items() {
+        use BlockKind::{BlockQuote, ListItem};
+        for (source, id, kind, text) in [
+            (
+                "- outer\n  - inner ^i\n- next\n",
+                "i",
+                ListItem,
+                "- inner ^i",
+            ),
+            (
+                "- outer\n  - inner\n    - deep ^i\n",
+                "i",
+                ListItem,
+                "- deep ^i",
+            ),
+            (
+                "1. outer\n   1. inner ^i\n   2. sib\n",
+                "i",
+                ListItem,
+                "1. inner ^i",
+            ),
+            (
+                "- outer\n  - inner ^i\n    - under\n      - deep\n  - sib\n",
+                "i",
+                ListItem,
+                "- inner ^i\n    - under\n      - deep",
+            ),
+            // The items under an outer item are part of it.
+            (
+                "- outer ^i\n  - child\n- next\n",
+                "i",
+                ListItem,
+                "- outer ^i\n  - child",
+            ),
+            (
+                "- outer ^i\n\n  second\n\n  - kid\n\n\n- next\n",
+                "i",
+                ListItem,
+                "- outer ^i\n\n  second\n\n  - kid",
+            ),
+            // After an inner item, the outer one goes on.
+            (
+                "- outer\n  - inner\n\n  second ^i\n- next\n",
+                "i",
+                ListItem,
+                "- outer\n  - inner\n\n  second ^i",
+            ),
+            // On its own line, the id still belongs to the item above it.
+            ("- one\n- two\n^i\n", "i", ListItem, "- two\n^i"),
+            (
+                "- outer\n  - inner\n    ^i\n- next\n",
+                "i",
+                ListItem,
+                "- inner\n    ^i",
+            ),
+            // A paragraph, heading or quote in an item gives the item.
+            (
+                "- item\n\n  second ^i\n- next\n",
+                "i",
+                ListItem,
+                "- item\n\n  second ^i",
+            ),
+            (
+                "- item\n  > quote ^i\n- next\n",
+                "i",
+                ListItem,
+                "- item\n  > quote ^i",
+            ),
+            ("- a\n  > - b ^i\n- c\n", "i", ListItem, "- b ^i"),
+            // Indented with tabs, which the parser counts as columns.
+            ("- o\n\t- b\n\t- c ^i\n", "i", ListItem, "- c ^i"),
+            (
+                "- o\n\t- b ^i\n\t\t- under\n\t- c\n",
+                "i",
+                ListItem,
+                "- b ^i\n\t\t- under",
+            ),
+            ("1. o\n\t1. b\n\t2. c ^i\n", "i", ListItem, "2. c ^i"),
+            ("-    o\n\t\t- b\n\t\t- c ^i\n", "i", ListItem, "- c ^i"),
+            ("- a\n  > - b\n  >\t- c ^i\n", "i", ListItem, "- c ^i"),
+            // A quote keeps all ids in it.
+            (
+                "> quote\n> > inner ^i\n",
+                "i",
+                BlockQuote,
+                "> quote\n> > inner ^i",
+            ),
+            (
+                "> - one\n>   - sub ^i\n> - two\n",
+                "i",
+                BlockQuote,
+                "> - one\n>   - sub ^i",
+            ),
+        ] {
+            let blocks = extract_blocks(source);
+            let found = blocks.iter().find(|b| b.block_id == id).unwrap();
+            assert_eq!(found.kind, kind, "{source:?}");
+            assert_eq!(text_of(source, id), Some(text), "{source:?}");
+            let lines = |to: u32| source[..to as usize].matches('\n').count() as u32 + 1;
+            assert_eq!(found.line_start, lines(found.byte_start), "{source:?}");
+            assert_eq!(found.line_end, lines(found.byte_end), "{source:?}");
+        }
+        // Each level has its own.
+        let source = "- a ^x\n  - b ^y\n    - c ^z\n";
+        assert_eq!(ids(source), ["x", "y", "z"]);
+        assert_eq!(text_of(source, "y"), Some("- b ^y\n    - c ^z"));
+        assert_eq!(text_of(source, "z"), Some("- c ^z"));
     }
 
     /// As in Obsidian 1.14.4: the last of two equal ids counts.
