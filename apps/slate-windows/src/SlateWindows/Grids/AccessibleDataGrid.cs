@@ -46,6 +46,9 @@ internal sealed class AccessibleDataGrid : UserControl
     private readonly ContextMenu _persistentMenu = new();
     private readonly ObservableCollection<object> _items = new();
     private IReadOnlyList<AccessibleGridColumn> _columns = Array.Empty<AccessibleGridColumn>();
+    // The binds this grid has had: a landing that waits for its cell is made
+    // only in the bind it was asked in (SeatCellLater).
+    private int _binds;
     private IReadOnlyList<AccessibleGridRowAction> _rowActions =
         Array.Empty<AccessibleGridRowAction>();
     private Func<object, string?>? _rowAudioDescription;
@@ -517,12 +520,7 @@ internal sealed class AccessibleDataGrid : UserControl
             return;
         }
 
-        DataGridColumn readers = column ?? ReadersColumn();
-        SelectorFocus.SeatLater(
-            _grid,
-            () => _items.Contains(row)
-                && _grid.Columns.Contains(readers)
-                && SeatCell(row, readers, silent: true) == LandingSeat.Seated);
+        SeatCellLater(row, column ?? ReadersColumn(), silent: true);
     }
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's fix (C) for R3-1: the host's
@@ -826,14 +824,28 @@ internal sealed class AccessibleDataGrid : UserControl
         LandingSeat seat = SeatCell(item, column, silent);
         if (seat == LandingSeat.NotYet && seatLater)
         {
-            SelectorFocus.SeatLater(
-                _grid,
-                () => _items.Contains(item)
-                    && _grid.Columns.Contains(column)
-                    && SeatCell(item, column, silent) == LandingSeat.Seated);
+            SeatCellLater(item, column, silent);
         }
 
         return seat;
+    }
+
+    /// <summary>Seats a cell that cannot take the keys yet once it can, while
+    /// the keys have not moved (<see cref="SelectorFocus.SeatLater"/>) and the
+    /// grid has not been bound again. A bind sets the reader's place itself, and
+    /// a landing from before it would move them back. The bind ends the wait,
+    /// not the cell's absence: a bind of the same column set keeps the columns
+    /// (<see cref="KeepColumns"/>), and rows that are records compare equal
+    /// across binds.</summary>
+    private void SeatCellLater(object item, DataGridColumn column, bool silent)
+    {
+        int bind = _binds;
+        SelectorFocus.SeatLater(
+            _grid,
+            () => bind == _binds
+                && _items.Contains(item)
+                && _grid.Columns.Contains(column)
+                && SeatCell(item, column, silent) == LandingSeat.Seated);
     }
 
     private LandingSeat SeatCell(object item, DataGridColumn column, bool silent)
@@ -1050,7 +1062,9 @@ internal sealed class AccessibleDataGrid : UserControl
             : -1;
         // #2087: a bind of the column set the grid shows keeps its columns
         // (KeepColumns), so a cell peer a client holds still finds its cell;
-        // any other set is built afresh.
+        // any other set is built afresh. Either way a landing that waited for a
+        // cell of the last bind ends here (SeatCellLater).
+        _binds++;
         if (!KeepColumns(columns))
         {
             _grid.Columns.Clear();
