@@ -75,7 +75,7 @@ namespace SlateWindows;
 /// <para>
 /// #2021, at launch only (the owner's calls of 2026-12-28 and 2026-12-31, recorded under
 /// contract 40's R-1): Slate reads its launch lines only once it has focus, a window of its
-/// process the system's foreground window (<see cref="WindowAtFront"/>), unbroken for
+/// UI thread the system's foreground window (<see cref="WindowAtFront"/>), unbroken for
 /// <see cref="WindowFrontWait"/>, with every other term met, since NVDA drops a line raised
 /// before the focus event that follows the foreground change, and every notification from a
 /// program that does not hold its focus (<see cref="WindowTermHolds"/>). A launch line is one
@@ -96,7 +96,7 @@ namespace SlateWindows;
 /// a check where another term is unmet; and each queued launch line's 30 s, which counts
 /// focused time and does not run out while only focus holds it. The rule also refines the
 /// 2026-12-28 addendum's "until 1.5 s after its window first comes to the front": any window
-/// of Slate's process counts, the 1.5 s must be unbroken, and a break starts them again. With
+/// of Slate's UI thread counts, the 1.5 s must be unbroken, and a break starts them again. With
 /// no window to wait for, focused time is the launch clock and the poll runs whenever lines
 /// are queued; once the launch has settled and no launch line waits, everything runs as R-1
 /// describes. An expired launch's settled line, written at expiry, counts only the launch
@@ -212,11 +212,11 @@ internal sealed class AccessibilityNotificationDispatcher
     private TimeSpan? _pairedSince;
 
     // #2021: when the open focus spell began on the launch clock, null while Slate has no
-    // focus; and the focused time of the spells already closed. A check or a WM_ACTIVATEAPP
-    // that finds Slate's window at the front opens a spell; a check that finds focus gone, or a
-    // WM_ACTIVATEAPP that takes activation to another process, closes it.
+    // focus; the focused time of the spells already closed; and the thread that owns the
+    // window, whose windows are focus, zero until the hook (AskFocus, ActivateApp).
     private TimeSpan? _focusSince;
     private TimeSpan _focusedBefore;
+    private uint _windowThread;
 
     // The last per-line activity ID number handed out (see LineActivityId);
     // monotonic for this dispatcher, so no two such lines share an ID.
@@ -241,11 +241,10 @@ internal sealed class AccessibilityNotificationDispatcher
         ArgumentNullException.ThrowIfNull(source);
         if (Window.GetWindow(source) is { } window)
         {
-            uint slate = (uint)Environment.ProcessId;
             WindowAtFront = () =>
             {
                 IntPtr foreground = ForegroundWindow();
-                return IsSlatesWindow(foreground, ProcessOwningWindow(foreground), slate);
+                return IsSlatesWindow(foreground, ThreadOwningWindow(foreground), _windowThread);
             };
             if (new System.Windows.Interop.WindowInteropHelper(window).Handle != IntPtr.Zero)
             {
@@ -323,7 +322,7 @@ internal sealed class AccessibilityNotificationDispatcher
     /// is posted — the hosted open facts read the launch lines here.</summary>
     internal Action<RenderedAnnouncement>? PostedForTests { get; set; }
 
-    /// <summary>#2021: whether Slate has focus now, one of its process's windows the system's
+    /// <summary>#2021: whether Slate has focus now, a window of its UI thread the system's
     /// foreground window, or null when there is no window to wait for. Each check asks it while
     /// the phase is Unadvised or launch lines wait. The element constructor sets it when its
     /// source is in a window, and hooks that window's WM_ACTIVATEAPP; for the other constructor
@@ -339,75 +338,29 @@ internal sealed class AccessibilityNotificationDispatcher
     /// Slate has no focus.</summary>
     internal TimeSpan? FocusSince => _focusSince;
 
-    /// <summary>#2021: the process that owns a thread, for the WM_ACTIVATEAPP that says
-    /// activation has gone to that thread's window: <see cref="ProcessOwningThread"/>, or a
-    /// fact's own answer in its place.</summary>
-    internal Func<uint, uint?> ProcessOfThread { get; init; } = ProcessOwningThread;
-
     /// <summary>#2021: whether <paramref name="window"/>, owned by
-    /// <paramref name="windowProcess"/>, is one of Slate's, whose process is
-    /// <paramref name="slateProcess"/>: the focus check, on the system's foreground window. Any
-    /// window of Slate's process counts, a dialog's or another of its windows as well as the one
-    /// this dispatcher speaks for, since NVDA reads a program's notifications by the process that
-    /// holds its focus. A zero handle, no window at the front, is not Slate's, whatever process
-    /// the lookup reports for it. WPF's own <see cref="Window.IsActive"/> is not enough: in
-    /// #2021's refused launches Slate raised focus events from inside its window while another
-    /// program kept the foreground, and NVDA ignored those events. Pure, so the facts read the
-    /// check itself.</summary>
-    internal static bool IsSlatesWindow(IntPtr window, uint windowProcess, uint slateProcess) =>
-        window != IntPtr.Zero && windowProcess == slateProcess;
+    /// <paramref name="windowThread"/>, is one of Slate's: the focus check, on the system's
+    /// foreground window. Slate's are the windows of <paramref name="slateThread"/>, the thread
+    /// that owns the dispatcher's window, its popovers and dialogs as well. Each is a window of
+    /// Slate's process, as NVDA's rule asks, and Windows sends that thread's windows
+    /// WM_ACTIVATEAPP at every gain and loss, so no loss goes unseen. A window of another Slate
+    /// thread, such as the Recycle Bin worker's prompt, is not Slate's here, nor is a zero
+    /// handle, nor any window before the hook takes the thread (zero). WPF's own
+    /// <see cref="Window.IsActive"/> is not enough: in #2021's refused launches Slate raised
+    /// focus events from inside its window while another program kept the foreground, and NVDA
+    /// ignored those events. Pure, so the facts read the check itself.</summary>
+    internal static bool IsSlatesWindow(IntPtr window, uint windowThread, uint slateThread) =>
+        window != IntPtr.Zero && slateThread != 0 && windowThread == slateThread;
 
-    /// <summary>#2021: the process that owns <paramref name="thread"/>, or null when it cannot
-    /// be told: OpenThread refuses the thread, or the thread has gone. The thread's handle is
-    /// closed whatever the answer.</summary>
-    internal static uint? ProcessOwningThread(uint thread)
-    {
-        IntPtr handle = OpenThread(ThreadQueryLimitedInformation, false, thread);
-        if (handle == IntPtr.Zero)
-        {
-            return null;
-        }
-
-        try
-        {
-            uint process = GetProcessIdOfThread(handle);
-            return process == 0 ? null : process;
-        }
-        finally
-        {
-            _ = CloseHandle(handle);
-        }
-    }
-
-    /// <summary>#2021: the process that owns <paramref name="window"/>, zero for no
+    /// <summary>#2021: the thread that owns <paramref name="window"/>, zero for no
     /// window.</summary>
-    private static uint ProcessOwningWindow(IntPtr window)
-    {
-        _ = GetWindowThreadProcessId(window, out uint process);
-        return process;
-    }
-
-    // #2021: the access OpenThread asks for, all GetProcessIdOfThread needs.
-    private const uint ThreadQueryLimitedInformation = 0x0800;
+    private static uint ThreadOwningWindow(IntPtr window) => GetWindowThreadProcessId(window, out _);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    private static extern IntPtr OpenThread(
-        uint access,
-        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] bool inherit,
-        uint thread);
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    private static extern uint GetProcessIdOfThread(IntPtr thread);
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool CloseHandle(IntPtr handle);
 
     /// <summary>
     /// #2021, the focus term at launch, the owner's rule: with Slate in focus since
@@ -614,15 +567,16 @@ internal sealed class AccessibilityNotificationDispatcher
 
     /// <summary>#2021: WM_ACTIVATEAPP, which Windows sends to every top-level window of a thread
     /// when activation moves to one of that thread's windows from another thread's, or away to
-    /// another thread's. wParam is nonzero when the thread's windows gain activation, and lParam
-    /// names the other thread.</summary>
+    /// another thread's; wParam is nonzero for a gain.</summary>
     private const int WmActivateApp = 0x001C;
 
-    /// <summary>#2021: hooks <paramref name="window"/>'s WM_ACTIVATEAPP, once it has a
-    /// handle.</summary>
+    /// <summary>#2021: hooks <paramref name="window"/>'s WM_ACTIVATEAPP once it has a handle,
+    /// and takes the thread that owns it, whose windows are focus.</summary>
     internal void HookActivateApp(Window window)
     {
-        if (System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(window).Handle) is { } source)
+        IntPtr handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        _windowThread = ThreadOwningWindow(handle);
+        if (System.Windows.Interop.HwndSource.FromHwnd(handle) is { } source)
         {
             source.AddHook(ActivateAppHook);
         }
@@ -634,31 +588,22 @@ internal sealed class AccessibilityNotificationDispatcher
     {
         if (message == WmActivateApp)
         {
-            ActivateApp(wParam != IntPtr.Zero, unchecked((uint)lParam.ToInt64()));
+            ActivateApp(wParam != IntPtr.Zero);
         }
 
         return IntPtr.Zero;
     }
 
     /// <summary>
-    /// #2021: a WM_ACTIVATEAPP while the phase is Unadvised or launch lines wait.
-    /// <paramref name="otherThread"/> is the thread activation came from or leaves for; a thread
-    /// whose process cannot be told counts as another process's. Activation coming to Slate's
-    /// windows opens a spell when a window of Slate's is then at the front: in #2021's refused
-    /// launches activation came while another program kept the foreground. Coming from another
-    /// process, it first drops any open spell, since Slate cannot have had focus just before: a
-    /// loss went unseen, as when activation left by another of Slate's threads, and the open
-    /// spell is dropped uncounted, so no time away counts as focus. It then opens one at once
-    /// only when a window of Slate's is at the front; otherwise the first check that finds one
-    /// there opens it, which can only lengthen the wait. Coming from a thread of Slate's own, it
-    /// keeps an open spell.
-    /// Activation leaving for another process's thread closes the spell; leaving for a thread of
-    /// Slate's own, a window of another of its threads such as the trash worker's, it keeps it.
+    /// #2021: a WM_ACTIVATEAPP while the phase is Unadvised or launch lines wait. A gain drops
+    /// any open spell, uncounted, since the thread had no activation just before, and opens one
+    /// at once only when a window of Slate's is then at the front: in #2021's refused launches
+    /// activation came while another program kept the foreground. A loss closes the spell.
     /// While lines wait, it then starts the poll when a spell is open and stops it when none is,
     /// the epoch watch checking instead (<see cref="WatchWhilePaired"/>). It never checks, so a
     /// message that comes while a check raises cannot start another.
     /// </summary>
-    private void ActivateApp(bool active, uint otherThread)
+    private void ActivateApp(bool active)
     {
         if (_phase != LaunchPhase.Unadvised && _launchQueue.Count == 0)
         {
@@ -666,20 +611,11 @@ internal sealed class AccessibilityNotificationDispatcher
         }
 
         TimeSpan now = _launch.Elapsed();
-        bool slatesThread = ProcessOfThread(otherThread) == (uint)Environment.ProcessId;
         if (active)
         {
-            if (!slatesThread)
-            {
-                _focusSince = null;
-            }
-
-            if (WindowAtFront is { } atFront && atFront())
-            {
-                _focusSince ??= now;
-            }
+            _focusSince = WindowAtFront?.Invoke() == true ? now : null;
         }
-        else if (!slatesThread)
+        else
         {
             CloseSpell(now);
         }
