@@ -372,11 +372,15 @@ internal sealed partial class FilesSidebarViewModel
     internal bool TryRenameRow(FileTreeNodeViewModel? target)
     {
         if (IsTrashing) { return false; }
+        // Plan 47 CB-46, 46-51b (#2190): one change at a time; a refused rename
+        // keeps the name box's text.
+        if (TryReportStructuralChangeBusy()) { return false; }
         if (target is not FileTreeNodeViewModel node)
         {
             return false;
         }
 
+        using IDisposable structuralChange = BeginStructuralChange();
         BeginStructuralResult();
         string oldPath = node.Path;
         string oldName = node.Name;
@@ -449,7 +453,7 @@ internal sealed partial class FilesSidebarViewModel
     internal void UndoStructural()
     {
         if (IsTrashing) { AnnounceUndoResidue("Trash is in progress. Try again when it finishes."); return; }
-        if (SaidWaitDuringAnImport()) { return; }
+        if (SaidWaitForTheCurrentFileOperation()) { return; }
         if (!_structuralUndo.TryPopUndo(out StructuralUndoStep step))
         {
             AnnounceUndoResidue("Nothing to undo.");
@@ -462,7 +466,7 @@ internal sealed partial class FilesSidebarViewModel
     internal void RedoStructural()
     {
         if (IsTrashing) { AnnounceUndoResidue("Trash is in progress. Try again when it finishes."); return; }
-        if (SaidWaitDuringAnImport()) { return; }
+        if (SaidWaitForTheCurrentFileOperation()) { return; }
         if (!_structuralUndo.TryPopRedo(out StructuralUndoStep step))
         {
             AnnounceUndoResidue("Nothing to redo.");
@@ -476,10 +480,11 @@ internal sealed partial class FilesSidebarViewModel
     /// the busy sentence and pop nothing. The import takes its folder once and writes
     /// each file on its own, so an undo or a redo between two of them that moved the
     /// folder would split the import across two folders. The step stays on its stack
-    /// for the chord pressed after the import.</summary>
-    private bool SaidWaitDuringAnImport()
+    /// for the chord pressed after the import. Plan 47 CB-46, 46-51b: the same
+    /// while a change runs, so a chord pops nothing then either.</summary>
+    private bool SaidWaitForTheCurrentFileOperation()
     {
-        if (!IsImportRunning)
+        if (!TheChordsSayWait)
         {
             return false;
         }
@@ -494,6 +499,11 @@ internal sealed partial class FilesSidebarViewModel
     /// can barrier for W5-3's template create too (F10 lists it; red
     /// team, contracts 1).</summary>
     internal void StructuralHistoryBarrier() => _structuralUndo.Barrier();
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the chords' own busy check, which
+    /// the window's held-key arm reads too, so a held chord says the busy
+    /// sentence once a hold: while a change runs or an import copies.</summary>
+    internal bool TheChordsSayWait => IsStructuralChangeRunning || IsImportRunning;
 
     private StructuralIdentity? TryCaptureStructuralIdentity(string path, bool includeFolderNote)
     {
@@ -543,6 +553,9 @@ internal sealed partial class FilesSidebarViewModel
             return;
         }
 
+        // Plan 47 CB-46, 46-51b (#2190): the change starts once its step holds
+        // the identities it needs.
+        using IDisposable structuralChange = BeginStructuralChange();
         // #1435: the inverse's renames are journaled durably before core
         // can commit them, as a fresh rename's or move's are.
         Guid? journalEntry = null;
@@ -2138,6 +2151,13 @@ internal sealed partial class FilesSidebarViewModel
     /// its one summary. Destination "" speaks "vault root".</summary>
     private void ExecuteMoveTo(StructuralBatchItem[] items, string destination)
     {
+        // Plan 47 CB-46, 46-51b (#2190): before the sheet closes, so a refusal
+        // during a change keeps it open on its row.
+        if (TryReportStructuralChangeBusy())
+        {
+            return;
+        }
+
         BeginStructuralResult();
         // Plan 47 CB-39: the confirm is the move's gesture, and it takes the
         // move's own number before the sheet closes. The window's focus return,
@@ -2149,6 +2169,7 @@ internal sealed partial class FilesSidebarViewModel
         if (items.Length == 1)
         {
             StructuralBatchItem single = items[0];
+            using IDisposable structuralChange = BeginStructuralChange();
             string leaf = System.IO.Path.GetFileName(single.Path);
             string movedPath = CombineVaultPath(destination, leaf);
             // Identity captured BEFORE the forward op (codex round 3).
@@ -2219,6 +2240,13 @@ internal sealed partial class FilesSidebarViewModel
     /// corrected in place.</summary>
     private void CreateFolderThenMove(StructuralBatchItem[] items, string folderPath)
     {
+        // Plan 47 CB-46, 46-51b (#2190): before the folder is made, so a refusal
+        // during a change makes nothing and keeps the sheet open.
+        if (TryReportStructuralChangeBusy())
+        {
+            return;
+        }
+
         try
         {
             StructuralReport? report = null;

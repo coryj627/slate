@@ -23,6 +23,13 @@ namespace SlateWindows.Tests;
 /// </summary>
 public sealed class SidebarTreeKeysTests : IDisposable
 {
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): what a structural chord says
+    /// while the chords say wait.</summary>
+    private const string BusySentence = "Wait for the current file operation to finish.";
+
+    /// <summary>The members the hold facts read by name.</summary>
+    private const BindingFlags ByName = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
     private readonly List<string> _roots = [];
     private readonly object _announceGate = new();
     private readonly List<A11yEvent> _announced = [];
@@ -1619,6 +1626,479 @@ public sealed class SidebarTreeKeysTests : IDisposable
         AssertNoSelectionSaid(host, before);
     });
 
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): while the chords say wait, a held
+    /// Ctrl+Z on a Files row says the busy sentence once, at its first press;
+    /// its repeats are taken and say nothing. The facts after this one end
+    /// the hold three ways, and a fresh press after each says it again. The
+    /// change flag is set by name, and the window's own key-down and key-up
+    /// handlers run on the host window.
+    /// </summary>
+    [Fact]
+    public void AHeldCtrlZWhileTheChordsSayWaitSaysItOnce() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("wait-held"));
+        TreeViewItem row = OpenWithTheKeyUpRoute(host);
+        try
+        {
+            SetTheChangeFlag(host.Sidebar);
+            int before = host.AnnouncementCount;
+
+            PressCtrlZ(host, row);
+            PressCtrlZ(host, row);
+            PressCtrlZ(host, row);
+
+            Assert.Equal(1, WaitsSaid(host, before));
+        }
+        finally
+        {
+            ClearTheChangeFlag(host.Sidebar);
+        }
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): Z let go, through the window's own
+    /// key-up route, ends the hold, so a fresh Ctrl+Z says the busy sentence
+    /// again.
+    /// </summary>
+    [Fact]
+    public void AReleaseThenAFreshCtrlZSaysWaitAgain() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("wait-released"));
+        TreeViewItem row = OpenWithTheKeyUpRoute(host);
+        try
+        {
+            int before = HoldCtrlZSayingWaitOnce(host, row);
+
+            Assert.False(LetZGo(host, row), "premise: Z's release was taken before it reached the keys' row.");
+            PressCtrlZ(host, row);
+
+            Assert.Equal(2, WaitsSaid(host, before));
+        }
+        finally
+        {
+            ClearTheChangeFlag(host.Sidebar);
+        }
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): a key let go while the window is away
+    /// sends the window no release. The window's deactivation ends the hold,
+    /// so a fresh Ctrl+Z after it says the busy sentence again, with no
+    /// release seen between the two.
+    /// </summary>
+    [Fact]
+    public void ADeactivationWithNoReleaseThenAFreshCtrlZSaysWaitAgain() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("wait-deactivated"));
+        TreeViewItem row = OpenWithTheKeyUpRoute(host);
+        try
+        {
+            int before = HoldCtrlZSayingWaitOnce(host, row);
+
+            RaiseDeactivated(host.Shell);
+            Assert.True(ReferenceEquals(row, Keyboard.FocusedElement), "premise: the deactivation moved the keys off the row.");
+            PressCtrlZ(host, row);
+
+            Assert.Equal(2, WaitsSaid(host, before));
+        }
+        finally
+        {
+            ClearTheChangeFlag(host.Sidebar);
+        }
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): under the seal the window's key-up
+    /// admission takes Z's release on the way down, so the window's own
+    /// key-up handler never sees it. The release still ends the hold, so the
+    /// first Ctrl+Z after the seal lifts says the busy sentence again.
+    /// </summary>
+    [Fact]
+    public void AReleaseTheSealTakesThenAFreshCtrlZSaysWaitAgain() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("wait-sealed"));
+        TreeViewItem row = OpenWithTheKeyUpRoute(host);
+        CommandPaletteViewModel palette = host.Lifecycle.Palette;
+        try
+        {
+            int before = HoldCtrlZSayingWaitOnce(host, row);
+
+            palette.SetModalLoop(true);
+            Assert.True(palette.IsSealed, "premise: the palette is not sealed.");
+            Assert.True(LetZGo(host, row), "premise: the seal did not take Z's release.");
+            palette.SetModalLoop(false);
+            Assert.False(palette.IsSealed, "premise: the seal did not lift.");
+            Assert.True(ReferenceEquals(row, Keyboard.FocusedElement), "premise: the seal moved the keys off the row.");
+            PressCtrlZ(host, row);
+
+            Assert.Equal(2, WaitsSaid(host, before));
+        }
+        finally
+        {
+            palette.SetModalLoop(false);
+            ClearTheChangeFlag(host.Sidebar);
+        }
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): a key let go after the keys went to another source
+    /// sends the window no release. A context menu takes the keys into its popup, and its
+    /// key events stop there (ContextMenu.IgnoreModelParentBuildRoute, which the popup's
+    /// root defers to), so the window's own key-up route never hears Z go up. The keys
+    /// leaving the window end the hold, so a fresh Ctrl+Z after Z was let go there says
+    /// the busy sentence again, and going there and back says nothing. Where the desktop
+    /// gives a popup the keys, they go by a context menu opened as Sort and group opens its
+    /// own; where it refuses them (#1680), by a second source, a child window of the host
+    /// window. The menu can still take the keys off the row for a moment as it opens there,
+    /// so that path lets Z go on the row and starts a new hold, which only the move to the
+    /// second source can end. The log line names the path, and the fact never skips.
+    /// </summary>
+    [Fact]
+    public void AReleaseWhereTheKeysWentAwayThenAFreshCtrlZSaysWaitAgain() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("wait-away"));
+        TreeViewItem row = OpenWithTheKeyUpRoute(host);
+        host.RouteTheKeysLeavingThroughTheShell();
+        var item = new CheckMenuItem { Header = "Name (A to Z)", IsCheckable = true };
+        var menu = new ContextMenu
+        {
+            PlacementTarget = row,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+        };
+        _ = menu.Items.Add(item);
+        menu.Opened += (_, _) => item.Focus();
+        System.Windows.Interop.HwndSource? second = null;
+        try
+        {
+            int before = HoldCtrlZSayingWaitOnce(host, row);
+
+            menu.IsOpen = true;
+            PumpedDispatcher.Drain();
+            bool menuHasTheKeys = menu.IsKeyboardFocusWithin;
+            string path = menuHasTheKeys ? "a context menu" : "a second source";
+            TestContext.Current.TestOutputHelper?.WriteLine($"keys moved by: {path}");
+            if (!menuHasTheKeys)
+            {
+                menu.IsOpen = false;
+                PumpedDispatcher.Drain();
+                if (!ReferenceEquals(row, Keyboard.FocusedElement))
+                {
+                    _ = row.Focus();
+                    PumpedDispatcher.Drain();
+                }
+
+                Assert.True(
+                    ReferenceEquals(row, Keyboard.FocusedElement),
+                    "premise: keys moved by: a second source: the keys did not come back to the row from the menu.");
+                _ = LetZGo(host, row);
+                before = HoldCtrlZSayingWaitOnce(host, row);
+                second = ASecondSource(row);
+                UIElement keys = Assert.IsAssignableFrom<UIElement>(second.RootVisual);
+                _ = Keyboard.Focus(keys);
+                PumpedDispatcher.Drain();
+                Assert.True(
+                    ReferenceEquals(keys, Keyboard.FocusedElement),
+                    "premise: keys moved by: a second source: the desktop refused the second source the keys, so a release there was not measured.");
+            }
+
+            LetZGoAway(row, path);
+            menu.IsOpen = false;
+            PumpedDispatcher.Drain();
+            if (!ReferenceEquals(row, Keyboard.FocusedElement))
+            {
+                _ = row.Focus();
+                PumpedDispatcher.Drain();
+            }
+
+            Assert.True(ReferenceEquals(row, Keyboard.FocusedElement), $"premise: keys moved by: {path}: the keys did not come back to the row.");
+            Assert.True(WaitsSaid(host, before) == 1, $"keys moved by: {path}: the keys going there and back said wait.");
+            PressCtrlZ(host, row);
+
+            int said = WaitsSaid(host, before);
+            Assert.True(said == 2, $"keys moved by: {path}: a fresh Ctrl+Z after Z was let go there said wait {said - 1} times, not once.");
+        }
+        finally
+        {
+            menu.IsOpen = false;
+            if (!ReferenceEquals(row, Keyboard.FocusedElement))
+            {
+                _ = row.Focus();
+            }
+
+            second?.Dispose();
+            ClearTheChangeFlag(host.Sidebar);
+        }
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): the window's hold rule on its own. A
+    /// hold says wait at its first press, and its repeats say nothing.
+    /// </summary>
+    [Fact]
+    public void TheHoldRuleSaysWaitAtAHoldsFirstPressOnly()
+    {
+        var rule = new HoldRule();
+
+        Assert.True(rule.SayOnPress(Key.Z), "a hold's first press said nothing.");
+        Assert.False(rule.SayOnPress(Key.Z), "a hold's repeat said wait again.");
+        Assert.False(rule.SayOnPress(Key.Z), "a hold's repeat said wait again.");
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): the key's release ends its hold, and so
+    /// does the window deactivating, after which no release may come. The
+    /// next press is a new hold.
+    /// </summary>
+    [Theory]
+    [InlineData("its release")]
+    [InlineData("a deactivation")]
+    public void TheHoldRuleEndsAHoldAtItsReleaseOrADeactivation(string end)
+    {
+        var rule = new HoldRule();
+        Assert.True(rule.SayOnPress(Key.Z), "premise: a hold's first press said nothing.");
+
+        if (end == "its release")
+        {
+            rule.Released(Key.Z);
+        }
+        else
+        {
+            rule.Forget();
+        }
+
+        Assert.True(rule.SayOnPress(Key.Z), $"a fresh press after {end} said nothing.");
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): another key's release leaves the hold,
+    /// so Z's next repeat still says nothing.
+    /// </summary>
+    [Fact]
+    public void TheHoldRuleKeepsAHoldThroughAnotherKeysRelease()
+    {
+        var rule = new HoldRule();
+        Assert.True(rule.SayOnPress(Key.Z), "premise: a hold's first press said nothing.");
+
+        rule.Released(Key.Y);
+
+        Assert.False(rule.SayOnPress(Key.Z), "another key's release ended Z's hold.");
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): the rule keeps one key, as the window
+    /// kept one before the rule was a type. A second key pressed during a
+    /// hold says wait and takes the mark, so the first key's next repeat says
+    /// it again.
+    /// </summary>
+    [Fact]
+    public void TheHoldRuleKeepsOneKeySoASecondKeyTakesTheMark()
+    {
+        var rule = new HoldRule();
+        Assert.True(rule.SayOnPress(Key.Z), "premise: a hold's first press said nothing.");
+
+        Assert.True(rule.SayOnPress(Key.Delete), "a second key's first press said nothing.");
+        Assert.True(rule.SayOnPress(Key.Z), "the first key kept its mark beside the second key's.");
+    }
+
+    /// <summary>The shipped tree with the window's key-down and key-up
+    /// routes, and the keys on alpha's row.</summary>
+    private static TreeViewItem OpenWithTheKeyUpRoute(TreeHost host)
+    {
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        host.RouteKeyUpsThroughTheShell();
+        return host.FocusRow(Node(host.Sidebar, "alpha.md"));
+    }
+
+    /// <summary>Sets the change flag and holds Ctrl+Z on
+    /// <paramref name="row"/>: a press and a repeat, which say the busy
+    /// sentence once. Returns the announcement count before the hold.</summary>
+    private static int HoldCtrlZSayingWaitOnce(TreeHost host, TreeViewItem row)
+    {
+        SetTheChangeFlag(host.Sidebar);
+        int before = host.AnnouncementCount;
+        PressCtrlZ(host, row);
+        PressCtrlZ(host, row);
+        Assert.True(WaitsSaid(host, before) == 1, "premise: the held Ctrl+Z did not say wait once.");
+        return before;
+    }
+
+    /// <summary>One Ctrl+Z on <paramref name="row"/> through the window's
+    /// route. The tree's undo arm takes every press, said or not.</summary>
+    private static void PressCtrlZ(TreeHost host, TreeViewItem row) =>
+        Assert.True(
+            host.PressThroughHolding(ModifierKeys.Control, row, Key.Z),
+            "the window left Ctrl+Z on a Files row unhandled.");
+
+    /// <summary>Lets Z go as the keyboard does, and answers whether its
+    /// release came to <paramref name="row"/>, the element with the keys,
+    /// already taken on its way down.</summary>
+    private static bool LetZGo(TreeHost host, TreeViewItem row)
+    {
+        var seen = new List<bool>();
+        KeyEventHandler probe = (_, e) =>
+        {
+            if (e.Key == Key.Z)
+            {
+                seen.Add(e.Handled);
+            }
+        };
+        row.AddHandler(Keyboard.PreviewKeyUpEvent, probe, handledEventsToo: true);
+        try
+        {
+            host.KeyUp(Key.Z);
+        }
+        finally
+        {
+            row.RemoveHandler(Keyboard.PreviewKeyUpEvent, probe);
+        }
+
+        Assert.True(seen.Count == 1, $"premise: Z's release reached the keys' row {seen.Count} times.");
+        return seen[0];
+    }
+
+    /// <summary>Lets Z go where the keys are now, in a source other than
+    /// <paramref name="row"/>'s window: a key-up raised on the element with the keys, as
+    /// the keyboard raises it there, and checks that it came there once and never reached
+    /// the window, whose own key-up route would end the hold. A key's tunnelling release
+    /// runs the same route the other way, so the bubbling one answers for both.</summary>
+    private static void LetZGoAway(TreeViewItem row, string path)
+    {
+        UIElement keys = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+        Window? window = Window.GetWindow(row);
+        Assert.True(window is not null, "premise: the keys' row is in no window.");
+        PresentationSource? away = PresentationSource.FromVisual(keys);
+        Assert.True(
+            away is not null && !ReferenceEquals(away, PresentationSource.FromVisual(window)),
+            $"premise: keys moved by: {path}: the keys are not in a source of their own.");
+        int atTheKeys = 0;
+        int atTheWindow = 0;
+        KeyEventHandler keysProbe = (_, e) =>
+        {
+            if (e.Key == Key.Z)
+            {
+                atTheKeys++;
+            }
+        };
+        KeyEventHandler windowProbe = (_, e) =>
+        {
+            if (e.Key == Key.Z)
+            {
+                atTheWindow++;
+            }
+        };
+        keys.AddHandler(Keyboard.KeyUpEvent, keysProbe, handledEventsToo: true);
+        window.AddHandler(Keyboard.KeyUpEvent, windowProbe, handledEventsToo: true);
+        try
+        {
+            var release = new KeyEventArgs(Keyboard.PrimaryDevice, away, Environment.TickCount, Key.Z)
+            {
+                RoutedEvent = Keyboard.KeyUpEvent,
+            };
+            keys.RaiseEvent(release);
+            PumpedDispatcher.Drain();
+        }
+        finally
+        {
+            keys.RemoveHandler(Keyboard.KeyUpEvent, keysProbe);
+            window.RemoveHandler(Keyboard.KeyUpEvent, windowProbe);
+        }
+
+        Assert.True(atTheKeys == 1, $"premise: keys moved by: {path}: Z's release reached the element with the keys {atTheKeys} times.");
+        Assert.True(
+            atTheWindow == 0,
+            $"premise: keys moved by: {path}: Z's release reached the row's window {atTheWindow} times, where its own key-up route ends the hold.");
+    }
+
+    /// <summary>A second source for the keys: a child window of <paramref name="row"/>'s
+    /// window with a button of its own as its root, so the keys going to it leave the
+    /// row's window as they leave it for a popup.</summary>
+    private static System.Windows.Interop.HwndSource ASecondSource(TreeViewItem row)
+    {
+        const int wsChild = 0x40000000;
+        const int wsVisible = 0x10000000;
+        Window? window = Window.GetWindow(row);
+        Assert.True(window is not null, "premise: the keys' row is in no window.");
+        var parameters = new System.Windows.Interop.HwndSourceParameters("a second source", 120, 40)
+        {
+            ParentWindow = new System.Windows.Interop.WindowInteropHelper(window).Handle,
+            WindowStyle = wsChild | wsVisible,
+        };
+        var source = new System.Windows.Interop.HwndSource(parameters)
+        {
+            RootVisual = new Button { Content = "a second source" },
+        };
+        PumpedDispatcher.Drain();
+        return source;
+    }
+
+    /// <summary>How many times the busy sentence was said since
+    /// <paramref name="before"/>.</summary>
+    private static int WaitsSaid(TreeHost host, int before) =>
+        host.Announcements.Skip(before).Count(announcement => SlateUniffiMethods.A11yRender(announcement).Text == BusySentence);
+
+    /// <summary>The window deactivating, as WPF raises it (ReadingFocusTests'
+    /// shape): <c>OnDeactivated</c>, which raises <c>Deactivated</c>.</summary>
+    private static void RaiseDeactivated(Window window) =>
+        _ = typeof(Window).GetMethod("OnDeactivated", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(window, [EventArgs.Empty]);
+
+    /// <summary>Sets the sidebar's change flag, read by name so these facts
+    /// build on the code before the flag exists and fail there on a premise.
+    /// While it stands the chords say wait.</summary>
+    private static void SetTheChangeFlag(FilesSidebarViewModel sidebar)
+    {
+        MethodInfo? set = ChangeFlag()?.GetSetMethod(nonPublic: true);
+        Assert.True(set is not null, "premise: the sidebar has no change flag to set.");
+        _ = set.Invoke(sidebar, [true]);
+        Assert.True(
+            typeof(FilesSidebarViewModel).GetProperty("TheChordsSayWait", ByName)?.GetValue(sidebar) is true,
+            "premise: the chords do not say wait while the change flag stands.");
+    }
+
+    /// <summary>Clears the change flag in a fact's finally; does nothing
+    /// where the sidebar has none.</summary>
+    private static void ClearTheChangeFlag(FilesSidebarViewModel sidebar) =>
+        _ = ChangeFlag()?.GetSetMethod(nonPublic: true)?.Invoke(sidebar, [false]);
+
+    private static PropertyInfo? ChangeFlag() =>
+        typeof(FilesSidebarViewModel).GetProperty("IsStructuralChangeRunning", ByName);
+
+    /// <summary>The window's hold rule, <c>WaitSaidThisHold</c>, reached by
+    /// name so these facts build on the code before the type exists and fail
+    /// there on a premise.</summary>
+    private sealed class HoldRule
+    {
+        private readonly object _rule;
+        private readonly MethodInfo _sayOnPress;
+        private readonly MethodInfo _released;
+        private readonly MethodInfo _forget;
+
+        public HoldRule()
+        {
+            Type? type = typeof(MainWindow).Assembly.GetType("SlateWindows.WaitSaidThisHold");
+            Assert.True(type is not null, "premise: the window has no type for what a hold has said.");
+            _rule = Activator.CreateInstance(type)!;
+            _sayOnPress = Method(type, "SayOnPress");
+            _released = Method(type, "Released");
+            _forget = Method(type, "Forget");
+        }
+
+        public bool SayOnPress(Key key) => (bool)_sayOnPress.Invoke(_rule, [key])!;
+
+        public void Released(Key key) => _ = _released.Invoke(_rule, [key]);
+
+        public void Forget() => _ = _forget.Invoke(_rule, []);
+
+        private static MethodInfo Method(Type type, string name)
+        {
+            MethodInfo? method = type.GetMethod(name, ByName);
+            Assert.True(method is not null, $"premise: the hold rule has no {name}.");
+            return method;
+        }
+    }
+
     private static string NavigationHelpText() => Commands.NavigationHelp.FilesTree;
 
     // ---- Helpers --------------------------------------------------------
@@ -1829,6 +2309,40 @@ public sealed class SidebarTreeKeysTests : IDisposable
                 BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException("MainWindow.Window_PreviewKeyDown is gone.");
             _window!.PreviewKeyDown += handler.CreateDelegate<KeyEventHandler>(Shell);
+        }
+
+        /// <summary>Plan 47 CB-46, 46-51b (#2190): the shipped window's key-up
+        /// handlers on this host window's key-up route, where they run in the
+        /// shell: the seal's admission on the way down
+        /// (<c>MainWindow.Window_PreviewKeyUp</c>) and the window's own
+        /// handler on the way up (<c>MainWindow.Window_KeyUp</c>).</summary>
+        public void RouteKeyUpsThroughTheShell()
+        {
+            _window!.PreviewKeyUp += ShellKeyHandler("Window_PreviewKeyUp");
+            _window!.KeyUp += ShellKeyHandler("Window_KeyUp");
+        }
+
+        private KeyEventHandler ShellKeyHandler(string name) =>
+            (typeof(MainWindow).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException($"MainWindow.{name} is gone."))
+            .CreateDelegate<KeyEventHandler>(Shell);
+
+        /// <summary>Plan 47 CB-46, 46-51b (#2190): the shipped window's handler for the keys
+        /// leaving it (<c>MainWindow.Window_KeysWentToAnotherSource</c>) on this host window,
+        /// past handled as the window registers it, where the window has one. On code without
+        /// it nothing is wired, so a fact that needs it fails on what is said.</summary>
+        public void RouteTheKeysLeavingThroughTheShell()
+        {
+            MethodInfo? handler = typeof(MainWindow).GetMethod(
+                "Window_KeysWentToAnotherSource",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            if (handler is not null)
+            {
+                _window!.AddHandler(
+                    Keyboard.LostKeyboardFocusEvent,
+                    handler.CreateDelegate<KeyboardFocusChangedEventHandler>(Shell),
+                    handledEventsToo: true);
+            }
         }
 
         public TreeViewItem FocusRow(FileTreeNodeViewModel node)

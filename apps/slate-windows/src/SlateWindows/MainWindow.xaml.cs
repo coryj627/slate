@@ -278,6 +278,17 @@ public partial class MainWindow : Window
         _viewModel.ModalSurfaceOpen = modalSurfaceOpen;
         Activated += (_, _) => _ = _foregroundRescan.OnActivated();
         Deactivated += (_, _) => _foregroundRescan.OnDeactivated();
+        // Plan 47 CB-46, 46-51b (#2190): a key let go while the window is away sends it no
+        // release, so a hold's mark ends when the window deactivates.
+        Deactivated += (_, _) => _waitSaidThisHold.Forget();
+        // Plan 47 CB-46, 46-51b (#2190): a key let go after the keys went to another source,
+        // a context menu's popup or another of the shell's windows, sends this window no
+        // release either, so a hold's mark ends when the keys leave. Past handled, so a focus
+        // move an element marked handled still ends it.
+        AddHandler(
+            Keyboard.LostKeyboardFocusEvent,
+            new KeyboardFocusChangedEventHandler(Window_KeysWentToAnotherSource),
+            handledEventsToo: true);
         // #2103: an Alt+numpad entry, counted where WPF counts it: on the composition WPF
         // begins for the entry's first digit and updates for each one after it.
         AddHandler(TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted));
@@ -2113,6 +2124,42 @@ public partial class MainWindow : Window
     private bool BoundaryLandingStandsDown() =>
         IsASheetOrAnOverlay(OpenModalSurface) || _modalLoops.IsModalLoopActive;
 
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): what a held key has said while the chords
+    /// say wait, so a hold says the busy sentence once. Its mark ends at the key's release
+    /// (<see cref="Window_KeyUp"/>), at a release the seal takes (<see cref="SealTakes"/>),
+    /// when the window deactivates, after which no release may come, and when the keys go to
+    /// another source (<see cref="Window_KeysWentToAnotherSource"/>). A context menu's
+    /// release never reaches the window; a menu bar submenu and a combo box's list do route
+    /// theirs to it, so there the mark ends early.</summary>
+    private readonly WaitSaidThisHold _waitSaidThisHold = new();
+
+    private static Key TheKeyOfThePress(KeyEventArgs e) => e.Key switch
+    {
+        Key.ImeProcessed => e.ImeProcessedKey,
+        Key.System => e.SystemKey,
+        _ => e.Key,
+    };
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the keys left the window for another source,
+    /// a context menu's popup or another of the shell's windows. A context menu's key events
+    /// stop at its popup (ContextMenu.IgnoreModelParentBuildRoute), so a key let go there
+    /// never reaches <see cref="Window_KeyUp"/>, and the hold's mark ends as the keys leave.
+    /// A move to no element is no move to another source; the window's deactivation forgets
+    /// the mark on its own. That holds while the window hosts no Win32 child, and it hosts
+    /// none: keys going into one move to no element while the window stays active, so the
+    /// mark would stay. The window's source is read off <paramref name="sender"/>, the
+    /// window that heard the move. Registered past handled, a record only: it marks nothing
+    /// handled, moves no focus and says nothing.</summary>
+    private void Window_KeysWentToAnotherSource(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is DependencyObject window
+            && e.NewFocus is DependencyObject keys
+            && PresentationSource.FromDependencyObject(keys) != PresentationSource.FromDependencyObject(window))
+        {
+            _waitSaidThisHold.Forget();
+        }
+    }
+
     /// <summary>The window's bubbling key-up route, after every element's own handlers.
     /// #2103: under a modal surface it takes the release of F10 alone and of a bare Alt,
     /// read by the surface open at the release. A release taken here reaches neither WPF's
@@ -2134,6 +2181,10 @@ public partial class MainWindow : Window
         {
             return;
         }
+
+        // Plan 47 CB-46, 46-51b (#2190): a released key ends its hold. A release the seal
+        // takes ends it in SealTakes, and the window's deactivation forgets it.
+        _waitSaidThisHold.Released(TheKeyOfThePress(e));
 
         ModifierKeys modifiers = Keyboard.Modifiers;
         if (_altNumpadEntry && IsEitherAlt(e) && (modifiers & ModifierKeys.Alt) == 0)
@@ -2655,6 +2706,15 @@ public partial class MainWindow : Window
             && FilesTree.IsKeyboardFocusWithin
             && _viewModel.FileSidebar is FilesSidebarViewModel undoSidebar)
         {
+            // Plan 47 CB-46, 46-51b (#2190): while the chords say wait (a change
+            // runs or an import copies), a held chord says it once a hold; the
+            // rest of the hold is handled and says nothing.
+            if (undoSidebar.TheChordsSayWait && !_waitSaidThisHold.SayOnPress(TheKeyOfThePress(e)))
+            {
+                e.Handled = true;
+                return;
+            }
+
             if (e.Key == Key.Z)
             {
                 undoSidebar.UndoStructural();
@@ -2703,6 +2763,15 @@ public partial class MainWindow : Window
 
             if (FilesKeysAreOnTheActionRow() && filesForDelete.DeleteCommand.CanExecute(null))
             {
+                // Plan 47 CB-46, 46-51b (#2190): a held Delete during a change
+                // says the busy sentence once a hold.
+                if (filesForDelete.IsStructuralChangeRunning
+                    && !_waitSaidThisHold.SayOnPress(TheKeyOfThePress(e)))
+                {
+                    e.Handled = true;
+                    return;
+                }
+
                 filesForDelete.DeleteCommand.Execute(null);
                 e.Handled = true;
                 return;
@@ -2724,6 +2793,14 @@ public partial class MainWindow : Window
             }
 
             if (filesForF2.RefuseWhileTheKeysRowIsGone())
+            {
+                e.Handled = true;
+                return;
+            }
+
+            // Plan 47 CB-46, 46-51b (#2190): F2 reads no command; during a change
+            // it says wait and arms nothing.
+            if (filesForF2.TryReportStructuralChangeBusy())
             {
                 e.Handled = true;
                 return;
@@ -2769,6 +2846,15 @@ public partial class MainWindow : Window
     {
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
         {
+            // Plan 47 CB-46, 46-51b (#2190): a held Enter during a change says
+            // the busy sentence once a hold.
+            if (_viewModel.FileSidebar?.IsStructuralChangeRunning == true
+                && !_waitSaidThisHold.SayOnPress(TheKeyOfThePress(e)))
+            {
+                e.Handled = true;
+                return;
+            }
+
             SidebarMutationNameTextBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
             // W5-4 F3: focus leaves the field only on SUCCESS — a
             // failed rename keeps the field open with the reason in
