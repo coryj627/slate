@@ -4348,7 +4348,8 @@
                         <Button Content="Save to View"
                                 Margin="0,4,8,0"
                                 AutomationProperties.AutomationId="BuilderSaveToView"
-                                Click="BuilderSaveToView_Click">
+                                Click="BuilderSaveToView_Click"
+                                PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown">
                             <Button.Style>
                                 <!-- Only an edit-view context can save to a view
                                      (red team round 1: the button sat enabled in
@@ -4365,7 +4366,8 @@
                         <Button Content="Update Saved Query"
                                 Margin="0,4,8,0"
                                 AutomationProperties.AutomationId="BuilderUpdateSavedQuery"
-                                Click="BuilderUpdateSavedQuery_Click">
+                                Click="BuilderUpdateSavedQuery_Click"
+                                PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown">
                             <Button.Style>
                                 <Style TargetType="Button" BasedOn="{StaticResource Slate.ButtonBase}">
                                     <Style.Triggers>
@@ -4379,7 +4381,8 @@
                         <Button Content="Save as Saved Query"
                                 Margin="0,4,8,0"
                                 AutomationProperties.AutomationId="BuilderSaveAsSavedQuery"
-                                Click="BuilderSaveAsSavedQuery_Click" />
+                                Click="BuilderSaveAsSavedQuery_Click"
+                                PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
                         <Button Content="Save as .base"
                                 Margin="0,4,8,0"
                                 AutomationProperties.AutomationId="BuilderSaveAsBase"

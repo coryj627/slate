@@ -554,6 +554,13 @@ internal sealed partial class WorkspaceViewModel
             completed(false, "Enter a destination path.");
             return;
         }
+        // Plan 47 CB-46, 46-51b (#2190): refused inline with the busy sentence,
+        // as a taken path is, and nothing is written.
+        if (StructuralChangeBusyReason?.Invoke() is { } structuralBusy)
+        {
+            completed(false, structuralBusy);
+            return;
+        }
         Action? hook = HistoryCreateHookForTests;
         RunHistoryWork(() =>
         {
@@ -867,6 +874,13 @@ internal sealed partial class WorkspaceViewModel
         if (trimmed.Length == 0)
         {
             completed(false, "Enter a destination path.");
+            return;
+        }
+        // Plan 47 CB-46, 46-51b (#2190): refused inline with the busy sentence,
+        // as a taken path is, and nothing is written.
+        if (StructuralChangeBusyReason?.Invoke() is { } structuralBusy)
+        {
+            completed(false, structuralBusy);
             return;
         }
         Action? hook = HistoryCreateHookForTests;

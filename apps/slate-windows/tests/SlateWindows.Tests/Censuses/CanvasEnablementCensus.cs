@@ -46,6 +46,10 @@ public sealed class CanvasEnablementCensus
             + "becomes the enabled third-arm fact"),
         ("CanvasDocumentTests.cs",
             "the registration fact becomes the enabled-and-drives fact"),
+        ("PaletteRowsThatSayWaitCensus.cs",
+            "the visual row stays among the commands that change no file "
+            + "tree: showing a projection writes nothing, so the flip "
+            + "touches nothing here"),
         ("CanvasEnablementCensus.cs",
             "this census's own markers — the census retires WITH the "
             + "flip, its job done"),

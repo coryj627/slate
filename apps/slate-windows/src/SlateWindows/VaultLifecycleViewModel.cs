@@ -362,6 +362,18 @@ internal sealed partial class VaultLifecycleViewModel
 
     public bool IsWelcomeVisible => !IsVaultOpen;
     public bool IsWorkspaceVisible => IsVaultOpen;
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the busy sentence while the
+    /// sidebar runs a rename, a move or an undo, else null.</summary>
+    public string? StructuralChangeBusyReason => FileSidebar?.StructuralChangeBusyReason;
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): whether the palette's bridge
+    /// refuses this command during a change: the sidebar's structural commands
+    /// and the workspace's.</summary>
+    public bool IsGuardedDuringAChange(ICommand command) =>
+        FileSidebar?.IsGuardedDuringAChange(command) == true
+        || Workspace?.IsGuardedDuringAChange(command) == true;
+
     public bool HasRecentVaults => RecentVaults.Count > 0;
 
     /// <summary>WB-9 (#1319, WD4): true from an open's admission to its
@@ -1690,6 +1702,10 @@ internal sealed partial class VaultLifecycleViewModel
         workspace.TemplateVaultNameProvider =
             () => Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
         workspace.TemplateNoteWritten += Workspace_TemplateNoteWritten;
+        // Plan 47 CB-46, 46-51b (#2190): the workspace's presses that write ask
+        // the sidebar's change gate, and say its busy sentence through it.
+        workspace.StructuralChangeBusyReason = () => capturedSidebar.StructuralChangeBusyReason;
+        workspace.ReportStructuralChangeBusy = capturedSidebar.TryReportStructuralChangeBusy;
         // W5-4 F9: structural reports retarget open tabs synchronously
         // at the mutation site; the event-stream retarget stays wired
         // and no-ops on already-retargeted tabs.

@@ -32,8 +32,9 @@ public partial class MainWindow
     /// press that opened it, and WPF's own guess would call the next new press a repeat.
     /// #2233: more buttons take it, for a button clicks on every Enter key-down. Those whose
     /// press writes or speaks: New note (both), New folder, Duplicate, Pin, Unpin and Add
-    /// shortcut in the Files pane, Pin/Unpin on the Queries leaf, Add condition and Add group in
-    /// the query builder, and Add section in the dashboard editor. Each repeat wrote or spoke
+    /// shortcut in the Files pane, Pin/Unpin on the Queries leaf, Add condition, Add group, Save
+    /// to View, Update Saved Query and Save as Saved Query in the query builder (plan 47 CB-46,
+    /// 46-51b), and Add section in the dashboard editor. Each repeat wrote or spoke
     /// again. Add condition's press now puts the keys on the new condition's field (#2027), so
     /// its fence holds a repeat only when no field took them. Those that open a box or a picker
     /// that hands the keys back when it is answered: Delete folder note in the Files pane, both

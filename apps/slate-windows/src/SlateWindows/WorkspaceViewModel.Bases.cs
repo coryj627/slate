@@ -80,6 +80,10 @@ internal sealed partial class WorkspaceViewModel
                 // The builder names a saved query as the list does (#1301,
                 // AR-56); it does not hold the list.
                 value.SavedQueryNamer = SavedQuerySpokenName;
+                // Plan 47 CB-46, 46-51b (#2190): the builder's saves ask the
+                // change gate at their press.
+                value.StructuralChangeBusyReason = () => StructuralChangeBusyReason?.Invoke();
+                value.ReportStructuralChangeBusy = SaidWaitForAStructuralChange;
             }
             SetField(ref _queryBuilder, value);
         }
@@ -114,6 +118,13 @@ internal sealed partial class WorkspaceViewModel
         _basesNewQueryCommand ??= new RelayCommand(
             _ =>
             {
+                // Plan 47 CB-46, 46-51b (#2190): said and refused during a change,
+                // as the Queries registry's presses are.
+                if (SaidWaitForAStructuralChange())
+                {
+                    return;
+                }
+
                 try
                 {
                     BaseQueryBuilderSheet = BaseQueryBuilderViewModel.NewQuery(
@@ -200,6 +211,12 @@ internal sealed partial class WorkspaceViewModel
 
     internal void EditSavedQueryInBuilder(string id)
     {
+        // Plan 47 CB-46, 46-51b (#2190): said and refused during a change.
+        if (SaidWaitForAStructuralChange())
+        {
+            return;
+        }
+
         SavedQuery savedQuery;
         try
         {
@@ -302,6 +319,14 @@ internal sealed partial class WorkspaceViewModel
         if (BaseQueryBuilderSheet is not { } builder
             || builder.Context.ViewPath is not { } viewPath)
         {
+            return;
+        }
+        // Plan 47 CB-46, 46-51b (#2190): refused inline with the busy sentence,
+        // as Save As Base is, before a document is opened or held for the
+        // write; the window puts the keys on the refusal.
+        if (StructuralChangeBusyReason?.Invoke() is { } busy)
+        {
+            builder.SaveError = busy;
             return;
         }
         BaseDocumentViewModel target = BaseDocumentFor(viewPath);
@@ -837,6 +862,11 @@ internal sealed partial class WorkspaceViewModel
                 BaseDocumentViewModel.NotReadyDetail));
             return;
         }
+        // Plan 47 CB-46, 46-51b (#2190): before the scope question and the save dialog.
+        if (SaidWaitForAStructuralChange())
+        {
+            return;
+        }
         if (!BasesResolveExportScope(document, "Export", out bool includeFilter))
         {
             return;
@@ -1169,6 +1199,12 @@ internal sealed partial class WorkspaceViewModel
 
     internal void DeleteDashboard(string id)
     {
+        // Plan 47 CB-46, 46-51b (#2190): said and refused during a change.
+        if (SaidWaitForAStructuralChange())
+        {
+            return;
+        }
+
         try
         {
             _session.DeleteDashboard(id);
@@ -1211,6 +1247,12 @@ internal sealed partial class WorkspaceViewModel
 
     internal void OpenDashboardEditor(string? dashboardId)
     {
+        // Plan 47 CB-46, 46-51b (#2190): said and refused during a change.
+        if (SaidWaitForAStructuralChange())
+        {
+            return;
+        }
+
         var editor = new DashboardEditorViewModel(
             dashboardId,
             dashboardId is null
@@ -1254,6 +1296,12 @@ internal sealed partial class WorkspaceViewModel
 
     internal void SaveDashboardEditor()
     {
+        // Plan 47 CB-46, 46-51b (#2190): said and refused during a change.
+        if (SaidWaitForAStructuralChange())
+        {
+            return;
+        }
+
         if (DashboardEditorSheet is not { } editor)
         {
             return;
@@ -1960,13 +2008,24 @@ internal sealed partial class WorkspaceViewModel
             WorkspaceOpenTarget.NewTab);
     }
 
-    internal void RenameSavedQuery(string id, string name)
+    /// <summary>Renames the saved query <paramref name="id"/> to <paramref name="name"/>, and
+    /// says what came of it.</summary>
+    /// <returns>True when a change running refused it: the busy sentence was said and nothing
+    /// changed, so the window keeps the rename as the reader left it. False otherwise: the
+    /// rename was made, or an empty name or a failed rename was said.</returns>
+    internal bool RenameSavedQuery(string id, string name)
     {
+        // Plan 47 CB-46, 46-51b (#2190): said and refused during a change.
+        if (SaidWaitForAStructuralChange())
+        {
+            return true;
+        }
+
         string trimmed = name.Trim();
         if (trimmed.Length == 0)
         {
             _announce(new A11yEvent.BasesSavedQueryRenameNameNeeded());
-            return;
+            return false;
         }
         try
         {
@@ -1975,7 +2034,7 @@ internal sealed partial class WorkspaceViewModel
         catch (VaultException failure)
         {
             _announce(new A11yEvent.BasesSavedQueryRenameFailed(BasePhrase.ErrorDetail(failure)));
-            return;
+            return false;
         }
         // As the Saved queries list will name it (#1301, AR-56).
         _announce(new A11yEvent.BasesSavedQueryRenamed(SavedQuerySpokenName(id, trimmed)));
@@ -2008,10 +2067,17 @@ internal sealed partial class WorkspaceViewModel
         // change, so direct documents keep their handles.
         RefreshSavedQueryDependents(id, deleted: false, reloadQueryDocuments: false);
         RefreshBaseQueries();
+        return false;
     }
 
     internal void DeleteSavedQuery(string id)
     {
+        // Plan 47 CB-46, 46-51b (#2190): said and refused during a change.
+        if (SaidWaitForAStructuralChange())
+        {
+            return;
+        }
+
         try
         {
             _session.DeleteSavedQuery(id);
@@ -2042,6 +2108,12 @@ internal sealed partial class WorkspaceViewModel
 
     internal void ExportSavedQueryAsBase(string id, string path)
     {
+        // Plan 47 CB-46, 46-51b (#2190): said and refused during a change.
+        if (SaidWaitForAStructuralChange())
+        {
+            return;
+        }
+
         string trimmed = path.Trim();
         if (trimmed.Length == 0)
         {

@@ -334,6 +334,16 @@ internal sealed class BaseQueryBuilderViewModel : PanelWorkScheduler
     /// name.</summary>
     internal Func<string, string, string> SavedQueryNamer { private get; set; } = static (_, name) => name;
 
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the busy sentence while a
+    /// rename, a move or an undo runs, else null, handed in by the workspace
+    /// when the builder opens. A builder no workspace opened never
+    /// refuses.</summary>
+    internal Func<string?> StructuralChangeBusyReason { private get; set; } = static () => null;
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): the workspace's route that says
+    /// the busy sentence during a change and answers true.</summary>
+    internal Func<bool> ReportStructuralChangeBusy { private get; set; } = static () => false;
+
     /// <summary>A saved query as the Saved queries list names it.</summary>
     private string SavedQuerySpokenName(string id, string name) => SavedQueryNamer(id, name);
 
@@ -741,6 +751,13 @@ internal sealed class BaseQueryBuilderViewModel : PanelWorkScheduler
             }
             trimmed += ".base";
         }
+        // Plan 47 CB-46, 46-51b (#2190): refused inline, as a wrong path is;
+        // the window puts the keys on the refusal.
+        if (StructuralChangeBusyReason() is { } busy)
+        {
+            SaveError = busy;
+            return false;
+        }
         if (!SyncDocument())
         {
             return false;
@@ -768,6 +785,11 @@ internal sealed class BaseQueryBuilderViewModel : PanelWorkScheduler
             _announce(new A11yEvent.BasesSavedQueryNameNeeded());
             return false;
         }
+        // Plan 47 CB-46, 46-51b (#2190): said, as its other refusals are.
+        if (ReportStructuralChangeBusy())
+        {
+            return false;
+        }
         if (!SyncDocument())
         {
             return false;
@@ -790,7 +812,9 @@ internal sealed class BaseQueryBuilderViewModel : PanelWorkScheduler
 
     public bool UpdateSavedQuery()
     {
-        if (Context.SavedQueryId is not { } id || !SyncDocument())
+        // Plan 47 CB-46, 46-51b (#2190): during a change the busy sentence is
+        // said and nothing is written.
+        if (Context.SavedQueryId is not { } id || ReportStructuralChangeBusy() || !SyncDocument())
         {
             return false;
         }

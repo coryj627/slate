@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Reflection;
+using uniffi.slate_uniffi;
 
 namespace SlateWindows.Tests;
 
@@ -17,13 +18,18 @@ internal sealed class ShownShellSidebar : IDisposable
 
     /// <param name="treeWorker">Runs the sidebar's tree work, for a fact that holds a
     /// folder's load (plan 47 CB-38b's late Reveal); null runs it on the pool.</param>
-    public ShownShellSidebar(ShownShell host, Func<Action, CancellationToken, Task>? treeWorker = null)
+    /// <param name="announce">Hears what the sidebar says, for a fact on a line it says
+    /// (plan 47 CB-46, 46-51b's wait line); null hears nothing.</param>
+    public ShownShellSidebar(
+        ShownShell host,
+        Func<Action, CancellationToken, Task>? treeWorker = null,
+        Action<A11yEvent>? announce = null)
     {
         _host = host;
         string root = host.Root;
         Sidebar = new FilesSidebarViewModel(
             host.Session,
-            _ => { },
+            announce ?? (_ => { }),
             vaultRoot: root,
             localAppDataRoot: Path.Combine(root, "device-state"),
             treeWorker: treeWorker);

@@ -59,7 +59,7 @@ internal sealed class HistorySurfaceView : UserControl
     private (string Id, string Name)? _queuedFocusKey;
     private bool _focusStepQueued;
     private bool _suppressSegmentFallbackOnce;
-    private string? _renderedRefusal;
+    private (string Message, int Press)? _renderedRefusal;
 
     /// <summary>Plan 47 CB-46 (#1989): the newest render built the Show
     /// older button.</summary>
@@ -1101,21 +1101,24 @@ internal sealed class HistorySurfaceView : UserControl
     }
 
     /// <summary>A freshly staged refusal must be PERCEIVABLE, not just
-    /// painted: focus the named refusal block once per message (there
-    /// is no live region on this surface by design).</summary>
+    /// painted: focus the named refusal block once per press (there is no
+    /// live region on this surface by design). A second press refused with
+    /// the same sentence is a new press (plan 47 CB-46, 46-51b), so the keys
+    /// land on it again; a republish of the same press does not move
+    /// them.</summary>
     private bool TryFocusFreshRefusal()
     {
-        string? refusal = Model?.DestinationStaging?.Refusal;
-        if (refusal is null)
+        if (Model?.DestinationStaging is not { Refusal: { } refusal } staging)
         {
             _renderedRefusal = null;
             return false;
         }
-        if (string.Equals(refusal, _renderedRefusal, StringComparison.Ordinal))
+        (string Message, int Press) pressed = (refusal, staging.RefusalPress);
+        if (_renderedRefusal is { } rendered && rendered == pressed)
         {
             return false;
         }
-        _renderedRefusal = refusal;
+        _renderedRefusal = pressed;
         FrameworkElement? element = FindDescendant(
             this,
             candidate => AutomationProperties.GetAutomationId(candidate)

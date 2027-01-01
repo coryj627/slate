@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Reflection;
+using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -171,6 +173,92 @@ public sealed partial class RightPaneLeafRegionTests
         Assert.Equal("All notes", host.Workspace.SavedQueries.Single(query => query.Id == id).Name);
         Assert.False(host.Shell.QueriesRenameRow.IsVisible, "Escape in the wait left the rename box open");
     });
+
+    /// <summary>Plan 47 CB-46, 46-51b (#2190): an Enter in the rename box during a change says the
+    /// wait line once and renames nothing, and the box stays as the reader left it: its row open,
+    /// the name typed with its selection, and the keys in it. The window took the refusal for a
+    /// rename made: it closed the row, let go of the query and put the keys on the list, so the
+    /// typed name was lost and Rename… filled in the old name again. Once the change ends the same
+    /// Enter renames. The press comes inside a rename in the Files tree, as the workspace gate's
+    /// facts make theirs, through the window's own input to the box that has the keys. Red at the
+    /// base, where the row closed and the keys went to the list.</summary>
+    [Fact]
+    public void AnEnterInTheRenameBoxDuringAChangeSaysWaitAndKeepsTheBox() => RunSta(() =>
+    {
+        using var host = new ShownShell(
+            startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("a.md", "# A\n"), ("r.md", "# R\n"));
+        var sidebarSaid = new List<A11yEvent>();
+        using var files = new ShownShellSidebar(host, announce: sidebarSaid.Add);
+        FilesSidebarViewModel sidebar = files.Sidebar;
+        // As the vault lifecycle wires the gate (VaultLifecycleViewModel.InitializeWorkspace), by
+        // name, as the gate's other window facts wire it, so this builds before the gate exists.
+        PropertyInfo? reason = typeof(WorkspaceViewModel).GetProperty("StructuralChangeBusyReason", GateMembers);
+        PropertyInfo? report = typeof(WorkspaceViewModel).GetProperty("ReportStructuralChangeBusy", GateMembers);
+        Assert.True(reason is not null && report is not null, "premise: the workspace has no change gate to wire");
+        reason.SetValue(host.Workspace, (Func<string?>)(() => sidebar.StructuralChangeBusyReason));
+        report.SetValue(host.Workspace, (Func<bool>)sidebar.TryReportStructuralChangeBusy);
+        sidebar.SelectedNode = Assert.Single(sidebar.RootNodes, node => node.Path == "r.md");
+        host.Settle();
+        (_, TextBox box, string id) = TheKeysOnRename(host, "All notes");
+        PressIn(host, Key.Enter);
+        host.Settle();
+        Assert.True(box.IsKeyboardFocused, $"premise: Rename… left the keys on {Describe(Keyboard.FocusedElement)}, not in its box");
+        box.Text = "Renamed notes";
+        box.Select(2, 5);
+        const string asLeft = "row open, name 'Renamed notes', selection 2+5, keys in the box";
+        Assert.True(TheBox(host, box) == asLeft, $"premise: the box is not as the reader left it: {TheBox(host, box)}");
+        int waitsBefore = WaitLines(sidebarSaid);
+        bool reached = false;
+        string during = "unread";
+        string namedDuring = "unread";
+        sidebar.BeforeStructuralCommitForTesting = () =>
+        {
+            sidebar.BeforeStructuralCommitForTesting = null;
+            reached = true;
+            PressIn(host, Key.Enter);
+            during = TheBox(host, box);
+            namedDuring = host.Session.ListSavedQueries().Single(query => query.Id == id).Name;
+        };
+
+        try
+        {
+            sidebar.MutationName = "r2.md";
+            Assert.True(sidebar.TryRenameSelected(), $"premise: the rename of r.md did not run: {sidebar.Status}");
+            host.Settle();
+        }
+        finally
+        {
+            sidebar.BeforeStructuralCommitForTesting = null;
+        }
+
+        Assert.True(reached, "premise: the rename's seam was not reached");
+        int waits = WaitLines(sidebarSaid) - waitsBefore;
+        Assert.True(waits == 1, $"the Enter in the rename box during the change said the wait line {waits} times, not once");
+        Assert.True(Renames(host) == 0, $"the Enter in the rename box during the change renamed the query {Renames(host)} times");
+        Assert.Equal("All notes", namedDuring);
+        Assert.Equal(asLeft, during);
+        Assert.True(TheBox(host, box) == asLeft, $"premise: once the change ended the box was so: {TheBox(host, box)}");
+
+        PressIn(host, Key.Enter);
+        host.Settle();
+
+        Assert.True(Renames(host) == 1, $"the Enter in the rename box after the change renamed the query {Renames(host)} times, not once");
+        Assert.Equal("Renamed notes", host.Session.ListSavedQueries().Single(query => query.Id == id).Name);
+        Assert.False(host.Shell.QueriesRenameRow.IsVisible, "the rename box stayed open after the rename");
+    });
+
+    private const BindingFlags GateMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    /// <summary>The rename box as the reader has it: its row, the name in it with its selection,
+    /// and where the keys are.</summary>
+    private static string TheBox(ShownShell host, TextBox box) =>
+        $"row {(host.Shell.QueriesRenameRow.Visibility == Visibility.Visible ? "open" : "closed")}, name '{box.Text}', "
+        + $"selection {box.SelectionStart}+{box.SelectionLength}, "
+        + (box.IsKeyboardFocused ? "keys in the box" : $"keys on {Describe(Keyboard.FocusedElement)}");
+
+    /// <summary>How many of <paramref name="said"/> are the wait line.</summary>
+    private static int WaitLines(IEnumerable<A11yEvent> said) =>
+        said.Count(item => SlateUniffiMethods.A11yRender(item).Text == "Wait for the current file operation to finish.");
 
     /// <summary>The saved query <paramref name="name"/> listed and selected on the Queries leaf,
     /// and the keys on Rename…: Rename…, its box, closed, and the query's id.</summary>
