@@ -589,6 +589,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         MathBlock[] MathBlocks,
         ReadingEmbedArtifact[] Embeds,
         OutgoingLink[] Records,
+        string[] CalloutBodies,
         long Revision);
 
     /// <summary>Plan 47 CB-26 (R10): whether a callout is folded now, from the
@@ -1306,6 +1307,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             CodeArtifactDigest(codeBlocks, codeFetchDegraded)
             + "|" + MathArtifactDigest(mathBlocks, mathFetchDegraded)
             + "|" + EmbedArtifactDigest(embeds);
+        // Plan 47 CB-46 46-73 (#1955): each callout's body digest, made here
+        // with the artifact digest, so the tab's match hashes nothing on the
+        // dispatcher.
+        string[] calloutBodies = CalloutBodyDigests(blocks);
         return new FetchResult(
             text,
             citations,
@@ -1318,7 +1323,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             embeds,
             blocks,
             inlines,
-            artifactDigest);
+            artifactDigest,
+            calloutBodies);
     }
 
     /// <summary>
@@ -2082,7 +2088,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // blocks, not by fetching them again.
         _published = new PublishedProjection(
             model, key, fetched.CodeBlocks, fetched.MathBlocks, fetched.Embeds, fetched.Records,
-            revision);
+            fetched.CalloutBodies, revision);
         BuildProjection(generation, _published);
     }
 
@@ -2103,10 +2109,18 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         int renderLimit = Math.Min(model.Count, MaximumRenderedBlocks);
         bool degraded = model.Count > renderLimit;
 
+        // Plan 47 CB-46 46-73 (#1955): the tab matches this projection's
+        // callouts, up to the render limit, with those of the last build that
+        // completed, once and before the first chunk, so every chunk reads
+        // the same identities. Each callout's body digest, made on the fetch
+        // task, goes with its shape.
+        CalloutMatch callouts = _tab.MatchCallouts(
+            ReadingDocumentBuilder.CalloutShapes(model, renderLimit), published.CalloutBodies);
         var context = new ReadingListBuildContext
         {
             CodePreambleVerbosity = _codePreambleVerbosity?.Invoke() ?? CodePreambleVerbosity.PreambleOnly,
             CalloutFoldChoice = _tab.CalloutFoldChoice,
+            Callouts = callouts,
         };
         int firstEnd = Math.Min(BuildChunkBlocks, renderLimit);
         // Excluded from the memo on purpose: CodeBlock carries arrays
@@ -2392,6 +2406,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         foreach (string toggled in _foldsInBuild)
         {
             _ = _foldsToPutBack.Remove(toggled);
+        }
+        // Plan 47 CB-46 46-73 (#1955): every callout of this projection is
+        // built, so the tab matches the next one with these. A build replaced
+        // halfway, or one that failed, never comes here and leaves the tab's
+        // list as it was.
+        if (context.Callouts is { } built)
+        {
+            _tab.CommitCallouts(built);
         }
         // A stream nobody heard delivered nothing past chunk 1: leave
         // the memo empty so the next binding's EnsureProjected (or any
@@ -2760,7 +2782,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         ReadingEmbedArtifact[] Embeds,
         ReadingBlock[] Blocks,
         ReadingBlockInlines[] Inlines,
-        string ArtifactDigest);
+        string ArtifactDigest,
+        string[] CalloutBodies);
 
     /// <summary>
     /// The §10.1 memo triple. Citations and records are uniffi records
@@ -2801,6 +2824,45 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             && _records.SequenceEqual(other._records)
             && string.Equals(_codeDigest, other._codeDigest, StringComparison.Ordinal)
             && string.Equals(_landedDigest, other._landedDigest, StringComparison.Ordinal);
+    }
+
+    /// <summary>Plan 47 CB-46 46-73 (#1955), the owner's call on 2026-12-28:
+    /// a digest of each callout's body, one per callout block in the order
+    /// the blocks come, which is the order the tab's match meets the first
+    /// of them in (ReadingDocumentBuilder.CalloutShapes). A callout's body is
+    /// every block after its title line that starts before the callout's
+    /// end, as the builder builds it, an inner callout's title line
+    /// included. Each such block's source, as the reading model gives it, is
+    /// hashed once, its CRLF and lone CR line endings read as LF so a change
+    /// of line endings leaves it the same, and each callout's digest
+    /// combines its blocks' hashes in order. A
+    /// callout with no body has the digest of nothing, like every other
+    /// one with none. The match gives a fold to a callout left over with no
+    /// close title only from one whose digest is the same. Made on the fetch
+    /// task, as the artifact digest is.</summary>
+    internal static string[] CalloutBodyDigests(ReadingBlock[] blocks)
+    {
+        var digests = new List<string>();
+        var hashes = new byte[]?[blocks.Length];
+        using var body = System.Security.Cryptography.IncrementalHash.CreateHash(
+            System.Security.Cryptography.HashAlgorithmName.SHA256);
+        for (int at = 0; at < blocks.Length; at++)
+        {
+            if (blocks[at].Kind is not ReadingBlockKind.Callout callout)
+            {
+                continue;
+            }
+            for (int inside = at + 1; inside < blocks.Length && blocks[inside].ByteStart < callout.End; inside++)
+            {
+                byte[] hash = hashes[inside] ??= System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(blocks[inside].Source
+                        .Replace("\r\n", "\n", StringComparison.Ordinal)
+                        .Replace('\r', '\n')));
+                body.AppendData(hash);
+            }
+            digests.Add(Convert.ToHexString(body.GetHashAndReset()));
+        }
+        return [.. digests];
     }
 
     /// <summary>

@@ -731,6 +731,15 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
             // belongs to the note it was made in; a same-item reload keeps it.
             ClearCalloutFolds();
         }
+        else if (_isMissingFromDisk || _retargetedWhileMissing)
+        {
+            // Plan 47 CB-46 46-73 (#1955): a re-seat of a missing tab keeps
+            // the folds and the callouts last shown, as a same-item reload
+            // does, but the note at the path may be another one now (46-90,
+            // below), so the first match after it pairs only callouts of the
+            // same type, marker and title.
+            MatchCalloutsExactlyNext();
+        }
         // Plan 47 CB-46 PR 46-90 (#2248): a same-item reload keeps the
         // reader's place in the note for the tab's next reading model, as it
         // keeps the note's folds. An in-place change of item keeps none, and
