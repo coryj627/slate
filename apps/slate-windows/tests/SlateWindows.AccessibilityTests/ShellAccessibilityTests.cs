@@ -12043,32 +12043,31 @@ public sealed partial class ShellAccessibilityTests
 
     /// <summary>
     /// #2021: bring the window to the front and wait, up to
-    /// <paramref name="bound"/>, until a window of its process is the
+    /// <paramref name="bound"/>, until a window of its thread is the
     /// system's foreground window, and fail with the desktop's account of the
-    /// foreground when none is. Slate reads its launch lines only once it has
-    /// had focus for 1.5 s, unbroken, and any window of its process gives it
-    /// focus, so a journey that waits for one first brings the window there
+    /// foreground when none is. Slate reads its launch lines only once such a
+    /// window has been at the front for 1.5 s, unbroken, so a journey that
+    /// waits for one first brings the window there
     /// (<see cref="TakeTheFront"/>), with no fixed pause after: the wait is on
     /// the foreground itself.
     /// </summary>
     private static void BringToTheFront(Window window, TimeSpan bound)
     {
         TakeTheFront(window);
-        int processId = window.Properties.ProcessId.Value;
+        uint thread = NativeForeground.GetWindowThreadProcessId(window.Properties.NativeWindowHandle.Value, out _);
         Assert.True(
-            SpinWait.SpinUntil(() => ForegroundIsOf(processId), bound),
-            $"No window of Slate's process came to the front within {bound.TotalSeconds} s, so the launch lines it "
-            + "holds for focus would not be read. " + FocusDiagnosis());
+            SpinWait.SpinUntil(() => ForegroundIsOf(thread), bound),
+            $"No window of Slate's main window's thread came to the front within {bound.TotalSeconds} s, so the "
+            + "launch lines it holds for focus would not be read. " + FocusDiagnosis());
     }
 
     /// <summary>#2021: whether the system's foreground window is one of
-    /// <paramref name="processId"/>'s; no window at the front is no
+    /// <paramref name="thread"/>'s; no window at the front is no
     /// one's.</summary>
-    private static bool ForegroundIsOf(int processId)
+    private static bool ForegroundIsOf(uint thread)
     {
         IntPtr foreground = NativeForeground.GetForegroundWindow();
-        _ = NativeForeground.GetWindowThreadProcessId(foreground, out uint owner);
-        return foreground != IntPtr.Zero && owner == (uint)processId;
+        return foreground != IntPtr.Zero && NativeForeground.GetWindowThreadProcessId(foreground, out _) == thread;
     }
 
     /// <summary>
@@ -12091,25 +12090,22 @@ public sealed partial class ShellAccessibilityTests
     /// <summary>
     /// #2021: keeps Slate at the front while a gate helper waits on its
     /// launch lines or its launch's settled line, since Slate reads them only
-    /// once it has had focus for 1.5 s. <see cref="Keep"/> runs once per pass
-    /// of the helper's own spin, so it ends at the wait's own bound. With a
-    /// window of Slate's process at the front, the main window or a popover,
-    /// dialog or second window of Slate's, it takes nothing. With no window at
-    /// the front, no one's to take, it takes the front for Slate's window
-    /// (<see cref="TakeTheFront"/>) at every pass, records no loss, and counts
-    /// the pass. With a window of another process at the front, it records who
-    /// holds it and how far into the wait, and takes the front back once for
-    /// that window, so a window that keeps the front is not fought for the
-    /// rest of the spin; another window of another process that takes the
-    /// front after it is a loss of its own. <see cref="Losses"/> lists every
-    /// loss, and says how many passes found no window at the front, for the
-    /// failure message.
+    /// once a window of its main window's thread has been at the front for
+    /// 1.5 s. <see cref="Keep"/> runs once per pass of the helper's own spin.
+    /// With such a window at the front it takes nothing. It never takes the
+    /// front from a window Slate opened: one of another Slate thread, such as
+    /// the Recycle Bin worker's prompt, is recorded and left there, and the
+    /// wait fails at its bound with it named. A window of another process is
+    /// recorded, and the front taken back once for it. With no window at the
+    /// front it takes the front for Slate's window at each pass and counts the
+    /// pass. <see cref="Losses"/> lists each, for the failure message.
     /// </summary>
     private sealed class FrontKeeper(Window window, int processId)
     {
         private readonly Stopwatch _since = Stopwatch.StartNew();
         private readonly List<string> _losses = [];
         private IntPtr _lostTo = IntPtr.Zero;
+        private uint? _thread;
         private int _emptyPasses;
 
         internal void Keep()
@@ -12122,8 +12118,9 @@ public sealed partial class ShellAccessibilityTests
                 return;
             }
 
-            _ = NativeForeground.GetWindowThreadProcessId(foreground, out uint owner);
-            if (owner == (uint)processId)
+            uint thread = NativeForeground.GetWindowThreadProcessId(foreground, out uint owner);
+            _thread ??= NativeForeground.GetWindowThreadProcessId(window.Properties.NativeWindowHandle.Value, out _);
+            if (thread == _thread)
             {
                 _lostTo = IntPtr.Zero;
                 return;
@@ -12132,15 +12129,19 @@ public sealed partial class ShellAccessibilityTests
             if (foreground != _lostTo)
             {
                 _lostTo = foreground;
-                _losses.Add($"at {(int)_since.Elapsed.TotalMilliseconds} ms, {DescribeWindow(foreground)}");
-                TakeTheFront(window);
+                bool slates = owner == (uint)processId;
+                _losses.Add($"at {(int)_since.Elapsed.TotalMilliseconds} ms, {DescribeWindow(foreground)}{(slates ? ", a window Slate opened, left there" : "")}");
+                if (!slates)
+                {
+                    TakeTheFront(window);
+                }
             }
         }
 
         internal string Losses() =>
             (_losses.Count == 0
-                ? "No window of another process took the front"
-                : $"A window of another process took the front {_losses.Count} time(s), and the front was taken back once each: "
+                ? "No other window took the front"
+                : $"Another window took the front {_losses.Count} time(s), and the front was taken back once for each but Slate's own: "
                     + string.Join("; ", _losses))
             + (_emptyPasses == 0
                 ? "."

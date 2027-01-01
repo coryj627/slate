@@ -613,7 +613,7 @@ public sealed class ShellSealAdmissionCensus
     [InlineData("hwnd-hook-reads-keys", "        if (message == WmEnable)\n        {\n            Recompute();\n        }\n\n        if (message == 0x0100)\n        {\n            Recompute();\n        }")]
     [InlineData("hwnd-hook-second", "class Other { void M(HwndSource source) { source.AddHook(Hook); } }")]
     // #2021: the announcement dispatcher's hook reads WM_ACTIVATEAPP and nothing else.
-    [InlineData("hwnd-hook-activations-reads-keys", "        if (message == WmActivateApp)\n        {\n            ActivateApp(wParam != IntPtr.Zero, unchecked((uint)lParam.ToInt64()));\n        }\n\n        if (message == 0x0100)\n        {\n            ActivateApp(true, 0);\n        }")]
+    [InlineData("hwnd-hook-activations-reads-keys", "        if (message == WmActivateApp)\n        {\n            ActivateApp(wParam != IntPtr.Zero);\n        }\n\n        if (message == 0x0100)\n        {\n            ActivateApp(true);\n        }")]
     [InlineData("input-override-key", "partial class MainWindow { protected override void OnPreviewKeyDown(KeyEventArgs e) { } }")]
     [InlineData("input-override-pointer", "partial class MainWindow { protected override void OnPreviewMouseDown(MouseButtonEventArgs e) { } }")]
     // CB-38: a drag's arguments are no input arguments, so a drop route and a
@@ -690,7 +690,7 @@ public sealed class ShellSealAdmissionCensus
                 : unit)),
             "hwnd-hook-second" => HwndHookOffenders(ShellUnits().Append(new Unit("Other.cs", Parse(source)))),
             "hwnd-hook-activations-reads-keys" => HwndHookOffenders(ShellUnits().Select(unit => unit.Name == DispatcherFile
-                ? new Unit(unit.Name, Parse(PlantedText(DispatcherFile, "        if (message == WmActivateApp)\n        {\n            ActivateApp(wParam != IntPtr.Zero, unchecked((uint)lParam.ToInt64()));\n        }", source)))
+                ? new Unit(unit.Name, Parse(PlantedText(DispatcherFile, "        if (message == WmActivateApp)\n        {\n            ActivateApp(wParam != IntPtr.Zero);\n        }", source)))
                 : unit)),
             "input-override-key" or "input-override-pointer" or "input-override-drop" or "input-override-aliased-drop" or "input-override-aliased-touch" =>
                 PlantedOnly(WithPlanted(source), static (planted, trees) => InputOverrideOffenders(planted, trees)),
@@ -1156,8 +1156,8 @@ public sealed class ShellSealAdmissionCensus
     /// nothing else, for Snap Layouts over maximize (a native caption's
     /// clicks never reached the seal either); and since #2021 the
     /// announcement dispatcher's, which reads WM_ACTIVATEAPP and nothing
-    /// else, handles none, and only marks when Slate gains focus or loses it
-    /// to another process. The name is older than the second and third
+    /// else, handles none, and only marks when its window's thread gains
+    /// activation or loses it. The name is older than the second and third
     /// hooks; WB-15's verification recipe lists it.</summary>
     [Fact]
     public void TheOnlyHwndHookIsTheModalLoopMonitorsAndItReadsWmEnableOnly()
@@ -2988,11 +2988,11 @@ public sealed class ShellSealAdmissionCensus
     private const string MonitorHookBody = "{if(message==WmEnable){Recompute();}returnIntPtr.Zero;}";
 
     /// <summary>#2021: the announcement dispatcher, whose HWND hook reads WM_ACTIVATEAPP to learn
-    /// that activation came to Slate's windows or left for another process's.</summary>
+    /// that activation came to its window's thread or left it.</summary>
     private const string DispatcherFile = "AccessibilityNotificationDispatcher.cs";
 
     private const string ActivateAppHookBody =
-        "{if(message==WmActivateApp){ActivateApp(wParam!=IntPtr.Zero,unchecked((uint)lParam.ToInt64()));}returnIntPtr.Zero;}";
+        "{if(message==WmActivateApp){ActivateApp(wParam!=IntPtr.Zero);}returnIntPtr.Zero;}";
 
     /// <summary>Every <c>AddHook</c> in the shell: exactly the monitor's,
     /// its <c>Hook</c> pinned whole, the title bar's, and the announcement

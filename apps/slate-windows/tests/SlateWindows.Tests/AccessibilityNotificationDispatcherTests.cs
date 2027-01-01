@@ -353,6 +353,33 @@ public sealed class AccessibilityNotificationDispatcherTests
     private static void RunSta(Action body) =>
         StaThread.Run(body, TimeSpan.FromSeconds(60), "STA body timed out.");
 
+    /// <summary>#2021: runs <paramref name="body"/> as <see cref="RunSta"/> does, handing it a
+    /// window of another thread of this process and that thread's id, as the Recycle Bin
+    /// worker's prompt would be: a message-only window of the calling thread, never shown, and
+    /// destroyed after.</summary>
+    private static void WithAnotherSlateThread(Action<(IntPtr Window, uint Thread)> body)
+    {
+        uint thread = (uint)NativeWindow.GetCurrentThreadId();
+        IntPtr window = CreateWindowExW(0, "STATIC", null, 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        Assert.NotEqual(IntPtr.Zero, window);
+        try
+        {
+            RunSta(() => body((window, thread)));
+        }
+        finally
+        {
+            _ = DestroyWindow(window);
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowExW(
+        int exStyle, string className, string? windowName, int style, int x, int y, int width, int height,
+        IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr window);
+
     /// <summary>
     /// OD-7, the launch phase: while Unadvised — here the status provider not
     /// yet connected, as at a launch's first frame — a posted line is QUEUED,
@@ -1769,15 +1796,17 @@ public sealed class AccessibilityNotificationDispatcherTests
     }
 
     /// <summary>#2021, the production wiring: the element constructor asks whether a window of
-    /// Slate's own process is the system's foreground window. Over an element in no window there
-    /// is nothing to wait for. Built before its window is shown, as MainWindow builds its own, it
-    /// asks once the window is shown: with no window at the front the answer is no, and with the
-    /// window's own handle there, yes, though the window was never activated. The unit host
-    /// cannot be relied on to hold the foreground, nor to keep its other windows out of it
-    /// (Windows' foreground lock gives it to a process started by the one that holds it), so the
-    /// foreground is given in GetForegroundWindow's place.</summary>
+    /// the thread that owns its window is the system's foreground window. Over an element in no
+    /// window there is nothing to wait for. Built before its window is shown, as MainWindow
+    /// builds its own, it asks once the window is shown: with no window at the front the answer
+    /// is no; with a window of another thread of this process there, standing for the Recycle
+    /// Bin worker's prompt, no; and with the window's own handle there, yes, though the window
+    /// was never activated. The unit host cannot be relied on to hold the foreground, nor to
+    /// keep its other windows out of it (Windows' foreground lock gives it to a process started
+    /// by the one that holds it), so the foreground is given in GetForegroundWindow's
+    /// place.</summary>
     [Fact]
-    public void TheElementConstructorAsksWhetherAWindowOfSlatesProcessIsTheForegroundWindow() => RunSta(() =>
+    public void TheElementConstructorAsksWhetherAWindowOfItsWindowsThreadIsTheForegroundWindow() => WithAnotherSlateThread(prompt =>
     {
         Assert.Null(new AccessibilityNotificationDispatcher(new TextBlock()).WindowAtFront);
 
@@ -1798,6 +1827,8 @@ public sealed class AccessibilityNotificationDispatcherTests
             window.Show();
             Assert.False(window.IsActive, "premise: the window was never activated, so only the focus check can say yes");
             Assert.NotNull(atFront);
+            Assert.False(atFront());
+            foreground = prompt.Window;
             Assert.False(atFront());
             foreground = new WindowInteropHelper(window).Handle;
             Assert.True(atFront());
@@ -1838,48 +1869,51 @@ public sealed class AccessibilityNotificationDispatcherTests
         Assert.Equal([$"outcome=drained, lines=2, lost=0, at={(int)(frontAt + wait).TotalMilliseconds}ms, advise=present"], launch.Settled);
     }
 
-    /// <summary>#2021, the focus check itself: a window of Slate's own process at the front is
-    /// Slate's.</summary>
+    /// <summary>#2021, the focus check itself: a window of the thread that owns Slate's window,
+    /// at the front, is Slate's.</summary>
     [Fact]
     public void TheForegroundCheckSaysYesForTheWindowsOwnHandle()
     {
         var handle = new IntPtr(0x10010);
-        uint slate = (uint)Environment.ProcessId;
-        Assert.True(AccessibilityNotificationDispatcher.IsSlatesWindow(handle, slate, slate));
+        const uint thread = 7001;
+        Assert.True(AccessibilityNotificationDispatcher.IsSlatesWindow(handle, thread, thread));
     }
 
-    /// <summary>#2021, the focus check itself: a window of another process at the front is not
-    /// Slate's, so Slate does not have focus.</summary>
+    /// <summary>#2021, the focus check itself: a window of another process, whose thread is
+    /// another, at the front is not Slate's, so Slate does not have focus.</summary>
     [Fact]
     public void AWindowOfAnotherProcessInFrontDoesNotCountAsFocus()
     {
-        uint slate = (uint)Environment.ProcessId;
-        Assert.False(AccessibilityNotificationDispatcher.IsSlatesWindow(new IntPtr(0x20020), slate + 1, slate));
+        Assert.False(AccessibilityNotificationDispatcher.IsSlatesWindow(new IntPtr(0x20020), 7002, 7001));
     }
 
     /// <summary>#2021, the focus check itself: no window at the front, a zero handle, is not
-    /// Slate's, whatever process the lookup reports for it.</summary>
+    /// Slate's, whatever thread the lookup reports for it.</summary>
     [Fact]
     public void TheForegroundCheckSaysNoForAWindowWithNoHandle()
     {
-        uint slate = (uint)Environment.ProcessId;
-        Assert.False(AccessibilityNotificationDispatcher.IsSlatesWindow(IntPtr.Zero, slate, slate));
+        const uint thread = 7001;
+        Assert.False(AccessibilityNotificationDispatcher.IsSlatesWindow(IntPtr.Zero, thread, thread));
     }
 
-    /// <summary>#2021, the production wiring: WM_ACTIVATEAPP. Activation coming to Slate's
-    /// windows opens a focus spell only when Slate's window is then the foreground window, since
-    /// in #2021's refused launches activation came while another program kept the foreground.
-    /// Activation leaving for a thread of another process closes the spell, and activation
-    /// moving to a thread of Slate's own process, another of its windows, keeps it. The
-    /// foreground is given in GetForegroundWindow's place, and the thread lookup in OpenThread's,
-    /// with one thread of Slate's process and one of another; each message is the
-    /// WM_ACTIVATEAPP Windows sends (<see cref="WindowActivation"/>).</summary>
+    /// <summary>#2021, the focus check itself: before the hook takes the thread that owns
+    /// Slate's window, zero, no window is Slate's, even one whose thread the lookup cannot
+    /// tell.</summary>
     [Fact]
-    public void AnActivationToAnotherProcessBreaksTheSpellAndOneToSlatesOwnThreadDoesNot() => RunSta(() =>
+    public void NoWindowIsSlatesBeforeTheHookTakesItsThread()
     {
-        const uint slatesThread = 7001;
-        const uint othersThread = 7002;
-        uint slate = (uint)Environment.ProcessId;
+        Assert.False(AccessibilityNotificationDispatcher.IsSlatesWindow(new IntPtr(0x30030), 0, 0));
+    }
+
+    /// <summary>#2021, the production wiring: WM_ACTIVATEAPP. Activation leaving for another
+    /// thread of Slate's process closes the spell, as leaving for another program's does. The
+    /// Recycle Bin worker's prompt, here a window of another thread of this process, takes
+    /// activation and the front from Slate's window while its spell is open. The foreground is
+    /// given in GetForegroundWindow's place, and each message is the WM_ACTIVATEAPP Windows
+    /// sends (<see cref="WindowActivation"/>).</summary>
+    [Fact]
+    public void AnActivationLeavingForAnotherSlateThreadClosesTheSpell() => WithAnotherSlateThread(prompt =>
+    {
         var status = new TextBlock { Text = "Vault status" };
         var window = new Window
         {
@@ -1895,22 +1929,13 @@ public sealed class AccessibilityNotificationDispatcherTests
         {
             IntPtr handle = new WindowInteropHelper(window).EnsureHandle();
             window.Show();
-            var dispatcher = new AccessibilityNotificationDispatcher(status)
-            {
-                ForegroundWindow = () => foreground,
-                ProcessOfThread = thread => thread == slatesThread ? slate : slate + 1,
-            };
-            WindowActivation.ActivateApp(window, active: true, othersThread);
-            Assert.Null(dispatcher.FocusSince);
-
+            var dispatcher = new AccessibilityNotificationDispatcher(status) { ForegroundWindow = () => foreground };
             foreground = handle;
-            WindowActivation.ActivateApp(window, active: true, othersThread);
-            Assert.NotNull(dispatcher.FocusSince);
+            WindowActivation.ActivateApp(window, active: true, 7002);
+            Assert.True(dispatcher.FocusSince is not null, "premise: activation with Slate's window at the front opened a spell");
 
-            WindowActivation.ActivateApp(window, active: false, slatesThread);
-            Assert.NotNull(dispatcher.FocusSince);
-
-            WindowActivation.ActivateApp(window, active: false, othersThread);
+            foreground = prompt.Window;
+            WindowActivation.ActivateApp(window, active: false, prompt.Thread);
             Assert.Null(dispatcher.FocusSince);
         }
         finally
@@ -1919,16 +1944,17 @@ public sealed class AccessibilityNotificationDispatcherTests
         }
     });
 
-    /// <summary>#2021, the production wiring: activation that comes to Slate from another
-    /// process's thread starts the focus spell afresh, even while one is open, since Slate cannot
-    /// have had focus just before it: a loss went unseen, as when activation left by another of
-    /// Slate's threads. Slate gains focus at a launch line's post 5 s in, and at 6 s its window
-    /// gets WM_ACTIVATEAPP from a thread the lookup places in another process, with no message
-    /// of a loss before it: the spell starts at 6 s. The window is never shown, the message is
-    /// the one Windows sends (<see cref="WindowActivation"/>), and the thread lookup places
-    /// every thread in another process.</summary>
+    /// <summary>#2021, the production wiring: activation that comes to Slate from any other
+    /// thread, another program's or another of Slate's own, starts the focus spell afresh, even
+    /// while one is open, since the thread that owns Slate's window had no activation just
+    /// before it. Slate gains focus at a launch line's post 5 s in. At 6 s its window gets
+    /// WM_ACTIVATEAPP from another program's thread, with no message of a loss before it, and
+    /// the spell starts at 6 s; at 7 s it gets one from the Recycle Bin worker's prompt, here a
+    /// window of another thread of this process, and the spell starts at 7 s. The window is
+    /// never shown, and each message is the one Windows sends
+    /// (<see cref="WindowActivation"/>).</summary>
     [Fact]
-    public void AnActivationFromAnotherProcessStartsTheFocusSpellAfresh() => RunSta(() =>
+    public void AnActivationFromAnyOtherThreadStartsTheFocusSpellAfresh() => WithAnotherSlateThread(prompt =>
     {
         var window = new Window
         {
@@ -1941,7 +1967,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         try
         {
             _ = new WindowInteropHelper(window).EnsureHandle();
-            var launch = new LaunchHarness(withWindow: true) { WindowFront = true, ThreadOwner = _ => (uint)Environment.ProcessId + 1 };
+            var launch = new LaunchHarness(withWindow: true) { WindowFront = true };
             launch.Dispatcher.HookActivateApp(window);
             launch.Now = TimeSpan.FromSeconds(5);
             launch.Post("Vault opened.");
@@ -1950,6 +1976,10 @@ public sealed class AccessibilityNotificationDispatcherTests
             launch.Now = TimeSpan.FromSeconds(6);
             WindowActivation.ActivateApp(window, active: true, 7002);
             Assert.Equal(TimeSpan.FromSeconds(6), launch.Dispatcher.FocusSince);
+
+            launch.Now = TimeSpan.FromSeconds(7);
+            WindowActivation.ActivateApp(window, active: true, prompt.Thread);
+            Assert.Equal(TimeSpan.FromSeconds(7), launch.Dispatcher.FocusSince);
         }
         finally
         {
@@ -1958,14 +1988,12 @@ public sealed class AccessibilityNotificationDispatcherTests
     });
 
     /// <summary>#2021, the production wiring: activation that comes to Slate from another
-    /// process's thread drops the open spell even while no window of Slate's is at the front,
+    /// program's thread drops the open spell even while no window of Slate's is at the front,
     /// and the first check that finds one there opens a spell. Slate gains focus at a launch
-    /// line's post 5 s in. At 6 s its window gets WM_ACTIVATEAPP from a thread the lookup places
-    /// in another process while no window of Slate's is at the front, and the spell is gone. At
-    /// 7 s Slate's window is at the front, and the next check opens the spell there, not at
-    /// 5 s. The window is never shown, the message is the one Windows sends
-    /// (<see cref="WindowActivation"/>), and the thread lookup places every thread in another
-    /// process.</summary>
+    /// line's post 5 s in. At 6 s its window gets WM_ACTIVATEAPP from that thread while no
+    /// window of Slate's is at the front, and the spell is gone. At 7 s Slate's window is at the
+    /// front, and the next check opens the spell there, not at 5 s. The window is never shown,
+    /// and the message is the one Windows sends (<see cref="WindowActivation"/>).</summary>
     [Fact]
     public void AnActivationFromAnotherProcessDropsTheOpenSpellAndTheNextCheckOpensOne() => RunSta(() =>
     {
@@ -1980,7 +2008,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         try
         {
             _ = new WindowInteropHelper(window).EnsureHandle();
-            var launch = new LaunchHarness(withWindow: true) { WindowFront = true, ThreadOwner = _ => (uint)Environment.ProcessId + 1 };
+            var launch = new LaunchHarness(withWindow: true) { WindowFront = true };
             launch.Dispatcher.HookActivateApp(window);
             launch.Now = TimeSpan.FromSeconds(5);
             launch.Post("Vault opened.");
@@ -2002,50 +2030,13 @@ public sealed class AccessibilityNotificationDispatcherTests
         }
     });
 
-    /// <summary>#2021, the production wiring: activation that comes to Slate from a thread of
-    /// its own process keeps the open spell, since focus stayed with Slate. Slate gains focus at
-    /// a launch line's post 5 s in, and at 6 s its window gets WM_ACTIVATEAPP from a thread the
-    /// lookup places in Slate's process: the spell still runs from 5 s. The window is never
-    /// shown, the message is the one Windows sends (<see cref="WindowActivation"/>), and the
-    /// thread lookup places every thread in Slate's process.</summary>
-    [Fact]
-    public void AnActivationFromSlatesOwnThreadKeepsTheOpenSpell() => RunSta(() =>
-    {
-        var window = new Window
-        {
-            Width = 400,
-            Height = 300,
-            ShowInTaskbar = false,
-            WindowStyle = WindowStyle.None,
-            ShowActivated = false,
-        };
-        try
-        {
-            _ = new WindowInteropHelper(window).EnsureHandle();
-            var launch = new LaunchHarness(withWindow: true) { WindowFront = true, ThreadOwner = _ => (uint)Environment.ProcessId };
-            launch.Dispatcher.HookActivateApp(window);
-            launch.Now = TimeSpan.FromSeconds(5);
-            launch.Post("Vault opened.");
-            Assert.True(launch.Dispatcher.FocusSince == TimeSpan.FromSeconds(5), "premise: the post opened the spell at 5 s");
-
-            launch.Now = TimeSpan.FromSeconds(6);
-            WindowActivation.ActivateApp(window, active: true, 7001);
-            Assert.Equal(TimeSpan.FromSeconds(5), launch.Dispatcher.FocusSince);
-        }
-        finally
-        {
-            window.Close();
-        }
-    });
-
     /// <summary>#2021, the production wiring: activation that brings Slate focus while launch
     /// lines wait starts the poll itself, before any check. Every other term holds from the
     /// first frame and Slate is in the background, so the lines wait with no poll, the watch
     /// checking. At 1 s Slate's window is at the front and gets WM_ACTIVATEAPP from another
-    /// process's thread: the spell opens and the poll runs, the watch stopped, with no tick
+    /// program's thread: the spell opens and the poll runs, the watch stopped, with no tick
     /// between, and the poll's tick a wait later drains the lines. The window is never shown,
-    /// the message is the one Windows sends, and the thread lookup places every thread in
-    /// another process.</summary>
+    /// and the message is the one Windows sends.</summary>
     [Fact]
     public void AnActivationThatBringsFocusStartsThePollBeforeAnyCheck() => RunSta(() =>
     {
@@ -2062,7 +2053,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         try
         {
             _ = new WindowInteropHelper(window).EnsureHandle();
-            var launch = new LaunchHarness(withWindow: true) { Connected = true, ThreadOwner = _ => (uint)Environment.ProcessId + 1 };
+            var launch = new LaunchHarness(withWindow: true) { Connected = true };
             launch.Dispatcher.HookActivateApp(window);
             Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
             launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
@@ -2095,8 +2086,7 @@ public sealed class AccessibilityNotificationDispatcherTests
     /// 1 s by WM_ACTIVATEAPP and the poll runs. At 2 s another program takes the foreground, and
     /// Slate's window gets WM_ACTIVATEAPP leaving for a thread of that program's: the poll
     /// stops, the watch runs, the spell is closed, and nothing is raised. The window is never
-    /// shown, the message is the one Windows sends, and the thread lookup places every thread
-    /// in another process.</summary>
+    /// shown, and the message is the one Windows sends.</summary>
     [Fact]
     public void AnActivationToAnotherProcessStopsThePollAndTheWatchChecksInstead() => RunSta(() =>
     {
@@ -2111,7 +2101,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         try
         {
             _ = new WindowInteropHelper(window).EnsureHandle();
-            var launch = new LaunchHarness(withWindow: true) { Connected = true, ThreadOwner = _ => (uint)Environment.ProcessId + 1 };
+            var launch = new LaunchHarness(withWindow: true) { Connected = true };
             launch.Dispatcher.HookActivateApp(window);
             Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
             launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
@@ -2134,11 +2124,65 @@ public sealed class AccessibilityNotificationDispatcherTests
         }
     });
 
-    /// <summary>#2021, the production wiring: any window of Slate's process at the front is
-    /// focus, another of its windows as well as the one the dispatcher speaks for, since NVDA
-    /// reads a program's notifications by the process that holds its focus. Two windows of this
-    /// process; the foreground is given as the other window's handle in GetForegroundWindow's
-    /// place, and the dispatcher's own window is never activated.</summary>
+    /// <summary>#2021, the production wiring: a trip away by way of another Slate thread's
+    /// window starts the wait again. Every other term holds from the first frame. Slate gains
+    /// focus at the watch's check 1 s in, and the poll runs. At 2.4 s the Recycle Bin worker's
+    /// prompt, here a window of another thread of this process, takes activation, and Slate's
+    /// window gets WM_ACTIVATEAPP leaving for it. Another program's window then takes the front
+    /// from the prompt and gives it back, between checks, which sends Slate's window nothing.
+    /// At 2.6 s activation comes back from the prompt. The next check raises nothing, and the
+    /// lines go out a wait after 2.6 s. The window is never shown, and each message is the one
+    /// Windows sends (<see cref="WindowActivation"/>).</summary>
+    [Fact]
+    public void ATripAwayByWayOfAnotherSlateThreadsWindowStartsTheWaitAgain() => WithAnotherSlateThread(prompt =>
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan back = TimeSpan.FromMilliseconds(2600);
+        var window = new Window
+        {
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        try
+        {
+            _ = new WindowInteropHelper(window).EnsureHandle();
+            var launch = new LaunchHarness(withWindow: true) { Connected = true };
+            launch.Dispatcher.HookActivateApp(window);
+            launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+            launch.Now = TimeSpan.FromSeconds(1);
+            launch.WindowFront = true;
+            launch.NextCheck();
+            Assert.True(launch.Dispatcher.FocusSince == TimeSpan.FromSeconds(1) && launch.Tick is not null, "premise: the watch's check opened the spell at 1 s and started the poll");
+
+            launch.Now = TimeSpan.FromMilliseconds(2400);
+            launch.WindowFront = false;
+            WindowActivation.ActivateApp(window, active: false, prompt.Thread);
+            launch.Now = back;
+            launch.WindowFront = true;
+            WindowActivation.ActivateApp(window, active: true, prompt.Thread);
+            launch.NextCheck();
+            Assert.Empty(launch.Raised);
+            launch.Now = back + wait - TimeSpan.FromMilliseconds(1);
+            launch.NextCheck();
+            Assert.Empty(launch.Raised);
+
+            launch.Now = back + wait;
+            launch.NextCheck();
+            Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021, the production wiring: any window of the thread that owns the
+    /// dispatcher's window, at the front, is focus, another of its windows as well as that one.
+    /// Two windows of this thread; the foreground is given as the other window's handle in
+    /// GetForegroundWindow's place, and the dispatcher's own window is never activated.</summary>
     [Fact]
     public void AnotherSlateWindowInFrontCountsAsFocus() => RunSta(() =>
     {
@@ -2175,18 +2219,6 @@ public sealed class AccessibilityNotificationDispatcherTests
             window.Close();
         }
     });
-
-    /// <summary>#2021, the thread lookup WM_ACTIVATEAPP's other thread is read with: a thread
-    /// of Slate's own process is placed in it, and a thread OpenThread cannot open, here thread
-    /// zero, in none.</summary>
-    [Fact]
-    public void TheThreadLookupPlacesSlatesOwnThreadInItsProcessAndAThreadItCannotOpenInNone()
-    {
-        using Process current = Process.GetCurrentProcess();
-        uint thread = (uint)current.Threads[0].Id;
-        Assert.Equal((uint)Environment.ProcessId, AccessibilityNotificationDispatcher.ProcessOwningThread(thread));
-        Assert.Null(AccessibilityNotificationDispatcher.ProcessOwningThread(0));
-    }
 
     /// <summary>#2021, the production wiring before the first frame: MainWindow builds its
     /// dispatcher before its window has a handle, so the hook is added once the handle is made,
@@ -2227,7 +2259,7 @@ public sealed class AccessibilityNotificationDispatcherTests
     /// StatusBarItem of the ShellStatusBar StatusBar, in the ShellStatusBarBorder Border, in a
     /// Grid docked at the bottom of the window's DockPanel. The element finds its window through
     /// the logical tree those containers keep, so built the same way before the window is shown,
-    /// the dispatcher finds the window. It asks about the foreground window's process, read at
+    /// the dispatcher finds the window. It asks about the foreground window's thread, read at
     /// each ask: with no window at the front the answer is no, and once the window's handle is
     /// made and is the foreground, yes. A dispatcher that found no window there would hold
     /// nothing.</summary>
@@ -2813,7 +2845,6 @@ public sealed class AccessibilityNotificationDispatcherTests
                     (diagnosticEvent, line) => Logged.Add((diagnosticEvent, line))))
             {
                 WindowAtFront = withWindow ? ReadFront : null,
-                ProcessOfThread = thread => ThreadOwner(thread),
             };
         }
 
@@ -2860,11 +2891,6 @@ public sealed class AccessibilityNotificationDispatcherTests
         /// <summary>#2021: how many times the dispatcher has asked whether the
         /// window is at the front.</summary>
         internal int WindowReads { get; private set; }
-
-        /// <summary>#2021: the process the dispatcher is told owns a thread that
-        /// WM_ACTIVATEAPP names: the thread lookup itself, unless a fact says
-        /// otherwise.</summary>
-        internal Func<uint, uint?> ThreadOwner { get; set; } = AccessibilityNotificationDispatcher.ProcessOwningThread;
 
         internal TimeSpan Now { get; set; }
 
