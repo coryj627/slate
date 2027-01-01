@@ -100,10 +100,16 @@ internal sealed class ReadingListBuildContext
     /// chunk's body blocks go into a section an earlier chunk built.</summary>
     internal List<OpenCallout> OpenCallouts { get; } = new();
 
-    /// <summary>Plan 47 CB-26 (R11): how many callouts with each type, fold
-    /// marker and title this projection has met, chunks included, so two
+    /// <summary>Plan 47 CB-46 46-73 (#1955): the fold identities the tab
+    /// matched for this projection's callouts, in the order the build meets
+    /// them, chunks included; null for a build with no tab (a builder
+    /// fact).</summary>
+    internal CalloutMatch? Callouts { get; init; }
+
+    /// <summary>How many callouts this projection has met, chunks included:
+    /// the place of the next one's identity in <see cref="Callouts"/>, so two
     /// identical callouts in two chunks keep their own fold keys.</summary>
-    internal Dictionary<string, int> CalloutOrdinals { get; } = new(StringComparer.Ordinal);
+    internal int CalloutsMet { get; set; }
 
     /// <summary>Plan 47 CB-26 (R3): the section the last block went into, or
     /// null for the document. The list stack is cleared whenever it changes,
@@ -260,8 +266,9 @@ internal static class ReadingDocumentBuilder
             BlockCollection target = container?.Blocks ?? document.Blocks;
             if (block.Kind is ReadingBlockKind.Callout calloutKind)
             {
-                // Its key is counted even when hidden, so folding an outer
-                // callout never renumbers the ones inside it.
+                // Its identity is read even when hidden, as the tab's match
+                // counts every callout, so folding an outer callout never
+                // moves the identities of the ones inside it or after it.
                 ReadingCallout callout = DescribeCallout(calloutKind, inlines, context);
                 stack.Clear();
                 if (hidden)
@@ -326,22 +333,46 @@ internal static class ReadingDocumentBuilder
         return new ReadingDocumentModel(document, CollectLandmarks(document));
     }
 
+    /// <summary>Plan 47 CB-46 46-73 (#1955): what the tab matches each callout
+    /// by, for the first <paramref name="count"/> blocks, in the order a
+    /// build meets them: every callout block, one hidden inside a folded
+    /// callout included (an embedded note builds none). The title is the one
+    /// <see cref="DescribeCallout"/> reads.</summary>
+    internal static List<CalloutShape> CalloutShapes(
+        IReadOnlyList<(ReadingBlock Block, ReadingBlockInlines Inlines)> model, int count)
+    {
+        var shapes = new List<CalloutShape>();
+        for (int at = 0; at < count; at++)
+        {
+            if (model[at].Block.Kind is ReadingBlockKind.Callout callout)
+            {
+                shapes.Add(new CalloutShape($"{callout.TypeName}\u001F{callout.Fold}", TitlePlain(model[at].Inlines)));
+            }
+        }
+        return shapes;
+    }
+
+    private static string TitlePlain(ReadingBlockInlines inlines) =>
+        inlines.Segments.FirstOrDefault()?.Content ?? string.Empty;
+
     /// <summary>Plan 47 CB-26: one callout's fold key, fold state and core's
-    /// words. The fold store's key is (the type as written, the fold marker,
-    /// the title's plain text, the ordinal among callouts with that same
-    /// triple in the whole projection), all from the FFI, so an edit
-    /// elsewhere, a callout added above with another title, or a save keeps
-    /// each callout's state, and a title edit starts a new key at its
-    /// authored default (Principal R's call, 2026-11-28). A key absent from
-    /// the store means the authored default: <c>-</c> folded, <c>+</c> open.</summary>
+    /// words. Plan 47 CB-46 46-73 (#1955, the owner's answer to 7269240331
+    /// point 1): the key is the identity the tab matched for the callout this
+    /// build meets in this place (<see cref="CalloutShapes"/>), so an edit
+    /// elsewhere, a save, a callout added, removed or moved, a title edit, or
+    /// a change to every title of one type and marker keeps each callout's
+    /// state, and a callout the match finds new starts at its authored
+    /// default. A key absent from the store means the authored default:
+    /// <c>-</c> folded, <c>+</c> open. A build with no tab numbers its
+    /// callouts in order.</summary>
     private static ReadingCallout DescribeCallout(
         ReadingBlockKind.Callout callout, ReadingBlockInlines inlines, ReadingListBuildContext context)
     {
-        string titlePlain = inlines.Segments.FirstOrDefault()?.Content ?? string.Empty;
-        string triple = $"{callout.TypeName}\u001F{callout.Fold}\u001F{titlePlain}";
-        int ordinal = context.CalloutOrdinals.GetValueOrDefault(triple);
-        context.CalloutOrdinals[triple] = ordinal + 1;
-        string key = $"{triple}\u001F{ordinal}";
+        string titlePlain = TitlePlain(inlines);
+        int met = context.CalloutsMet++;
+        string key = context.Callouts is { } callouts && met < callouts.Identities.Length
+            ? CalloutMatch.KeyOf(callouts.Identities[met])
+            : $"unmatched\u001F{met}";
         bool foldable = callout.Fold != CalloutFold.None;
         bool authoredFolded = callout.Fold == CalloutFold.Collapsed;
         bool folded = foldable && (context.CalloutFoldChoice?.Invoke(key) ?? authoredFolded);

@@ -15,7 +15,64 @@ namespace SlateWindows;
 /// </summary>
 internal sealed partial class WorkspaceTabViewModel
 {
+    /// <summary>Plan 47 CB-46 46-73: how many dropped callouts the tab keeps
+    /// (<see cref="_calloutsRetired"/>). The store's choices bound the list
+    /// already: a callout the reader never folded or opened comes back at its
+    /// marker either way, so it is not kept, and the store grows only by the
+    /// reader's own folds. This caps the list for a reader who folded many
+    /// callouts that later left (a long note that crosses the render limit,
+    /// say), so the match's extra pass stays small; past it, the oldest goes
+    /// first.</summary>
+    internal const int RetiredCalloutBound = 64;
+
+    /// <summary>Plan 47 CB-46 46-73: how many title comparisons the match
+    /// makes for one type and marker, its leftovers on each side multiplied
+    /// (64 by 64). Past it no title is compared, and the leftovers pair only
+    /// with one whose body is the same (<see cref="PairLeftovers"/>), which
+    /// keeps the folds when one change rewrites every title of a long note
+    /// and leaves the text, so a match never makes more title comparisons
+    /// than this per kind.</summary>
+    internal const int TitleComparisonBound = 4096;
+
     private readonly Dictionary<string, bool> _calloutFolds = new(StringComparer.Ordinal);
+
+    /// <summary>Plan 47 CB-46 46-73 (#1955, the owner's answer to 7269240331
+    /// point 1): the callouts of the last build that completed, in the order
+    /// it met them, each with the identity its fold is stored under. Empty
+    /// until a build completes, and again after an in-place navigation; a
+    /// rescan reload keeps it with the store.</summary>
+    private CalloutMatch _calloutsShown = CalloutMatch.None;
+
+    /// <summary>Plan 47 CB-46 46-73: the callouts that completed builds
+    /// dropped and that the store holds a fold choice for, the most recent
+    /// first, each with its shape and identity. One that comes back with the
+    /// same type, marker and title (an undo, a cut pasted back, a type change
+    /// undone, a note that crosses the render limit and comes back) takes its
+    /// identity again, and so its fold, as it did when the key held the
+    /// title. Cleared with the store, so one from another note never
+    /// applies.</summary>
+    private List<(CalloutShape Shape, long Identity)> _calloutsRetired = [];
+
+    /// <summary>The last match no build has completed yet. A build of the
+    /// same callouts (a fold's rebuild, the retry after a failure) reads the
+    /// same identities from it, so a key a part-built document handed out
+    /// still names its callout.</summary>
+    private CalloutMatch? _calloutsMatched;
+
+    /// <summary>The last identity handed out. It never restarts, so an
+    /// identity never names a callout the store held for another note.</summary>
+    private long _lastCalloutIdentity;
+
+    /// <summary>Moves on at each in-place navigation, so a match made for the
+    /// note before it is never recorded as shown.</summary>
+    private int _calloutEpoch;
+
+    /// <summary>Plan 47 CB-46 46-73: set when a missing tab is re-seated at
+    /// its path, where another note may stand now, so the next match gives a
+    /// callout an old identity only for the same type, marker and title,
+    /// never for its place among the leftovers of its kind. Cleared when that
+    /// match is recorded as shown, or with the store.</summary>
+    private bool _calloutsMatchExactly;
 
     /// <summary>The reader's fold choice for a callout key, or null when the
     /// reader has made none and the authored marker holds.</summary>
@@ -39,5 +96,316 @@ internal sealed partial class WorkspaceTabViewModel
         }
     }
 
-    internal void ClearCalloutFolds() => _calloutFolds.Clear();
+    internal void ClearCalloutFolds()
+    {
+        _calloutFolds.Clear();
+        _calloutsShown = CalloutMatch.None;
+        _calloutsRetired = [];
+        _calloutsMatched = null;
+        _calloutsMatchExactly = false;
+        _calloutEpoch++;
+    }
+
+    /// <summary>Plan 47 CB-46 46-73 (#1955): <see cref="ReplaceItem"/>'s
+    /// re-seat of a missing tab keeps the store and the callouts last shown,
+    /// as a same-item reload does, but the note at the path may be another
+    /// one now: the next match pairs only callouts of the same type, marker
+    /// and title, so no callout of that note takes a fold by its order
+    /// alone.</summary>
+    internal void MatchCalloutsExactlyNext()
+    {
+        _calloutsMatchExactly = true;
+        _calloutsMatched = null;
+    }
+
+    /// <summary>Plan 47 CB-46 46-73 (#1955): gives each callout of a build
+    /// (<paramref name="shapes"/>, in the order the build meets them) the
+    /// identity of the callout it continues. <paramref name="bodies"/> holds a
+    /// digest of each one's body in the same order, made on the fetch task
+    /// (ReadingContentViewModel.CalloutBodyDigests). First a callout last
+    /// shown with the same type, marker and title, in order; then one a
+    /// completed build dropped with that same shape, the most recent first;
+    /// then the callouts left over on each side with the same type and
+    /// marker, paired by how alike their titles are, and where no title is
+    /// close, only with one whose body is the same
+    /// (<see cref="PairLeftovers"/>; none in the first match after a re-seat,
+    /// <see cref="MatchCalloutsExactlyNext"/>); a callout still left over is
+    /// new, so it starts at its authored marker. An edit elsewhere, a callout
+    /// added, removed, moved or put back, a title edit and a change to every
+    /// title of one type and marker each keep the folds on their callouts. A
+    /// match no build has recorded is reused only for the same shapes and
+    /// bodies.</summary>
+    internal CalloutMatch MatchCallouts(IReadOnlyList<CalloutShape> shapes, IReadOnlyList<string> bodies)
+    {
+        var digests = new string?[shapes.Count];
+        for (int at = 0; at < shapes.Count && at < bodies.Count; at++)
+        {
+            digests[at] = bodies[at];
+        }
+        if (_calloutsMatched is { } pending
+            && pending.Shapes.SequenceEqual(shapes)
+            && pending.Bodies.SequenceEqual(digests))
+        {
+            return pending;
+        }
+        CalloutShape[] shown = _calloutsShown.Shapes;
+        var identities = new long[shapes.Count];
+        var kept = new bool[shown.Length];
+        var same = new Dictionary<CalloutShape, Queue<int>>();
+        for (int at = 0; at < shown.Length; at++)
+        {
+            QueueFor(same, shown[at]).Enqueue(at);
+        }
+        for (int at = 0; at < shapes.Count; at++)
+        {
+            if (same.TryGetValue(shapes[at], out Queue<int>? queue) && queue.TryDequeue(out int was))
+            {
+                identities[at] = _calloutsShown.Identities[was];
+                kept[was] = true;
+            }
+        }
+        var dropped = new Dictionary<CalloutShape, Queue<long>>();
+        foreach ((CalloutShape shape, long identity) in _calloutsRetired)
+        {
+            QueueFor(dropped, shape).Enqueue(identity);
+        }
+        for (int at = 0; at < shapes.Count; at++)
+        {
+            if (identities[at] == 0
+                && dropped.TryGetValue(shapes[at], out Queue<long>? queue)
+                && queue.TryDequeue(out long identity))
+            {
+                identities[at] = identity;
+            }
+        }
+        if (!_calloutsMatchExactly)
+        {
+            PairLeftovers(shapes, digests, kept, identities);
+        }
+        for (int at = 0; at < shapes.Count; at++)
+        {
+            if (identities[at] == 0)
+            {
+                identities[at] = ++_lastCalloutIdentity;
+            }
+        }
+        _calloutsMatched = new CalloutMatch([.. shapes], digests, identities, _calloutEpoch);
+        return _calloutsMatched;
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: records <paramref name="match"/> as the
+    /// callouts shown, once the build that read it has built every one, and
+    /// keeps the callouts it dropped that the store holds a choice for, ahead
+    /// of those dropped before, up to <see cref="RetiredCalloutBound"/>. A
+    /// build replaced halfway, or one that failed, never comes here, so the
+    /// next match is made with the callouts still on screen; a match made
+    /// before an in-place navigation is dropped.</summary>
+    internal void CommitCallouts(CalloutMatch match)
+    {
+        if (match.Epoch != _calloutEpoch)
+        {
+            return;
+        }
+        var seen = new HashSet<long>(match.Identities);
+        var retired = new List<(CalloutShape Shape, long Identity)>();
+        for (int at = 0; at < _calloutsShown.Shapes.Length; at++)
+        {
+            Retire(retired, seen, _calloutsShown.Shapes[at], _calloutsShown.Identities[at]);
+        }
+        foreach ((CalloutShape shape, long identity) in _calloutsRetired)
+        {
+            Retire(retired, seen, shape, identity);
+        }
+        if (retired.Count > RetiredCalloutBound)
+        {
+            retired.RemoveRange(RetiredCalloutBound, retired.Count - RetiredCalloutBound);
+        }
+        _calloutsRetired = retired;
+        _calloutsShown = match;
+        _calloutsMatched = null;
+        _calloutsMatchExactly = false;
+    }
+
+    /// <summary>Keeps a callout the committed match no longer shows, once,
+    /// when the store holds a choice for it.</summary>
+    private void Retire(
+        List<(CalloutShape Shape, long Identity)> retired, HashSet<long> seen, CalloutShape shape, long identity)
+    {
+        if (seen.Add(identity) && _calloutFolds.ContainsKey(CalloutMatch.KeyOf(identity)))
+        {
+            retired.Add((shape, identity));
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 46-73 (#1955): pairs the callouts left over on
+    /// each side with the same type and marker. Every pair of one old and one
+    /// new callout has a rank. A close pair (<see cref="TitlesAreClose"/>)
+    /// ranks by how alike its titles are (<see cref="TitleAlike"/>), the most
+    /// alike highest; of pairs equally alike, one with the same body ranks
+    /// above one without. Below every close pair is one last rank: a pair
+    /// that is not close whose bodies are the same (the owner's call on
+    /// 2026-12-28, "Only if unchanged"). Any other pair is not allowed. Of all
+    /// the ways to pair them, the match takes the one with the most pairs of
+    /// the first rank, then the most of the second, and so on down; where two
+    /// ways are equal at every rank, order decides: the first new callout
+    /// takes the earliest old one that keeps the counts, then the second, and
+    /// so on (<see cref="CalloutPairing.Pair"/>). So a close title keeps the
+    /// fold over a callout that holds the old text, and of two equally close
+    /// callouts the one that holds the old text takes it, even when that
+    /// leaves the other with none. Title comparisons stay within
+    /// <see cref="TitleComparisonBound"/>; past it only the pairs whose bodies
+    /// are the same count, in order. A callout still left over is new and
+    /// starts at its marker, and the callout it would have continued keeps
+    /// its fold among those dropped (<see cref="CommitCallouts"/>), for when
+    /// it is put back.</summary>
+    private void PairLeftovers(IReadOnlyList<CalloutShape> shapes, string?[] bodies, bool[] kept, long[] identities)
+    {
+        CalloutShape[] shown = _calloutsShown.Shapes;
+        string?[] shownBodies = _calloutsShown.Bodies;
+        var oldOfKind = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (int at = 0; at < shown.Length; at++)
+        {
+            if (!kept[at])
+            {
+                ListFor(oldOfKind, shown[at].Kind).Add(at);
+            }
+        }
+        var newOfKind = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (int at = 0; at < shapes.Count; at++)
+        {
+            if (identities[at] == 0 && oldOfKind.ContainsKey(shapes[at].Kind))
+            {
+                ListFor(newOfKind, shapes[at].Kind).Add(at);
+            }
+        }
+        foreach ((string kind, List<int> news) in newOfKind)
+        {
+            List<int> olds = oldOfKind[kind];
+            if ((long)news.Count * olds.Count <= TitleComparisonBound)
+            {
+                // A close pair ranks 2 * alike + 2, one more with the same
+                // body, so every close pair ranks above a pair with only the
+                // same body, which ranks 1; 0 is not allowed. Pair reads only
+                // their order.
+                var ranks = new int[news.Count, olds.Count];
+                for (int now = 0; now < news.Count; now++)
+                {
+                    string title = shapes[news[now]].Title;
+                    for (int was = 0; was < olds.Count; was++)
+                    {
+                        string old = shown[olds[was]].Title;
+                        int alike = TitleAlike(title, old);
+                        bool same = SameBody(bodies[news[now]], shownBodies[olds[was]]);
+                        ranks[now, was] = TitlesAreClose(alike, title, old)
+                            ? (2 * alike) + (same ? 1 : 0) + 2
+                            : (same ? 1 : 0);
+                    }
+                }
+                int[] pairs = CalloutPairing.Pair(ranks);
+                for (int now = 0; now < news.Count; now++)
+                {
+                    if (pairs[now] >= 0)
+                    {
+                        identities[news[now]] = _calloutsShown.Identities[olds[pairs[now]]];
+                    }
+                }
+                continue;
+            }
+            var sameBody = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
+            for (int was = 0; was < olds.Count; was++)
+            {
+                if (shownBodies[olds[was]] is { } body)
+                {
+                    QueueFor(sameBody, body).Enqueue(olds[was]);
+                }
+            }
+            foreach (int at in news)
+            {
+                if (identities[at] == 0
+                    && bodies[at] is { } body
+                    && sameBody.TryGetValue(body, out Queue<int>? queue)
+                    && queue.TryDequeue(out int was))
+                {
+                    identities[at] = _calloutsShown.Identities[was];
+                }
+            }
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: how alike two titles are: the length of
+    /// their longest common start, plus that of the longest common end of
+    /// what is left, so no character counts twice.</summary>
+    internal static int TitleAlike(string title, string old)
+    {
+        int shorter = Math.Min(title.Length, old.Length);
+        int start = 0;
+        while (start < shorter && title[start] == old[start])
+        {
+            start++;
+        }
+        int end = 0;
+        while (end < shorter - start && title[^(end + 1)] == old[^(end + 1)])
+        {
+            end++;
+        }
+        return start + end;
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: two titles are close when what they share
+    /// at the start and the end (<paramref name="alike"/>) covers at least
+    /// half of the shorter one. A title edit keeps most of what the reader
+    /// saw: "Bravo" and "Bravo, revised" share all five letters of the
+    /// shorter. A callout added with a title of its own shares little or
+    /// nothing: "New" and "Bravo" share none, so it is not taken for the
+    /// edited one. Half of the shorter title, not the longer, so a title that
+    /// grows a long tail is still close; two titles that share nothing never
+    /// are.</summary>
+    internal static bool TitlesAreClose(int alike, string title, string old) =>
+        alike > 0 && 2 * alike >= Math.Min(title.Length, old.Length);
+
+    /// <summary>Plan 47 CB-46 46-73: whether a leftover's body digest is the
+    /// same as an old callout's; a missing digest is never the same.</summary>
+    private static bool SameBody(string? body, string? old) =>
+        body is not null && string.Equals(body, old, StringComparison.Ordinal);
+
+    private static List<int> ListFor(Dictionary<string, List<int>> lists, string key)
+    {
+        if (!lists.TryGetValue(key, out List<int>? list))
+        {
+            list = [];
+            lists[key] = list;
+        }
+        return list;
+    }
+
+    private static Queue<TValue> QueueFor<TKey, TValue>(Dictionary<TKey, Queue<TValue>> queues, TKey key)
+        where TKey : notnull
+    {
+        if (!queues.TryGetValue(key, out Queue<TValue>? queue))
+        {
+            queue = new Queue<TValue>();
+            queues[key] = queue;
+        }
+        return queue;
+    }
+}
+
+/// <summary>Plan 47 CB-46 46-73 (#1955): what a callout is matched by: its
+/// type as written with its fold marker (the kind), and its title's plain
+/// text, the rendered title.</summary>
+internal readonly record struct CalloutShape(string Kind, string Title);
+
+/// <summary>Plan 47 CB-46 46-73: the callouts of one build in the order it
+/// meets them, a digest of each one's body (null where the build gave
+/// none), and the identity each one's fold is stored under. The body is not
+/// part of <see cref="CalloutShape"/>, so the match by shape and the match
+/// with the callouts dropped never read it.</summary>
+internal sealed record CalloutMatch(CalloutShape[] Shapes, string?[] Bodies, long[] Identities, int Epoch)
+{
+    internal static CalloutMatch None { get; } = new([], [], [], -1);
+
+    /// <summary>The fold store's key for <paramref name="identity"/>, the one
+    /// the builder gives the callout.</summary>
+    internal static string KeyOf(long identity) =>
+        identity.ToString(System.Globalization.CultureInfo.InvariantCulture);
 }
