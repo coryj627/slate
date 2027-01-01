@@ -21,7 +21,8 @@
 # (#1959), and over each home limit against the host's clock: the latest
 # pickup plus the job's timeout-minutes inside its lane's MaxMinutes plus the
 # grace, every number read from the host's own files (#2134), and over
-# wasm.yml's check that slate-core compiles for WebAssembly (#2155).
+# wasm.yml's check that slate-core compiles for WebAssembly (#2155), and over
+# windows-golden.yml's run of the golden image's gather tests on Windows (#1955).
 # YAML parsing happens on push (GitHub refuses a malformed workflow at the
 # first run); these tests pin the routing contract, the delete switch, the
 # gate and the pause themselves, and the path filters that make
@@ -1574,7 +1575,7 @@ Describe 'windows-runner-tests.yml path filters' {
         ([regex]::Matches($lane, (Get-Lines @("      - '.github/dependabot.yml'")))).Count | Should -Be 1
     }
     It 'runs the lane decision''s guards and the script''s tests when a lane, lane-changes.yml or the script changes' {
-        $paths = @('a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'wasm', 'windows-runner-tests', 'windows', 'lane-changes' |
+        $paths = @('a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'wasm', 'windows-golden', 'windows-runner-tests', 'windows', 'lane-changes' |
                 ForEach-Object { ".github/workflows/$_.yml" }) + @('scripts/lane_changes.py', 'scripts/tests/test_lane_changes.py')
         foreach ($path in $paths) {
             ([regex]::Matches($lane, (Get-Lines @("      - '$path'")))).Count | Should -Be 1 -Because "$path must be in the lane's path list"
@@ -1583,6 +1584,57 @@ Describe 'windows-runner-tests.yml path filters' {
         $step | Should -Not -BeNullOrEmpty
         $step | Should -Match '(?m)^        if: \$\{\{ !cancelled\(\) \}\}[ \t]*\r?$' -Because 'one red suite cannot hide another'
         $step | Should -Match (Get-Lines @('        run: python -I -m unittest discover -v -s scripts/tests -p test_lane_changes.py'))
+    }
+    It 'runs Golden.Tests.ps1 when a file it joins to the repository root by name changes, on pull requests and on main' {
+        # A file the golden facts read that the list leaves out would turn them red only on a later, unrelated pull
+        # request. The scan sees a Join-Path of $repoRoot and literal names, with or without -Path and -ChildPath in that
+        # order, and allows one other form: a listed path the facts walk. A read written any other way is not seen. The
+        # probe generator and git read windows.yml, which the list names.
+        $onPush = [regex]::Match($lane, '(?ms)^  push:\r?\n.*?^    paths:\r?\n(?<list>(?:      [^\n]*\n)+)').Groups['list'].Value
+        $listed = @([regex]::Matches($onPush, "(?m)^      - '([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+        $listed | Should -Contain 'ci/windows-runner/**'
+        $listed | Should -Contain '.github/workflows/windows.yml'
+        # GitHub's filter rules for the syntax the lists use: * inside a folder, ** across folders, **/ for no folder or
+        # more, and a later !pattern that excludes, the last match deciding.
+        function Test-Covered([string]$Path, [string[]]$Patterns) {
+            $decision = $false
+            foreach ($pattern in $Patterns) {
+                $negated = $pattern.StartsWith('!')
+                $body = if ($negated) { $pattern.Substring(1) } else { $pattern }
+                $regex = '^' + ([regex]::Escape($body) -replace '\\\*\\\*/', '(?:.*/)?' -replace '\\\*\\\*', '.*' -replace '\\\*', '[^/]*') + '$'
+                if ($Path -cmatch $regex) { $decision = -not $negated }
+            }
+            return $decision
+        }
+        Test-Covered 'global.json' @('**/global.json') | Should -BeTrue
+        Test-Covered 'ci/windows-runner/golden/build-golden.ps1' @('ci/windows-runner/**') | Should -BeTrue
+        Test-Covered 'ci/windows-runner.ps1' @('ci/windows-runner/**') | Should -BeFalse
+        Test-Covered 'rust-toolchain.toml' @('rust-toolchain.toml', '!rust-toolchain.toml') | Should -BeFalse
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Golden.Tests.ps1'), [ref]$null, [ref]$null)
+        $reads = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Join-Path' }, $true))
+        $named = @()
+        foreach ($read in $reads) {
+            # Join-Path -Path $repoRoot -ChildPath 'x' reads as Join-Path $repoRoot 'x'.
+            $elements = @($read.CommandElements | Select-Object -Skip 1 | Where-Object {
+                    -not ($_ -is [System.Management.Automation.Language.CommandParameterAst] -and -not $_.Argument -and
+                        $_.ParameterName -in 'Path', 'ChildPath', 'AdditionalChildPath') })
+            if ($elements.Count -lt 2 -or $elements[0] -isnot [System.Management.Automation.Language.VariableExpressionAst] -or
+                ($elements[0].VariablePath.UserPath -replace '^script:', '') -ne 'repoRoot') { continue }
+            $parts = @($elements | Select-Object -Skip 1)
+            if (@($parts | Where-Object { $_ -isnot [System.Management.Automation.Language.StringConstantExpressionAst] }).Count -eq 0) {
+                $named += @($parts | ForEach-Object { $_.Value }) -join '/'
+            }
+            else {
+                $read.Extent.Text | Should -BeExactly 'Join-Path $repoRoot $path' -Because 'a read the scan cannot name must be a listed path the facts walk'
+            }
+        }
+        foreach ($path in 'rust-toolchain.toml', 'apps/slate-windows/uniffi-bindgen-cs.version', 'scripts/windows/wer-dumps.ps1',
+            'docs/runbooks/self-hosted-windows-runner.md') {
+            $named | Should -Contain $path -Because 'the scan sees each read it guards'
+        }
+        foreach ($path in @($named | Sort-Object -Unique)) {
+            Test-Covered $path $listed | Should -BeTrue -Because "Golden.Tests.ps1 reads $path, so a change to it must run these facts"
+        }
     }
     It 'runs the router''s Python tests even when Pester failed' {
         $lane | Should -Match ([regex]::Escape('python -I -m unittest discover -v -s ci/windows-runner/route/tests -t ci/windows-runner/route'))
@@ -1752,6 +1804,112 @@ Describe 'wasm.yml' {
     }
 }
 
+Describe 'windows-golden.yml' {
+    # #1955: build-golden.ps1 checks a built disk with the host module's sealed-disk gathers and quiet settings. Their
+    # tests, two Describes of Golden.Tests.ps1, need the Windows registry, so windows-runner-tests.yml's Linux job skips
+    # them; this lane runs them, and nothing else, on a Namespace Windows machine. windows-runner-tests.yml lists
+    # windows-golden.yml, so a change to it runs these.
+    BeforeAll {
+        $script:golden = Get-Content -Raw (Join-Path $wf 'windows-golden.yml')
+        $script:gather = Get-JobBlock $golden 'gather'
+        $script:gatherSteps = Get-Steps $gather
+        function Get-GatherStep([string]$Name) {
+            @($gatherSteps | Where-Object { $_ -match ('(?m)\A      - name: ' + [regex]::Escape($Name) + '[ \t]*\r?$') })
+        }
+        # A step's lines without blanks and comments, so nothing can soften it (an if:, a continue-on-error:, an env:).
+        function Get-GatherOwnLines([string]$Step) {
+            @($Step -split '\r?\n' | Where-Object { $_ -match '\S' -and $_ -notmatch '^[ \t]*#' } | ForEach-Object { $_.TrimEnd() })
+        }
+        # The tests a Describe of Golden.Tests.ps1 declares: each It once, or once for each case its -ForEach lists.
+        function Get-DeclaredTests([string]$Name) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Golden.Tests.ps1'), [ref]$null, [ref]$null)
+            $describe = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Describe' -and
+                        $n.CommandElements.Count -gt 1 -and $n.CommandElements[1] -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                        $n.CommandElements[1].Value -ceq $Name }, $true))
+            $describe.Count | Should -Be 1 -Because "Golden.Tests.ps1 has one Describe '$Name'"
+            $count = 0
+            foreach ($test in $describe[0].FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'It' }, $true)) {
+                $elements = @($test.CommandElements)
+                $at = @(for ($i = 0; $i -lt $elements.Count; $i++) {
+                        if ($elements[$i] -is [System.Management.Automation.Language.CommandParameterAst] -and $elements[$i].ParameterName -in 'ForEach', 'TestCases') { $i }
+                    })
+                if ($at.Count -eq 0) { $count++; continue }
+                $cases = if ($elements[$at[0]].Argument) { $elements[$at[0]].Argument } else { $elements[$at[0] + 1] }
+                $cases | Should -BeOfType ([System.Management.Automation.Language.ArrayExpressionAst]) -Because "$($elements[1].Extent.Text) lists its cases in @( ), so they can be counted"
+                $count += @($cases.SubExpression.Statements).Count
+            }
+            return $count
+        }
+        $script:lanePester = @(Get-Steps (Get-JobBlock $lane 'tests') | Where-Object { $_ -match '(?m)\A      - name: Ensure Pester 5[ \t]*\r?$' })
+        $script:pesterPin = @([regex]::Matches($lane, "(?:-RequiredVersion |\[version\]')(\d+\.\d+\.\d+)") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+    }
+    It 'starts the lane on a change to the host module, Golden.Tests.ps1, the golden scripts or its workflow' {
+        $onPush = [regex]::Match($golden, '(?ms)^  push:\r?\n.*?^    paths:\r?\n(?<list>(?:      [^\n]*\n)+)').Groups['list'].Value
+        $paths = @([regex]::Matches($onPush, "(?m)^      - '([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+        $paths | Should -BeExactly @('ci/windows-runner/SlateCiHost.psm1', 'ci/windows-runner/tests/Golden.Tests.ps1', 'ci/windows-runner/golden/**',
+            '.github/workflows/windows-golden.yml')
+    }
+    It 'has one job besides changes, on the Namespace Windows machine label, with a time limit, a read-only token, and no secrets or cache' {
+        $at = [regex]::Match($golden, '(?m)^jobs:[ \t]*\r?$')
+        $at.Success | Should -BeTrue
+        $ids = @([regex]::Matches($golden.Substring($at.Index), '(?m)^  ([A-Za-z0-9_-]+):[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value })
+        $ids -join ', ' | Should -BeExactly 'changes, gather'
+        $gather | Should -Match (Get-JobLine 'name: sealed-disk gather and quiet settings (windows)')
+        # Windows, for the registry and the ACLs: the plain Namespace machine label, as windows-ci-pilot.yml spells it,
+        # with no profile and no cache volume.
+        $gather | Should -Match (Get-JobLine 'runs-on: nscloud-windows-2022-amd64-4x8')
+        $gather | Should -Match (Get-JobLine 'timeout-minutes: 10')
+        $gather | Should -Match (Get-Lines @('    permissions:', '      contents: read'))
+        $golden | Should -Match (Get-Lines @('permissions:', '  contents: read'))
+        $golden | Should -Not -Match 'secrets\.'
+        $golden | Should -Not -Match 'namespace-profile|nscloud-cache-action|slate-win-' -Because 'no paid cache volume, and no home label'
+    }
+    It 'downloads nothing new: the checkout pin the other workflows use, and the Pester install windows-runner-tests.yml runs' {
+        $checkout = [regex]::Match($lane, 'uses: actions/checkout@[0-9a-f]{40}  # v\d+(?:\.\d+)*').Value
+        $checkout | Should -Not -BeNullOrEmpty
+        $uses = @([regex]::Matches($golden, '(?m)^[ \t]*(?:- )?(uses: .*?)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value })
+        $uses | Should -BeExactly @('uses: ./.github/workflows/lane-changes.yml', $checkout)
+        $pesterPin.Count | Should -Be 1 -Because 'windows-runner-tests.yml installs one Pester'
+        $lanePester.Count | Should -Be 1
+        # windows-runner-tests.yml's install step, line for line; only the comments may differ.
+        Get-GatherOwnLines (Get-GatherStep 'Ensure Pester 5') | Should -BeExactly (Get-GatherOwnLines $lanePester[0])
+        @([regex]::Matches($golden, "(?:-RequiredVersion |\[version\]')(\d+\.\d+\.\d+)") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique) | Should -BeExactly $pesterPin
+    }
+    It 'runs only the two Windows-only Describes of Golden.Tests.ps1, by name, and fails unless every test they declare ran and passed' {
+        $names = @($gatherSteps | ForEach-Object { [regex]::Match($_, '(?m)^      - name: (.*?)[ \t]*\r?$').Groups[1].Value })
+        $names | Should -BeExactly @('Checkout', 'Ensure Pester 5', 'Run the sealed-disk gather and quiet settings tests')
+        # A filter that matches nothing passes Invoke-Pester, and a skipped Describe reports skipped: the step holds the
+        # count the two Describes declare, so a renamed, skipped or grown Describe turns it red.
+        $declared = (Get-DeclaredTests 'the sealed-disk gather') + (Get-DeclaredTests 'the image''s quiet settings')
+        $declared | Should -BeGreaterThan 0
+        Get-GatherOwnLines (Get-GatherStep 'Run the sealed-disk gather and quiet settings tests') | Should -BeExactly @(
+            '      - name: Run the sealed-disk gather and quiet settings tests',
+            '        shell: pwsh',
+            '        run: |',
+            '          $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()',
+            '          $elevated = ([System.Security.Principal.WindowsPrincipal]$identity).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)',
+            '          Write-Output "The job runs as $($identity.Name) ($($identity.User.Value)), elevated: $elevated, session $([System.Diagnostics.Process]::GetCurrentProcess().SessionId)."',
+            "          Import-Module Pester -RequiredVersion $($pesterPin[0]) -Force",
+            '          $config = New-PesterConfiguration',
+            '          $config.Run.Path = ''ci/windows-runner/tests/Golden.Tests.ps1''',
+            '          $config.Run.PassThru = $true',
+            '          $config.Output.Verbosity = ''Detailed''',
+            '          $config.Filter.FullName = @(''the sealed-disk gather.*'', ''the image''''s quiet settings.*'')',
+            '          $result = Invoke-Pester -Configuration $config',
+            "          `$expected = $declared",
+            '          $counts = "passed $($result.PassedCount), failed $($result.FailedCount), skipped $($result.SkippedCount), inconclusive $($result.InconclusiveCount), failed blocks $($result.FailedBlocksCount), failed containers $($result.FailedContainersCount)"',
+            '          if ($result.PassedCount -ne $expected -or $result.FailedCount -or $result.SkippedCount -or $result.InconclusiveCount -or $result.FailedBlocksCount -or $result.FailedContainersCount) {',
+            '            Write-Output "::error file=ci/windows-runner/tests/Golden.Tests.ps1::The two Describes ran: $counts. Every one of the $expected tests they declare must run and pass."',
+            '            exit 1',
+            '          }',
+            '          Write-Output "The two Describes ran: $counts."') -Because 'nothing may skip or soften the run, and its count is the one Golden.Tests.ps1 declares'
+        foreach ($step in $gatherSteps) {
+            $step | Should -Not -Match '(?m)^        (if|continue-on-error):' -Because 'every step runs, and a failure fails the job'
+        }
+        $gather | Should -Not -Match '(?m)^    (continue-on-error|defaults):'
+    }
+}
+
 Describe 'lane change detection' {
     # #1565 (plan 45 XB-13): every lane triggers on every pull request, and its first job, changes, decides from
     # the lane's one path list (on.push.paths) whether the pull request touches the lane. Every other job is
@@ -1840,7 +1998,8 @@ Describe 'lane change detection' {
     }
     It 'triggers on every pull request, with no path filter, and keeps one path list, on.push.paths: <Workflow>' -ForEach @(
         @{ Workflow = 'a11y-check' }, @{ Workflow = 'audit' }, @{ Workflow = 'license-headers' }, @{ Workflow = 'mac-runner-tests' },
-        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
+        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-golden' }, @{ Workflow = 'windows-runner-tests' },
+        @{ Workflow = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $wf "$Workflow.yml")
         $on = [regex]::Match($text, '(?ms)^on:[ \t]*\r?\n.*?(?=^\S)').Value
@@ -1852,7 +2011,8 @@ Describe 'lane change detection' {
     }
     It 'starts with the changes job, which hands lane-changes.yml the lane''s own workflow file: <Workflow>' -ForEach @(
         @{ Workflow = 'a11y-check' }, @{ Workflow = 'audit' }, @{ Workflow = 'license-headers' }, @{ Workflow = 'mac-runner-tests' },
-        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
+        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-golden' }, @{ Workflow = 'windows-runner-tests' },
+        @{ Workflow = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $wf "$Workflow.yml")
         @(Get-JobIds $text)[0] | Should -BeExactly 'changes'
@@ -1863,7 +2023,8 @@ Describe 'lane change detection' {
     }
     It 'skips every other job when the pull request touches none of the lane''s paths, and runs it when the decision failed: <Workflow>' -ForEach @(
         @{ Workflow = 'a11y-check' }, @{ Workflow = 'audit' }, @{ Workflow = 'license-headers' }, @{ Workflow = 'mac-runner-tests' },
-        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
+        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-golden' }, @{ Workflow = 'windows-runner-tests' },
+        @{ Workflow = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $wf "$Workflow.yml")
         (Get-JobIds $text).Count | Should -BeGreaterThan 1
@@ -1898,7 +2059,7 @@ Describe 'lane change detection' {
     }
     It 'every workflow a pull request starts is a lane that decides, the PR gate, or a pilot nothing requires' {
         # A new path-filtered workflow would never report on some pull requests; it joins the lists above instead.
-        $known = 'a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'wasm', 'windows-runner-tests', 'windows',
+        $known = 'a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'wasm', 'windows-golden', 'windows-runner-tests', 'windows',
         'pr-gate', 'mac-ci-pilot', 'windows-ci-pilot'
         foreach ($file in Get-ChildItem $wf -Filter '*.yml') {
             $text = Get-Content -Raw $file.FullName
@@ -2144,7 +2305,7 @@ Describe 'main runs' {
     # it, so a lane that groups pushes by branch can drop a main run.
     It 'every lane that runs on a push to main groups pushes by commit and pull requests by branch: <Lane>' -ForEach @(
         @{ Lane = 'a11y-check' }, @{ Lane = 'audit' }, @{ Lane = 'license-headers' }, @{ Lane = 'mac-runner-tests' },
-        @{ Lane = 'rust' }, @{ Lane = 'swift-tests' }, @{ Lane = 'wasm' }, @{ Lane = 'windows-runner-tests' }, @{ Lane = 'windows' }
+        @{ Lane = 'rust' }, @{ Lane = 'swift-tests' }, @{ Lane = 'wasm' }, @{ Lane = 'windows-golden' }, @{ Lane = 'windows-runner-tests' }, @{ Lane = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $PSScriptRoot '..' '..' '..' '.github' 'workflows' "$Lane.yml")
         $text | Should -Match '(?m)^concurrency:\r?\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name == ''pull_request'' && github\.ref \|\| github\.sha \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == ''pull_request'' \}\}'
