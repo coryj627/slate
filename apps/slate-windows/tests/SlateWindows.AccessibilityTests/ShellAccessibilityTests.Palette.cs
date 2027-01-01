@@ -97,7 +97,7 @@ public sealed partial class ShellAccessibilityTests
             WaitForVaultOpen(window);
 
             // --- leg 1: "split", typed fast ----------------------------------
-            int leg1 = LaunchSettledMark(heard, process.Id, logFile);
+            int leg1 = LaunchSettledMark(window, heard, process.Id, logFile);
             (AutomationElement search, AutomationElement results) = OpenPaletteByChord(window);
             TypeIntoSearch(window, search, "split");
 

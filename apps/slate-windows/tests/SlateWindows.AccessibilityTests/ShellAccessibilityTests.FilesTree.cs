@@ -132,7 +132,7 @@ public sealed partial class ShellAccessibilityTests
             {
                 // The first witnessed step: once the launch has settled
                 // (contract 40's wave-close evidence), then a quiet second.
-                int checkMark = LaunchSettledMark(batchHeard, process.Id, logFile);
+                int checkMark = LaunchSettledMark(window, batchHeard, process.Id, logFile);
                 PressKey(VirtualKeyShort.SPACE);
                 AssertBatchChecked(automation, noteRow, true);
                 AssertFocusStaysOnRow(automation, tree, "note.md", "Space moved focus off the note.md row.");

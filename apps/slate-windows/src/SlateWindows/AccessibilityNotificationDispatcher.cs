@@ -26,7 +26,8 @@ namespace SlateWindows;
 /// raised on is <see cref="NotificationSource"/>'s.
 /// </para>
 /// <para>
-/// OD-7 (2026-09-24), readiness: ONE predicate in every phase — a listening
+/// OD-7 (2026-09-24), readiness: ONE predicate in every phase, to which the
+/// launch alone adds Slate's focus (#2021, below): a listening
 /// client, a connected status provider, and either the Notification advise
 /// in WPF's map or <see cref="AdviseHold"/> of that client and provider
 /// present together without it. A raise into a process UIA has not yet
@@ -36,21 +37,27 @@ namespace SlateWindows;
 /// only when readiness holds; otherwise it is QUEUED, never raised, and a
 /// queued line is raised only by the drain, so no line is raised twice. The
 /// queue keeps the last <see cref="LaunchQueueCapacity"/> lines (the launch
-/// lines are about five). While it holds any, a
+/// lines, about five, keep a queue of their own: #2021, below). While it
+/// holds any, a
 /// <see cref="LaunchPollInterval"/> poll on the UI thread checks again — it
-/// runs during the launch and after it alike, watches for the advise and the
-/// hold's end, and stops when the queue empties; while a pair is held and
-/// nothing is queued an <see cref="EpochWatchInterval"/> watch checks instead,
+/// runs during the launch and after it alike (but not in the background while
+/// the launch is unsettled or launch lines wait: #2021, below), watches for
+/// the advise and the hold's end, and stops when the queue empties; while a
+/// pair is held and nothing is queued an <see cref="EpochWatchInterval"/>
+/// watch checks instead,
 /// so whenever the pairing epoch is set some check samples the client and the
 /// provider (<see cref="WatchWhilePaired"/>) — and the first ready check (a
 /// tick or a post) drains the queue
 /// once, in order, through the same raiser. Every queued line expires
 /// <see cref="LaunchWindow"/> after its own post and is dropped unspoken,
-/// never raised late — never a wholesale clear — so the poll always ends.
+/// never raised late, never a wholesale clear, so the poll always ends; a
+/// launch line's thirty seconds count only the time Slate has focus
+/// (#2021, below).
 /// The launch phase is bookkeeping only and moves forward once: from
 /// Unadvised to Done when readiness is first observed and the queue drained,
 /// or to Expired when <see cref="LaunchWindow"/> passes after the first frame
-/// first; either move writes the launch's one settled line
+/// first, counted in focused time where there is a window (#2021, below);
+/// either move writes the launch's one settled line
 /// (<see cref="LogLaunchSettled"/>). That expiry is only the launch lines,
 /// posted by the first frame, reaching their own deadline; a line posted at
 /// 29 s survives until 59 s.
@@ -64,6 +71,36 @@ namespace SlateWindows;
 /// Nothing is composed: every line is raised with core's rendered text and
 /// processing, and a line that asks for every notification to be delivered
 /// carries its own activity ID (see <see cref="LineActivityId"/>).
+/// </para>
+/// <para>
+/// #2021, at launch only (the owner's calls of 2026-12-28 and 2026-12-31, recorded under
+/// contract 40's R-1): Slate reads its launch lines only once it has focus, a window of its
+/// UI thread the system's foreground window (<see cref="WindowAtFront"/>), unbroken for
+/// <see cref="WindowFrontWait"/>, with every other term met, since NVDA drops a line raised
+/// before the focus event that follows the foreground change, and every notification from a
+/// program that does not hold its focus (<see cref="WindowTermHolds"/>). A launch line is one
+/// posted while the phase is Unadvised within <see cref="LaunchWindow"/> of the first frame.
+/// The launch lines and the other lines wait in two queues, each keeping the last
+/// <see cref="LaunchQueueCapacity"/>. A check where every other term holds and Slate has had
+/// focus that long drains the launch lines and then the rest, and the launch is Done; until
+/// then another line is raised as readiness allows, but waits behind the launch lines while
+/// Slate has focus. The launch's thirty seconds, the phase's and each launch line's, count
+/// only focused time (<see cref="FocusedTime"/>), and end only at a check where another term
+/// is unmet. While the phase is Unadvised or launch lines wait, the poll runs only while Slate
+/// has focus: with Slate in the background the epoch watch is the one check, once a second,
+/// for launch lines and other lines alike, until a check or WM_ACTIVATEAPP finds Slate in
+/// focus (<see cref="ActivateApp"/>). So R-1's body in contract 40 no longer describes this
+/// code in four places: its one queue of 16, where there are two; its poll whenever lines are
+/// queued, where no poll runs with Slate in the background while the phase is Unadvised or
+/// launch lines wait; the launch phase's 30 s, which now counts focused time and ends only at
+/// a check where another term is unmet; and each queued launch line's 30 s, which counts
+/// focused time and does not run out while only focus holds it. The rule also refines the
+/// 2026-12-28 addendum's "until 1.5 s after its window first comes to the front": any window
+/// of Slate's UI thread counts, the 1.5 s must be unbroken, and a break starts them again. With
+/// no window to wait for, focused time is the launch clock and the poll runs whenever lines
+/// are queued; once the launch has settled and no launch line waits, everything runs as R-1
+/// describes. An expired launch's settled line, written at expiry, counts only the launch
+/// lines lost before expiry: a launch line dropped or raised after it is not in that line.
 /// </para>
 /// </remarks>
 internal sealed class AccessibilityNotificationDispatcher
@@ -98,6 +135,16 @@ internal sealed class AccessibilityNotificationDispatcher
     /// before the first frame waits at least this long after it.</summary>
     internal static readonly TimeSpan AdviseHold = TimeSpan.FromSeconds(3);
 
+    /// <summary>
+    /// #2021: how long Slate holds its launch lines after it gains focus, unbroken, before they
+    /// are read (<see cref="WindowTermHolds"/>); a spell broken sooner starts the wait again.
+    /// 1500 ms: in #2021's three launches that took the foreground, NVDA's focus event came 646
+    /// to 753 ms after it, and every launch line raised before that event went unspoken; the
+    /// wait leaves about twice the longest gap. Measured on the launch clock, as
+    /// <see cref="LaunchWindow"/> and <see cref="AdviseHold"/> are.
+    /// </summary>
+    internal static readonly TimeSpan WindowFrontWait = TimeSpan.FromMilliseconds(1500);
+
     /// <summary>The shared activity ID: a line whose processing supersedes
     /// (MostRecent, ImportantMostRecent) is raised with it, and every other
     /// line with it and its own sequence number (see
@@ -125,11 +172,20 @@ internal sealed class AccessibilityNotificationDispatcher
     private readonly LaunchSeams _launch;
 
     // OD-7: the launch phase (Unadvised, then Done or Expired, both final)
-    // and the one bounded queue, oldest first, that holds every line posted
-    // while not ready.
+    // and the bounded queue, oldest first, that holds every line posted
+    // while not ready but the launch lines, which wait in their own (#2021).
     private LaunchPhase _phase = LaunchPhase.Unadvised;
     private readonly Queue<QueuedLine> _queue = new();
+
+    // #2021: the launch lines, posted while the phase is Unadvised within LaunchWindow of the
+    // first frame, which wait for focus (see the remarks).
+    private readonly Queue<QueuedLine> _launchQueue = new();
     private int _droppedOldest;
+
+    // #2021: the launch lines lost to their own queue's bound, counted apart from the other
+    // lines' (_droppedOldest), so a drain of the other lines alone neither reports nor clears
+    // them.
+    private int _launchDroppedOldest;
     private IDisposable? _poll;
 
     // #1326: launch lines lost unspoken while the phase is Unadvised — to the
@@ -155,6 +211,13 @@ internal sealed class AccessibilityNotificationDispatcher
     // is not held afresh (contract 40 AR-27).
     private TimeSpan? _pairedSince;
 
+    // #2021: when the open focus spell began on the launch clock, null while Slate has no
+    // focus; the focused time of the spells already closed; and the thread that owns the
+    // window, whose windows are focus, zero until the hook (AskFocus, ActivateApp).
+    private TimeSpan? _focusSince;
+    private TimeSpan _focusedBefore;
+    private uint _windowThread;
+
     // The last per-line activity ID number handed out (see LineActivityId);
     // monotonic for this dispatcher, so no two such lines share an ID.
     private long _lineSequence;
@@ -176,6 +239,22 @@ internal sealed class AccessibilityNotificationDispatcher
             LaunchSeams.ForProduction(source))
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (Window.GetWindow(source) is { } window)
+        {
+            WindowAtFront = () =>
+            {
+                IntPtr foreground = ForegroundWindow();
+                return IsSlatesWindow(foreground, ThreadOwningWindow(foreground), _windowThread);
+            };
+            if (new System.Windows.Interop.WindowInteropHelper(window).Handle != IntPtr.Zero)
+            {
+                HookActivateApp(window);
+            }
+            else
+            {
+                window.SourceInitialized += (_, _) => HookActivateApp(window);
+            }
+        }
     }
 
     // The native raise is a static UIA call, so nothing can override it.
@@ -243,6 +322,56 @@ internal sealed class AccessibilityNotificationDispatcher
     /// is posted — the hosted open facts read the launch lines here.</summary>
     internal Action<RenderedAnnouncement>? PostedForTests { get; set; }
 
+    /// <summary>#2021: whether Slate has focus now, a window of its UI thread the system's
+    /// foreground window, or null when there is no window to wait for. Each check asks it while
+    /// the phase is Unadvised or launch lines wait. The element constructor sets it when its
+    /// source is in a window, and hooks that window's WM_ACTIVATEAPP; for the other constructor
+    /// it is null unless a fact sets it.</summary>
+    internal Func<bool>? WindowAtFront { get; init; }
+
+    /// <summary>#2021: the system's foreground window now, for the focus check
+    /// (<see cref="IsSlatesWindow"/>): GetForegroundWindow, or a fact's own answer in its
+    /// place.</summary>
+    internal Func<IntPtr> ForegroundWindow { get; init; } = GetForegroundWindow;
+
+    /// <summary>#2021 test seam: when the open focus spell began on the launch clock, null while
+    /// Slate has no focus.</summary>
+    internal TimeSpan? FocusSince => _focusSince;
+
+    /// <summary>#2021: whether <paramref name="window"/>, owned by
+    /// <paramref name="windowThread"/>, is one of Slate's: the focus check, on the system's
+    /// foreground window. Slate's are the windows of <paramref name="slateThread"/>, the thread
+    /// that owns the dispatcher's window, its popovers and dialogs as well. Each is a window of
+    /// Slate's process, as NVDA's rule asks, and Windows sends that thread's windows
+    /// WM_ACTIVATEAPP at every gain and loss, so no loss goes unseen. A window of another Slate
+    /// thread, such as the Recycle Bin worker's prompt, is not Slate's here, nor is a zero
+    /// handle, nor any window before the hook takes the thread (zero). WPF's own
+    /// <see cref="Window.IsActive"/> is not enough: in #2021's refused launches Slate raised
+    /// focus events from inside its window while another program kept the foreground, and NVDA
+    /// ignored those events. Pure, so the facts read the check itself.</summary>
+    internal static bool IsSlatesWindow(IntPtr window, uint windowThread, uint slateThread) =>
+        window != IntPtr.Zero && slateThread != 0 && windowThread == slateThread;
+
+    /// <summary>#2021: the thread that owns <paramref name="window"/>, zero for no
+    /// window.</summary>
+    private static uint ThreadOwningWindow(IntPtr window) => GetWindowThreadProcessId(window, out _);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+    /// <summary>
+    /// #2021, the focus term at launch, the owner's rule: with Slate in focus since
+    /// <paramref name="frontSince"/>, the start of the open spell, the term holds once
+    /// <see cref="WindowFrontWait"/> has passed since then, whatever the other terms did.
+    /// Without focus (<paramref name="frontSince"/> null) it never holds, however long the
+    /// launch has run. Pure, so the facts read the rule itself.
+    /// </summary>
+    internal static bool WindowTermHolds(TimeSpan? frontSince, TimeSpan now) =>
+        frontSince is { } front && now - front >= WindowFrontWait;
+
     /// <summary>
     /// The rendered-pair primitive (W6-1 PR A, contract A5). A
     /// coalescer cannot hand back an event: the window's winner is
@@ -271,7 +400,8 @@ internal sealed class AccessibilityNotificationDispatcher
     /// <summary>
     /// One check (every post, every tick of the poll and of the epoch watch):
     /// the ONE readiness
-    /// predicate, the same in every phase — R-1's listening client (UIA's own
+    /// predicate, the same in every phase but for the focus term, which
+    /// the launch lines alone add (below): R-1's listening client (UIA's own
     /// answer), a connected status provider, and the Notification advise in
     /// WPF's map or the pair's <see cref="AdviseHold"/> run out, each
     /// asked every time and never short-circuited (codex round 2). Ready, the
@@ -280,7 +410,17 @@ internal sealed class AccessibilityNotificationDispatcher
     /// their own deadline go first, so none is raised late. The phase is
     /// bookkeeping only, never a path that raises without readiness (codex
     /// round 19); the check that moves it writes the launch's settled line,
-    /// after the drain's own (#1326).
+    /// after the drain's own (#1326). #2021: while the phase is Unadvised or
+    /// launch lines wait, each check asks for focus itself
+    /// (<see cref="AskFocus"/>). The launch lines are raised, and the phase
+    /// moves to Done, only at a check where every other term holds and Slate
+    /// has had focus for <see cref="WindowFrontWait"/>, unbroken; the rest
+    /// are raised when every other term holds, unless Slate has focus and
+    /// launch lines wait, when they wait behind those. A launch line's
+    /// deadline counts only focused time, and it is dropped, and the launch
+    /// expired, only at a check where the other terms do not hold. While the
+    /// phase is Unadvised or launch lines wait, no poll runs with Slate in the
+    /// background (<see cref="PollWhileLinesWait"/>).
     /// </summary>
     private void Check(QueuedLine? posted)
     {
@@ -294,19 +434,27 @@ internal sealed class AccessibilityNotificationDispatcher
         }
 
         TimeSpan now = _launch.Elapsed();
-        DropExpiredLines(now);
         _pairedSince = clientsListening && connected ? _pairedSince ?? now : null;
         bool heldLongEnough = _pairedSince is { } since && now - since >= AdviseHold;
-        bool ready = clientsListening && connected && (advised || heldLongEnough);
+        bool othersHold = clientsListening && connected && (advised || heldLongEnough);
+
+        // #2021: focus, asked while the launch has not settled or launch lines wait; null with no
+        // window to wait for, or when neither holds. The launch lines speak only once every other
+        // term holds and Slate has had focus for the whole wait, unbroken.
+        bool? focused = _phase == LaunchPhase.Unadvised || _launchQueue.Count > 0 ? AskFocus(now) : null;
+        bool launchReady = othersHold && (focused is null || WindowTermHolds(_focusSince, now));
+
+        // #2021: with a window to wait for, no launch line is dropped while only focus holds it.
+        DropExpiredLines(now, keepLaunchLines: othersHold && focused is not null);
         bool launchSettles = false;
         if (_phase == LaunchPhase.Unadvised)
         {
-            if (ready)
+            if (launchReady)
             {
                 _phase = LaunchPhase.Done;
                 launchSettles = true;
             }
-            else if (now >= LaunchWindow)
+            else if (!othersHold && FocusedTime(now) >= LaunchWindow)
             {
                 _phase = LaunchPhase.Expired;
                 _launch.Diagnose(HostDiagnosticEvent.AnnouncementReplay, "expired, never ready");
@@ -314,10 +462,11 @@ internal sealed class AccessibilityNotificationDispatcher
             }
         }
 
-        if (ready)
+        bool launchLine = _phase == LaunchPhase.Unadvised && now < LaunchWindow;
+        if (launchReady)
         {
-            int replayed = _queue.Count;
-            Drain(advised);
+            int replayed = _launchQueue.Count + _queue.Count;
+            Drain(advised, launchLinesToo: true);
             if (launchSettles)
             {
                 LogLaunchSettled(
@@ -332,30 +481,207 @@ internal sealed class AccessibilityNotificationDispatcher
                 Raise(line);
             }
         }
+        else if (othersHold && !(focused == true && _launchQueue.Count > 0))
+        {
+            // #2021: Slate has no focus, or no launch line waits for it: every other line goes
+            // now, and the launch lines wait on.
+            if (_queue.Count > 0)
+            {
+                Drain(advised, launchLinesToo: false);
+            }
+
+            if (posted is { } line)
+            {
+                if (launchLine)
+                {
+                    EnqueueLaunchLine(line with { PostedAt = now, FocusedAtPost = FocusedTime(now) });
+                }
+                else
+                {
+                    Raise(line);
+                }
+            }
+        }
         else if (posted is { } unready)
         {
-            Enqueue(unready with { PostedAt = now });
+            if (launchLine)
+            {
+                EnqueueLaunchLine(unready with { PostedAt = now, FocusedAtPost = FocusedTime(now) });
+            }
+            else
+            {
+                Enqueue(unready with { PostedAt = now });
+            }
         }
 
+        // #2021: focus, as this check found it, while the launch is unsettled or launch lines
+        // wait; once neither holds, the poll runs as it always has.
+        PollWhileLinesWait(_phase == LaunchPhase.Unadvised || _launchQueue.Count > 0 ? focused : null);
         WatchWhilePaired();
     }
 
     /// <summary>
-    /// The epoch watch's one rule, applied after every check: it runs exactly
-    /// while a pair is held and nothing is queued. The pairing epoch is reset
+    /// #2021: asks whether Slate has focus now, opening a spell at an answer yes when none is
+    /// open and closing the open one at an answer no (<see cref="CloseSpell"/>), and returns the
+    /// answer, or null with no window to wait for. The raising check asks for itself, so a
+    /// spell that a missed WM_ACTIVATEAPP left open never raises a line: the check finds focus
+    /// gone, closes it, and waits. The launch clock is monotonic (a <see cref="Stopwatch"/> from
+    /// the first frame, zero before it), so a change to the system clock neither holds the lines
+    /// longer nor releases them early, and a spell that opened before the first frame counts
+    /// from it.
+    /// </summary>
+    private bool? AskFocus(TimeSpan now)
+    {
+        if (WindowAtFront is not { } atFront)
+        {
+            return null;
+        }
+
+        if (atFront())
+        {
+            _focusSince ??= now;
+            return true;
+        }
+
+        CloseSpell(now);
+        return false;
+    }
+
+    /// <summary>#2021: closes the open focus spell, if any, adding its length to the focused
+    /// time.</summary>
+    private void CloseSpell(TimeSpan now)
+    {
+        if (_focusSince is { } since)
+        {
+            _focusedBefore += now - since;
+            _focusSince = null;
+        }
+    }
+
+    /// <summary>#2021: the time Slate has had focus since the first frame, the closed spells and
+    /// the open one, on which the launch's thirty seconds and each launch line's are counted.
+    /// With no window to wait for it is the launch clock itself, so the launch runs as it did
+    /// before.</summary>
+    private TimeSpan FocusedTime(TimeSpan now) =>
+        WindowAtFront is null ? now : _focusedBefore + (_focusSince is { } since ? now - since : TimeSpan.Zero);
+
+    /// <summary>#2021: WM_ACTIVATEAPP, which Windows sends to every top-level window of a thread
+    /// when activation moves to one of that thread's windows from another thread's, or away to
+    /// another thread's; wParam is nonzero for a gain.</summary>
+    private const int WmActivateApp = 0x001C;
+
+    /// <summary>#2021: hooks <paramref name="window"/>'s WM_ACTIVATEAPP once it has a handle,
+    /// and takes the thread that owns it, whose windows are focus.</summary>
+    internal void HookActivateApp(Window window)
+    {
+        IntPtr handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        _windowThread = ThreadOwningWindow(handle);
+        if (System.Windows.Interop.HwndSource.FromHwnd(handle) is { } source)
+        {
+            source.AddHook(ActivateAppHook);
+        }
+    }
+
+    /// <summary>#2021: hands WM_ACTIVATEAPP to <see cref="ActivateApp"/>, and leaves every
+    /// message unhandled.</summary>
+    private IntPtr ActivateAppHook(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message == WmActivateApp)
+        {
+            ActivateApp(wParam != IntPtr.Zero);
+        }
+
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// #2021: a WM_ACTIVATEAPP while the phase is Unadvised or launch lines wait. A gain drops
+    /// any open spell, uncounted, since the thread had no activation just before, and opens one
+    /// at once only when a window of Slate's is then at the front: in #2021's refused launches
+    /// activation came while another program kept the foreground. A loss closes the spell.
+    /// While lines wait, it then starts the poll when a spell is open and stops it when none is,
+    /// the epoch watch checking instead (<see cref="WatchWhilePaired"/>). It never checks, so a
+    /// message that comes while a check raises cannot start another.
+    /// </summary>
+    private void ActivateApp(bool active)
+    {
+        if (_phase != LaunchPhase.Unadvised && _launchQueue.Count == 0)
+        {
+            return;
+        }
+
+        TimeSpan now = _launch.Elapsed();
+        if (active)
+        {
+            _focusSince = WindowAtFront?.Invoke() == true ? now : null;
+        }
+        else
+        {
+            CloseSpell(now);
+        }
+
+        if (_launchQueue.Count + _queue.Count > 0)
+        {
+            if (_focusSince is null)
+            {
+                StopPoll();
+            }
+            else
+            {
+                _poll ??= _launch.StartPoll(() => Check(null));
+            }
+
+            WatchWhilePaired();
+        }
+    }
+
+    /// <summary>#2021: the poll's rule, at every check's end. While lines wait the poll runs, as
+    /// it always has, but while the phase is Unadvised or launch lines wait
+    /// (<paramref name="focused"/> not null) only while Slate has focus: with Slate in the
+    /// background no poll runs, and the epoch watch checks instead, launch lines and other
+    /// lines alike (<see cref="WatchWhilePaired"/>). With no window to wait for,
+    /// <paramref name="focused"/> is null and the poll runs while lines wait.</summary>
+    private void PollWhileLinesWait(bool? focused)
+    {
+        if (_queue.Count + _launchQueue.Count == 0)
+        {
+            return;
+        }
+
+        if (focused == false)
+        {
+            StopPoll();
+        }
+        else
+        {
+            _poll ??= _launch.StartPoll(() => Check(null));
+        }
+    }
+
+    /// <summary>
+    /// The epoch watch's one rule, applied after every check and after
+    /// WM_ACTIVATEAPP moves the poll: it runs exactly while no poll runs and a
+    /// pair is held or lines wait, the latter only with Slate in the background
+    /// during the launch (#2021). The pairing epoch is reset
     /// only by a check that sees the client or the provider absent, and checks
     /// otherwise run only on a post or while lines wait — so without the watch
     /// a sole reader that quits and restarts while the app is idle would leave
     /// the old epoch standing, and the first line after the restart would skip
     /// the new reader's hold (codex PR 1 round 5). With it, whenever the epoch
     /// is set a periodic check runs: the poll while lines wait, the watch
-    /// otherwise. Unpaired, nothing runs — a process no client listens to pays
-    /// nothing, and the next pairing starts its hold where a check first sees
-    /// it: late, never early. The tick is the same check.
+    /// otherwise. Unpaired, nothing runs but while lines wait in the
+    /// background during the launch: a process no client listens to pays
+    /// nothing once they are gone, and the next pairing starts its hold where a
+    /// check first sees it: late, never early. The tick is the same check.
+    /// While the phase is Unadvised or launch lines wait, with Slate in the
+    /// background and lines waiting, paired or not, it is the one check that
+    /// runs, once a second, for launch lines and other lines alike, until
+    /// WM_ACTIVATEAPP or a check finds Slate in focus and the poll takes over
+    /// (<see cref="PollWhileLinesWait"/>).
     /// </summary>
     private void WatchWhilePaired()
     {
-        if (_pairedSince is not null && _queue.Count == 0)
+        if (_poll is null && (_pairedSince is not null || _queue.Count + _launchQueue.Count > 0))
         {
             _watch ??= _launch.StartWatch(() => Check(null));
         }
@@ -366,42 +692,64 @@ internal sealed class AccessibilityNotificationDispatcher
         }
     }
 
-    /// <summary>Queues a line posted while not ready — the last
-    /// <see cref="LaunchQueueCapacity"/> kept — and starts the poll unless it
-    /// runs: the poll runs exactly while lines wait, during the launch and
-    /// after it alike, because nothing else ever wakes the queue (neither an
-    /// advise nor a provider connecting calls in).</summary>
+    /// <summary>Queues a line posted while not ready, the last
+    /// <see cref="LaunchQueueCapacity"/> kept. The check's end starts the poll
+    /// unless it runs (<see cref="PollWhileLinesWait"/>): the poll runs exactly
+    /// while lines wait, during the launch and after it alike, because nothing
+    /// else ever wakes the queue (neither an advise nor a provider connecting
+    /// calls in), but for Slate in the background while the phase is Unadvised
+    /// or launch lines wait, when the epoch watch checks instead (#2021). None
+    /// of these lines is a launch line, so one lost here is not counted against
+    /// the launch.</summary>
     private void Enqueue(QueuedLine line)
     {
         if (_queue.Count == LaunchQueueCapacity)
         {
             _ = _queue.Dequeue();
             _droppedOldest++;
-            if (_phase == LaunchPhase.Unadvised)
-            {
-                _launchLinesLost++;
-            }
         }
 
         _queue.Enqueue(line);
-        _poll ??= _launch.StartPoll(() => Check(null));
+    }
+
+    /// <summary>#2021: queues a launch line, the last <see cref="LaunchQueueCapacity"/> kept, each
+    /// one lost to that bound counted against the launch. The poll, or in the background the
+    /// epoch watch, runs from the check's end (<see cref="PollWhileLinesWait"/>).</summary>
+    private void EnqueueLaunchLine(QueuedLine line)
+    {
+        if (_launchQueue.Count == LaunchQueueCapacity)
+        {
+            _ = _launchQueue.Dequeue();
+            _launchDroppedOldest++;
+            _launchLinesLost++;
+        }
+
+        _launchQueue.Enqueue(line);
     }
 
     /// <summary>Each queued line raised exactly once, in order, through the
     /// same raiser at the first ready check — the launch's lines and later
     /// ones alike — and the poll stopped with the queue empty. The log line
     /// records what released it: the advise, or the hold running out without
-    /// one.</summary>
-    private void Drain(bool advised)
+    /// one. #2021: the launch lines go first when they go too, so a line
+    /// posted while they waited follows them, and a queue's lines lost to its
+    /// bound are reported, and cleared, only by a drain of that queue.</summary>
+    private void Drain(bool advised, bool launchLinesToo)
     {
         StopPoll();
-        if (_queue.Count == 0 && _droppedOldest == 0)
+        int dropped = _droppedOldest + (launchLinesToo ? _launchDroppedOldest : 0);
+        if ((launchLinesToo ? _launchQueue.Count : 0) + _queue.Count == 0 && dropped == 0)
         {
             return;
         }
 
-        QueuedLine[] queued = [.. _queue];
-        int dropped = _droppedOldest;
+        QueuedLine[] queued = launchLinesToo ? [.. _launchQueue, .. _queue] : [.. _queue];
+        if (launchLinesToo)
+        {
+            _launchQueue.Clear();
+            _launchDroppedOldest = 0;
+        }
+
         _queue.Clear();
         _droppedOldest = 0;
         foreach (QueuedLine line in queued)
@@ -424,7 +772,9 @@ internal sealed class AccessibilityNotificationDispatcher
     /// <c>ready-empty</c>, ready at its first check with nothing queued, every
     /// line raised as it is posted — a path that logs no drain; <c>dropped</c>,
     /// ready, but a launch line lost first, to the queue's bound or its own
-    /// deadline; <c>expired</c>, the launch window closed before readiness.
+    /// deadline; <c>expired</c>, the launch window closed before readiness
+    /// (#2021: with a window to wait for, thirty seconds of focus with the
+    /// other terms unmet).
     /// With the lines the drain replayed, the launch lines lost, the time of
     /// the check that settled it (so a drain's own line, timed after its
     /// raises, can read a millisecond or two later) and whether UIA had
@@ -476,9 +826,16 @@ internal sealed class AccessibilityNotificationDispatcher
 
     /// <summary>OD-7, codex round 20: each queued line expires
     /// <see cref="LaunchWindow"/> after its own post, in every phase, and is
-    /// dropped unspoken — oldest first, never the whole queue at once — which
-    /// is what ends the poll when readiness never comes.</summary>
-    private void DropExpiredLines(TimeSpan now)
+    /// dropped unspoken, oldest first, never the whole queue at once, which
+    /// is what ends the poll when readiness never comes. #2021: a launch
+    /// line's thirty seconds count only focused time
+    /// (<see cref="FocusedTime"/>), and Check keeps every launch line
+    /// (<paramref name="keepLaunchLines"/>) while the other terms hold and
+    /// there is a window to wait for, so no launch line is dropped while only
+    /// focus holds it. Only launch lines lost while the phase is Unadvised
+    /// count against the launch. Each queue's lines lost to its bound are
+    /// reported with its last line's drop, once it is empty.</summary>
+    private void DropExpiredLines(TimeSpan now, bool keepLaunchLines)
     {
         int dropped = 0;
         while (_queue.TryPeek(out QueuedLine oldest) && now - oldest.PostedAt >= LaunchWindow)
@@ -487,15 +844,37 @@ internal sealed class AccessibilityNotificationDispatcher
             dropped++;
         }
 
-        if (_phase == LaunchPhase.Unadvised)
+        int launchLinesDropped = 0;
+        if (!keepLaunchLines)
         {
-            _launchLinesLost += dropped;
+            TimeSpan focused = FocusedTime(now);
+            while (_launchQueue.TryPeek(out QueuedLine first) && focused - first.FocusedAtPost >= LaunchWindow)
+            {
+                _ = _launchQueue.Dequeue();
+                launchLinesDropped++;
+            }
         }
 
+        if (_phase == LaunchPhase.Unadvised)
+        {
+            _launchLinesLost += launchLinesDropped;
+        }
+
+        dropped += launchLinesDropped;
         if (_queue.Count == 0)
         {
             dropped += _droppedOldest;
             _droppedOldest = 0;
+        }
+
+        if (_launchQueue.Count == 0)
+        {
+            dropped += _launchDroppedOldest;
+            _launchDroppedOldest = 0;
+        }
+
+        if (_queue.Count == 0 && _launchQueue.Count == 0)
+        {
             StopPoll();
         }
 
@@ -661,7 +1040,8 @@ internal sealed class AccessibilityNotificationDispatcher
     /// exactly the text and processing core rendered (under
     /// <see cref="LineActivityId"/>); <see cref="PostedAt"/>, when it
     /// was queued (the first frame for a line posted before it), sets its own
-    /// deadline.</summary>
+    /// deadline, and for a launch line <see cref="FocusedAtPost"/>, the
+    /// focused time then, sets it instead (#2021).</summary>
     private readonly record struct QueuedLine(
         AutomationNotificationKind Kind,
         AutomationNotificationProcessing Processing,
@@ -669,6 +1049,8 @@ internal sealed class AccessibilityNotificationDispatcher
         string ActivityId)
     {
         public TimeSpan PostedAt { get; init; }
+
+        public TimeSpan FocusedAtPost { get; init; }
     }
 
     /// <summary>
