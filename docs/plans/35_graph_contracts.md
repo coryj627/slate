@@ -18564,125 +18564,125 @@ that exists and is not keyed is not claimed as keyed.
 | 0a-D3 | The Connections panel's empty and loading states are posted on Windows when the leaf takes focus in them | §0a, line 724 |
 | 0a-D4 | The tier message keeps mac's two sentences | §0a, line 727 |
 | 0a-D5 | The force value and the settle are two events with mac's wording | §0a, line 729 |
-| 0b-D1 | The stable key's source, fold and encoding | §0b, line 2376 |
-| 0b-D2 | Label and folder order are core's natural fold with the raw-bytes tier | §0b, line 2381 |
-| 0b-D3 | The name filter, the group matcher and the ghost path trim with Rust `trim` | §0b, line 2385 |
-| 0b-D4 | The Modified cell is `YYYY-MM-DD HH:MM` UTC | §0b, line 2391 |
-| 0b-D5 | The config file's bytes are core's canonical writer | §0b, line 2392 |
-| 0b-D6 | An invalid group element is skipped, not the whole array | §0b, line 2395 |
-| 0b-D7 | Group matching is label-only | §0b, line 2397 |
-| 0b-D8 | A `version` whose parsed value cannot be classified refuses the file | §0b, line 2399 |
-| 0b-D9 | A self-link is not a neighbour | §0b, line 2402 |
-| A-D1 | The kind badge on `ItemStatus` | §A, line 3983 |
-| A-D2 | A note opened from the table speaks `OpenedFile` on Windows | §A, line 3985 |
-| A-D3 | The Windows row's Name is the P1 row copy; the mac's rows carry no row label | §A, line 3990 |
-| A-D4 | A ghost's created note is not handed to inline rename on Windows | §A, line 3995 |
-| B-D1 | The leaf does not write `GraphViewState.SelectedKey` | §B, line 5489 |
-| B-D2 | Withdrawn | §B, line 5491 |
-| B-D3 | Speech gates on the active leaf alone | §B, line 5493 |
-| B-D4 | Depth does not persist across sessions in B1 | §B, line 5495 |
-| B-D5 | `LeafPanelShown` on a switch, the graph family's line on a Show of the active leaf | §B, line 5497 |
-| B-D6 | "Show connections is not available yet." | §B, line 5499 |
-| B-D7 | One load on a collapsed-pane Show | §B, line 5502 |
-| B-D8 | Selection, expansion and pending focus clear on a root change and are pruned on a same-root refresh or depth change | §B, line 5505 |
-| B-D9 | `RightPaneShown` on every pane reveal | §B, line 5510 |
-| B-D10 | The ghost create's open is suppressed when the leaf's root or epoch moved | §B, line 5516 |
-| B-D11 | A mounted rail switch to a STALE leaf loads | §B, line 5520; **closed on mac** by #1217 (plan 43 PR 5): the mac's mounted leaf loads on a rail switch to a STALE publication too |
-| B-D12 | The probe defers to a load IN FLIGHT | §B, line 5523 |
-| B2-D1 | The leaf's row selection does not write the shared key | §B2, line 7243 |
-| B2-D2 | No navigation-intent seam. | §B2, line 7246 |
-| B2-D3 | A rename retargets the pin and the stack; a delete prunes the stack. | §B2, line 7254 |
-| B2-D4 | The shared key survives the graph tab's close. | §B2, line 7258 |
-| B2-D5 | Back's refused open pops nothing, and a pop needs the opened note. | §B2, line 7266 |
-| B2-D6 | Back is a command. | §B2, line 7271 |
-| B2-D7 | No origin from a graph, a base or a canvas tab. | §B2, line 7275 |
-| B2-D8 | The open's shell line comes after the leaf's, before the load's result. | §B2, line 7283 |
-| B2-D9 | The Bases' list renderer carries no row actions | §B2, line 7288 |
-| B2-D11 | Back's chord needs Control alone. | §B2, line 7293 |
-| B2-D10 | An open renamed mid-dialog installs the old path | §B2, line 7299 |
-| C-D1 | No mutation-navigation gate on a preset. | §C, line 9913 |
-| C-D2 | No chord reaches the filter field but the grid's own Ctrl+F | §C, line 9917 |
-| C-D3 | An Escape ladder on the graph | §C, line 9919 |
-| C-D4 | withdrawn at revision 6 | §C, line 9920 |
-| C-D5 | The palette matches labels alone | §C, line 9922 |
-| C-D6 | A persisted `diagram` mode seeds Table in this PR | §C, line 9925 |
-| C-D7 | A needle under a transient preset does NOT persist the preset's backend filter | §C, line 9928; **retired** by #1218 (plan 43 PR 5): the mac persists by field too, and its save aggregate no longer reads the live filter |
-| C-D8 | A restored graph tab shows the persisted filter | §C, line 9939 |
-| C-D9 | Menu items for Open Graph and the presets | §C, line 9941; **retired** by #1219 and #1216 (plan 43 PR 4): the mac has the items too, in its View ▸ Graph submenu (owner decision D8), each bound to its registry id |
-| C-D10 | The count region and Clear | §C, line 9949 |
-| C-D11 | withdrawn at revision 6 | §C, line 9951 |
-| C-D12 | No first-row landing after a preset | §C, line 9955 |
-| C-D13 | The panel's Escape pre-emption reaches as far as the graph surface's handler | §C, line 9957 |
-| C-D14 | No sidebar-navigation intent on a preset | §C, line 9959 |
-| C-D15 | The field, the count region and Clear stay in the header in both modes | §C, line 9962 |
-| C-D16 | A Where-am-I panel on the graph | §C, line 9965 |
-| C-D17 | A pending user sort survives a replacing pair | §C, line 9967; **closed on mac** by #1190 and #1424 (plan 43 PR 13): both replacing pairs, the needle, a filter change and the activation carry the pending sort, and its install speaks GridSorted |
-| C-D18 | A preset lands the reader on the graph's projection in every case | §C, line 9980 |
-| C-D19 | A sort during an Orphans pair adopts with `GridSorted` alone on Windows | §C, line 9984 |
-| C-D20 | Withdrawn | §C, line 9989 |
-| C-D21 | A shell route's landing over a held publication during a slow pair can speak two row lines | §C, line 9991 |
-| D-D1 | No focus-routed menu owner. | §D, line 13500 |
-| D-D2 | The node peer's HelpText is the neighbour content; T65's activation help is not carried. | §D, line 13506 |
-| D-D3 | A keyboard selection move is the relay's `GraphRow` line, the peers taking no focus | §D, line 13513 |
-| D-D4 | Tab and Shift+Tab are consumed by the renderer as the structural step whenever a node is visible | §D, line 13518 |
-| D-D5 | No restore-time focus suppression flag | §D, line 13522 |
-| D-D6 | Type-ahead folds with OrdinalIgnoreCase | §D, line 13527 |
-| D-D7 | Ctrl+wheel zooms; no pinch. | §D, line 13530 |
-| D-D8 | The fit padding is 60 layout units | §D, line 13533 |
-| D-D9 | The diagram's peers are complete, the canvas's windowed | §D, line 13536 |
-| D-D10 | The Where-am-I panel shows the diagram's readback too | §D, line 13539 |
-| D-D11 | The drag pans | §D, line 13541 |
-| D-D12 | A persisted Diagram mode's seat speaks no mode line | §D, line 13542; **closed on mac** by #1220 (plan 43 PR 5): the mac's restore of a persisted Diagram speaks no mode line either |
-| E-D1 | The pane is a leaf, the mac's is a trailing panel inside the graph tab | §E, line 15379 |
-| E-D2 | The accessible value of a slider is numeric | §E, line 15384 |
-| E-D3 | The forces edit restarts the driver's run | §E, line 15386 |
-| E-D4 | A display change is a redraw, not an epoch | §E, line 15388 |
-| E-D5 | The pane's hide returns the keys to the projection | §E, line 15390 |
-| E-D6 | A read-only config is SHOWN in the pane | §E, line 15392 |
-| E-D7 | A forces edit under a build in flight speaks the settle | §E, line 15395 |
-| E-D8 | The pane is disabled outside an effective graph, with a notice | §E, line 15399 |
-| FD-D1 | The graph has no mutation harness. | §F, line 16925 |
-| FD-D2 | The large-graph budgets measure the driver and the renderer's rebuild on the UI thread, not the frame. | §F, line 16931 |
-| FD-D3 | Windows has no residue census. | §F, line 16937 |
-| FD-D4 | The Voice Access commands are the graph's verbs. | §F, line 16942 |
-| FD-D5 | The graph document has no "Verified during implementation" register; its task records are that register. | §F, line 16947 |
+| 0b-D1 | The stable key's source, fold and encoding | §0b, line 2377 |
+| 0b-D2 | Label and folder order are core's natural fold with the raw-bytes tier | §0b, line 2382 |
+| 0b-D3 | The name filter, the group matcher and the ghost path trim with Rust `trim` | §0b, line 2386 |
+| 0b-D4 | The Modified cell is `YYYY-MM-DD HH:MM` UTC | §0b, line 2392 |
+| 0b-D5 | The config file's bytes are core's canonical writer | §0b, line 2393 |
+| 0b-D6 | An invalid group element is skipped, not the whole array | §0b, line 2396 |
+| 0b-D7 | Group matching is label-only | §0b, line 2398 |
+| 0b-D8 | A `version` whose parsed value cannot be classified refuses the file | §0b, line 2400 |
+| 0b-D9 | A self-link is not a neighbour | §0b, line 2403 |
+| A-D1 | The kind badge on `ItemStatus` | §A, line 3988 |
+| A-D2 | A note opened from the table speaks `OpenedFile` on Windows | §A, line 3990 |
+| A-D3 | The Windows row's Name is the P1 row copy; the mac's rows carry no row label | §A, line 3995 |
+| A-D4 | A ghost's created note is not handed to inline rename on Windows | §A, line 4000 |
+| B-D1 | The leaf does not write `GraphViewState.SelectedKey` | §B, line 5494 |
+| B-D2 | Withdrawn | §B, line 5496 |
+| B-D3 | Speech gates on the active leaf alone | §B, line 5498 |
+| B-D4 | Depth does not persist across sessions in B1 | §B, line 5500 |
+| B-D5 | `LeafPanelShown` on a switch, the graph family's line on a Show of the active leaf | §B, line 5502 |
+| B-D6 | "Show connections is not available yet." | §B, line 5504 |
+| B-D7 | One load on a collapsed-pane Show | §B, line 5507 |
+| B-D8 | Selection, expansion and pending focus clear on a root change and are pruned on a same-root refresh or depth change | §B, line 5510 |
+| B-D9 | `RightPaneShown` on every pane reveal | §B, line 5515 |
+| B-D10 | The ghost create's open is suppressed when the leaf's root or epoch moved | §B, line 5521 |
+| B-D11 | A mounted rail switch to a STALE leaf loads | §B, line 5525; **closed on mac** by #1217 (plan 43 PR 5): the mac's mounted leaf loads on a rail switch to a STALE publication too |
+| B-D12 | The probe defers to a load IN FLIGHT | §B, line 5528 |
+| B2-D1 | The leaf's row selection does not write the shared key | §B2, line 7248 |
+| B2-D2 | No navigation-intent seam. | §B2, line 7251 |
+| B2-D3 | A rename retargets the pin and the stack; a delete prunes the stack. | §B2, line 7259 |
+| B2-D4 | The shared key survives the graph tab's close. | §B2, line 7263 |
+| B2-D5 | Back's refused open pops nothing, and a pop needs the opened note. | §B2, line 7271 |
+| B2-D6 | Back is a command. | §B2, line 7276 |
+| B2-D7 | No origin from a graph, a base or a canvas tab. | §B2, line 7280 |
+| B2-D8 | The open's shell line comes after the leaf's, before the load's result. | §B2, line 7288 |
+| B2-D9 | The Bases' list renderer carries no row actions | §B2, line 7293 |
+| B2-D11 | Back's chord needs Control alone. | §B2, line 7298 |
+| B2-D10 | An open renamed mid-dialog installs the old path | §B2, line 7304 |
+| C-D1 | No mutation-navigation gate on a preset. | §C, line 9918 |
+| C-D2 | No chord reaches the filter field but the grid's own Ctrl+F | §C, line 9922 |
+| C-D3 | An Escape ladder on the graph | §C, line 9924 |
+| C-D4 | withdrawn at revision 6 | §C, line 9925 |
+| C-D5 | The palette matches labels alone | §C, line 9927 |
+| C-D6 | A persisted `diagram` mode seeds Table in this PR | §C, line 9930 |
+| C-D7 | A needle under a transient preset does NOT persist the preset's backend filter | §C, line 9933; **retired** by #1218 (plan 43 PR 5): the mac persists by field too, and its save aggregate no longer reads the live filter |
+| C-D8 | A restored graph tab shows the persisted filter | §C, line 9944 |
+| C-D9 | Menu items for Open Graph and the presets | §C, line 9946; **retired** by #1219 and #1216 (plan 43 PR 4): the mac has the items too, in its View ▸ Graph submenu (owner decision D8), each bound to its registry id |
+| C-D10 | The count region and Clear | §C, line 9954 |
+| C-D11 | withdrawn at revision 6 | §C, line 9956 |
+| C-D12 | No first-row landing after a preset | §C, line 9960 |
+| C-D13 | The panel's Escape pre-emption reaches as far as the graph surface's handler | §C, line 9962 |
+| C-D14 | No sidebar-navigation intent on a preset | §C, line 9964 |
+| C-D15 | The field, the count region and Clear stay in the header in both modes | §C, line 9967 |
+| C-D16 | A Where-am-I panel on the graph | §C, line 9970 |
+| C-D17 | A pending user sort survives a replacing pair | §C, line 9972; **closed on mac** by #1190 and #1424 (plan 43 PR 13): both replacing pairs, the needle, a filter change and the activation carry the pending sort, and its install speaks GridSorted |
+| C-D18 | A preset lands the reader on the graph's projection in every case | §C, line 9985 |
+| C-D19 | A sort during an Orphans pair adopts with `GridSorted` alone on Windows | §C, line 9989 |
+| C-D20 | Withdrawn | §C, line 9994 |
+| C-D21 | A shell route's landing over a held publication during a slow pair can speak two row lines | §C, line 9996 |
+| D-D1 | No focus-routed menu owner. | §D, line 13505 |
+| D-D2 | The node peer's HelpText is the neighbour content; T65's activation help is not carried. | §D, line 13511 |
+| D-D3 | A keyboard selection move is the relay's `GraphRow` line, the peers taking no focus | §D, line 13518 |
+| D-D4 | Tab and Shift+Tab are consumed by the renderer as the structural step whenever a node is visible | §D, line 13523 |
+| D-D5 | No restore-time focus suppression flag | §D, line 13527 |
+| D-D6 | Type-ahead folds with OrdinalIgnoreCase | §D, line 13532 |
+| D-D7 | Ctrl+wheel zooms; no pinch. | §D, line 13535 |
+| D-D8 | The fit padding is 60 layout units | §D, line 13538 |
+| D-D9 | The diagram's peers are complete, the canvas's windowed | §D, line 13541 |
+| D-D10 | The Where-am-I panel shows the diagram's readback too | §D, line 13544 |
+| D-D11 | The drag pans | §D, line 13546 |
+| D-D12 | A persisted Diagram mode's seat speaks no mode line | §D, line 13547; **closed on mac** by #1220 (plan 43 PR 5): the mac's restore of a persisted Diagram speaks no mode line either |
+| E-D1 | The pane is a leaf, the mac's is a trailing panel inside the graph tab | §E, line 15384 |
+| E-D2 | The accessible value of a slider is numeric | §E, line 15389 |
+| E-D3 | The forces edit restarts the driver's run | §E, line 15391 |
+| E-D4 | A display change is a redraw, not an epoch | §E, line 15393 |
+| E-D5 | The pane's hide returns the keys to the projection | §E, line 15395 |
+| E-D6 | A read-only config is SHOWN in the pane | §E, line 15397 |
+| E-D7 | A forces edit under a build in flight speaks the settle | §E, line 15400 |
+| E-D8 | The pane is disabled outside an effective graph, with a notice | §E, line 15404 |
+| FD-D1 | The graph has no mutation harness. | §F, line 16930 |
+| FD-D2 | The large-graph budgets measure the driver and the renderer's rebuild on the UI thread, not the frame. | §F, line 16936 |
+| FD-D3 | Windows has no residue census. | §F, line 16942 |
+| FD-D4 | The Voice Access commands are the graph's verbs. | §F, line 16947 |
+| FD-D5 | The graph document has no "Verified during implementation" register; its task records are that register. | §F, line 16952 |
 
 | Id | Head | Recorded |
 |---|---|---|
 | 0aR-1 | The Swift migration is unrun on this box. | §0a, line 751 |
 | 0aR-2 | The uniffi budget. | §0a, line 753 |
-| 0bR-1 | The Swift migration is unrun on this box. | §0b, line 2409 |
-| 0bR-2 | Node ids are scan-order indices. | §0b, line 2411 |
-| 0bR-3 | Floats are out of the artifact. | §0b, line 2414 |
-| 0bR-4 | The leaf's snippets are decoration from a second payload. | §0b, line 2418 |
-| AR-1 | The FlaUI journey is CI's to arbitrate. | §A, line 4015 |
-| AR-2 | Show connections is disabled between PR A's merge and PR B's. | §A, line 4018 |
-| AR-3 | The §K numbers are unmeasured until the task loop. | §A, line 4020 |
-| AR-4 | The mac lane is unrun on this box | §A, line 4023 |
-| AR-5 | The sidebar's select-path seam is new | §A, line 4026 |
-| AR-6 | The graph document has no inline mode. | §A, line 4029 |
-| CR-1 | withdrawn at revision 6 | §C, line 9998 |
-| CR-2 | One `graph_table_rows` crossing per keystroke with a snapshot held, and a PAIR per keystroke while a pair is in flight | §C, line 10005 |
-| CR-3 | The mac migrations of C-2 and C-8 are unrun on this box | §C, line 10011 |
-| CR-4 | The config writer's atomicity is `File.Move` on one volume | §C, line 10014 |
-| CR-5 | A write past the five-second drain completes on the application writer after the workspace is gone | §C, line 10017 |
-| CR-7 | A failed write loses its aggregate | §C, line 10024 |
-| CR-6 | A vault reached through a junction or a substituted drive is a different writer key | §C, line 10028 |
-| DR-1 | The mac twin of the `layout` artifact section is unrun on this box | §D, line 13550 |
-| DR-2 | Cross-platform float drift in the position golden is a GATE FAILURE, not an accepted drift | §D, line 13554 |
-| DR-3 | A complete peer set of 1,500 Buttons. | §D, line 13564 |
-| DR-4 | A diagram select of a node the table's snapshot lacks is refused | §D, line 13568 |
-| DR-5 | The warm-tick budget is the host's | §D, line 13575 |
-| DR-6 | `SystemParameters.ClientAreaAnimation` is the animation preference on Windows 10 and 11 ("Animation effects") | §D, line 13578 |
-| ER-1 | A slider drag's writes. | §E, line 15406 |
-| ER-2 | The seed's order. | §E, line 15412 |
-| ER-3 | The right pane's other leaves. | §E, line 15415 |
-| FR-1 | The Swift fact is unrun on this box. | §F, line 16962 |
-| FR-2 | The reconciliation's contract → evidence table is generated from prose, and its structured references are review-only. | §F, line 16965 |
-| FR-3 | The trigger census resolves sites, not preconditions. | §F, line 16971 |
-| FR-4 | The budgets in F1 run on CI's runner. | §F, line 16976 |
-| FR-5 | Two large vaults in the unit suite. | §F, line 16979 |
-| FR-6 | The spatial oracle's inputs are quantised. | §F, line 16983 |
+| 0bR-1 | The Swift migration is unrun on this box. | §0b, line 2410 |
+| 0bR-2 | Node ids are scan-order indices. | §0b, line 2412 |
+| 0bR-3 | Floats are out of the artifact. | §0b, line 2415 |
+| 0bR-4 | The leaf's snippets are decoration from a second payload. | §0b, line 2419 |
+| AR-1 | The FlaUI journey is CI's to arbitrate. | §A, line 4020 |
+| AR-2 | Show connections is disabled between PR A's merge and PR B's. | §A, line 4023 |
+| AR-3 | The §K numbers are unmeasured until the task loop. | §A, line 4025 |
+| AR-4 | The mac lane is unrun on this box | §A, line 4028 |
+| AR-5 | The sidebar's select-path seam is new | §A, line 4031 |
+| AR-6 | The graph document has no inline mode. | §A, line 4034 |
+| CR-1 | withdrawn at revision 6 | §C, line 10003 |
+| CR-2 | One `graph_table_rows` crossing per keystroke with a snapshot held, and a PAIR per keystroke while a pair is in flight | §C, line 10010 |
+| CR-3 | The mac migrations of C-2 and C-8 are unrun on this box | §C, line 10016 |
+| CR-4 | The config writer's atomicity is `File.Move` on one volume | §C, line 10019 |
+| CR-5 | A write past the five-second drain completes on the application writer after the workspace is gone | §C, line 10022 |
+| CR-7 | A failed write loses its aggregate | §C, line 10029 |
+| CR-6 | A vault reached through a junction or a substituted drive is a different writer key | §C, line 10033 |
+| DR-1 | The mac twin of the `layout` artifact section is unrun on this box | §D, line 13555 |
+| DR-2 | Cross-platform float drift in the position golden is a GATE FAILURE, not an accepted drift | §D, line 13559 |
+| DR-3 | A complete peer set of 1,500 Buttons. | §D, line 13569 |
+| DR-4 | A diagram select of a node the table's snapshot lacks is refused | §D, line 13573 |
+| DR-5 | The warm-tick budget is the host's | §D, line 13580 |
+| DR-6 | `SystemParameters.ClientAreaAnimation` is the animation preference on Windows 10 and 11 ("Animation effects") | §D, line 13583 |
+| ER-1 | A slider drag's writes. | §E, line 15411 |
+| ER-2 | The seed's order. | §E, line 15417 |
+| ER-3 | The right pane's other leaves. | §E, line 15420 |
+| FR-1 | The Swift fact is unrun on this box. | §F, line 16967 |
+| FR-2 | The reconciliation's contract → evidence table is generated from prose, and its structured references are review-only. | §F, line 16970 |
+| FR-3 | The trigger census resolves sites, not preconditions. | §F, line 16976 |
+| FR-4 | The budgets in F1 run on CI's runner. | §F, line 16981 |
+| FR-5 | Two large vaults in the unit suite. | §F, line 16984 |
+| FR-6 | The spatial oracle's inputs are quantised. | §F, line 16988 |
 
 <!-- graph-reconciliation:generated:end -->
 
