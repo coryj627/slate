@@ -252,7 +252,7 @@ internal sealed partial class WorkspaceTabViewModel
     /// so on (<see cref="CalloutPairing.Pair"/>). So a close title keeps the
     /// fold over a callout that holds the old text, and of two equally close
     /// callouts the one that holds the old text takes it, even when that
-    /// leaves the other with none. Title comparisons stay under
+    /// leaves the other with none. Title comparisons stay within
     /// <see cref="TitleComparisonBound"/>; past it only the pairs whose bodies
     /// are the same count, in order. A callout still left over is new and
     /// starts at its marker, and the callout it would have continued keeps

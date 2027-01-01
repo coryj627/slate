@@ -1804,6 +1804,52 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 46-73: the bound is on the title comparisons,
+    /// the leftovers on one side times those on the other, and not on either
+    /// side alone. Two faq callouts; the reader folds Bravo. In one build the
+    /// author retitles it "Bravo, revised" and edits its text, deletes Delta,
+    /// and adds sixty-five callouts below: sixty-four with titles and text of
+    /// their own, then Zulu with Bravo's old text. The new side passes the
+    /// square root of the bound while the comparisons stay within it, so the
+    /// titles are still compared: "Bravo, revised" keeps the fold and Zulu
+    /// opens at its marker, as when Bravo is retitled with its text edited
+    /// and Zulu is added with its old text.</summary>
+    [Fact]
+    public void InsideTheComparisonBoundACloseTitleKeepsTheFoldAmongManyNewCallouts()
+    {
+        RunSta(() =>
+        {
+            System.Reflection.FieldInfo? field = typeof(WorkspaceTabViewModel).GetField(
+                "TitleComparisonBound",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            int bound = field?.GetRawConstantValue() is int named ? named : 4096;
+            int others = (int)Math.Sqrt(bound);
+            int news = others + 2;
+            Assert.True(
+                (long)news * news > bound && 2L * news <= bound,
+                "premise: the new side passes the square root of the bound and the leftovers multiplied stay within it");
+            string callouts = "> [!faq]+ Bravo\n> Bravo body.\n\n> [!faq]+ Delta\n> Delta body.\n\n";
+            using var harness = Open("cb46-73-one-side-past-the-root", "# Few\n\nLine before.\n\n" + callouts + "Line after.\n");
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            Assert.True(CalloutOf(surface, "Bravo").Folded, "premise: the reader folded Bravo");
+
+            string added = string.Concat(Enumerable.Range(0, others)
+                .Select(number => $"> [!faq]+ Entry {number:D3}\n> Entry {number:D3} body.\n\n"));
+            Rewrite(harness, callouts, "> [!faq]+ Bravo, revised\n> Bravo body, edited.\n\n" + added + "> [!faq]+ Zulu\n> Bravo body.\n\n");
+            var expected = new List<(string Title, string Body, bool Folded)>
+            {
+                ("Bravo, revised", "Bravo body, edited.", true),
+                ("Zulu", "Bravo body.", false),
+            };
+            expected.AddRange(Enumerable.Range(0, others).Select(number => ($"Entry {number:D3}", $"Entry {number:D3} body.", false)));
+            AssertFolds(
+                surface,
+                "Bravo retitled closely with its text edited, Delta deleted, and Zulu added with its old text below many new callouts, in one build",
+                expected.ToArray());
+        });
+    }
+
     /// <summary>Plan 47 CB-46 46-73, a known limit of the owner's call on
     /// 2026-12-28 and not the wanted behaviour: a callout left over with no
     /// close title takes a fold from one whose body is the same, so two
