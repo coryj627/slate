@@ -136,9 +136,219 @@ public sealed class ClosingSurfaceKeysTests
             $"after the source opened the keys were on {Describe(Keyboard.FocusedElement)}, not in its editor");
     });
 
+    /// <summary>#2129: Open source, by the peer's Invoke with the keys on it, opens the target
+    /// in the same tab, and the keys land in the editor under the name of the note that
+    /// opened. The name is read in the landing's own GotKeyboardFocus, as the focus event
+    /// carries it, not once the window has settled. The preview it was pressed in is closed,
+    /// read on the coordinator the press was made in, not on the one the open built.</summary>
+    [Fact]
+    public void ThePopoversOpenSourceLandsTheKeysUnderTheNameOfTheNoteThatOpened() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "Before ![[b]] after\n"), ("b.md", "# B\n\nBody of b.\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        EditorInteractionCoordinator interactions = OpenThePreview(host);
+        WorkspaceTabViewModel source = host.Workspace.ActiveGroup.ActiveTab!;
+        Assert.False(source.IsDirty, "premise: a.md had unsaved changes before the press");
+        Button openSource = TheKeysOn(PopoverButton(host, "EditorPopoverOpenSource"), "Open source");
+        using var landings = new EditorNamesAtLanding(host);
+
+        PressAndWaitForTheCheck(host, interactions, openSource);
+
+        Assert.True(ReferenceEquals(source, host.Workspace.ActiveGroup.ActiveTab), "premise: Open source left a.md's tab");
+        Assert.Equal("b.md", source.Path);
+        Assert.False(interactions.IsPopoverOpen, "Open source left the preview it was pressed in open");
+        AssertTheKeysLandedUnderTheNoteThatOpened(host, landings, string.Empty);
+    });
+
+    /// <summary>#2129: Open source in the preview of an embed of the note itself. Nothing is
+    /// replaced and no prompt is met, so the preview closes first, as before: the keys land in
+    /// the editor under the note's own name, and only then does the open say where it went
+    /// ("wikilink a.md"), so their landing does not cut that sentence.</summary>
+    [Fact]
+    public void OpenSourceToTheNoteItselfLandsTheKeysBeforeTheOpenSaysWhereItWent() => RunSta(() =>
+    {
+        const string embed = "![[a#Destination]]";
+        using var host = new ShownShell(("a.md", $"Before {embed} after\n\n# Destination\n\nBody of a.\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        EditorInteractionCoordinator interactions = OpenThePreview(host, embed);
+        WorkspaceTabViewModel source = host.Workspace.ActiveGroup.ActiveTab!;
+        Assert.True(
+            string.Equals(interactions.PopoverSourcePath, source.Path, StringComparison.OrdinalIgnoreCase),
+            $"premise: the preview's source is {interactions.PopoverSourcePath}, not the note itself");
+        Button openSource = TheKeysOn(PopoverButton(host, "EditorPopoverOpenSource"), "Open source");
+        using var landings = new EditorNamesAtLanding(host);
+        var wentTo = new uniffi.slate_uniffi.A11yEvent.InternalNavigated("wikilink", "a.md");
+
+        KeysFirstRecorder.AssertTheKeysLeaveFirst(
+            "the popover's Open source, to the note itself",
+            openSource,
+            () => PressAndWaitForTheCheck(host, interactions, openSource));
+
+        Assert.True(ReferenceEquals(source, host.Workspace.ActiveGroup.ActiveTab), "premise: Open source left a.md's tab");
+        Assert.Equal("a.md", source.Path);
+        Assert.False(interactions.IsPopoverOpen, "Open source to the note itself left the preview open");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => Keyboard.FocusedElement is TextArea { IsVisible: true }, TimeSpan.FromSeconds(10)),
+            $"after the press the keys were on {Describe(Keyboard.FocusedElement)}, not in the editor");
+        host.Settle();
+        int said = host.Announced.IndexOf(wentTo);
+        Assert.True(said >= 0, $"the open never said \"wikilink a.md\": {string.Join(", ", host.Announced)}");
+        Assert.True(landings.Names.Count > 0, "after the press the keys never landed in an editor's text area");
+        Assert.True(
+            string.Equals(landings.Names[0], "a.md editor", StringComparison.Ordinal),
+            $"the keys landed in the editor first under the name \"{landings.Names[0]}\", not \"a.md editor\"");
+        Assert.True(
+            landings.SaidBefore[0] <= said,
+            $"the keys first landed with {landings.SaidBefore[0]} lines said, after \"wikilink a.md\" (line {said}), so the landing cuts that sentence");
+    });
+
+    /// <summary>#2129, the owner's answer of 2026-12-28: Open source pressed in the preview of
+    /// a note with unsaved changes. The unsaved prompt comes up with the preview still open
+    /// behind it, Open source still shown in it.</summary>
+    [Fact]
+    public void TheUnsavedPromptOpensWithThePreviewStillOpenBehindIt() =>
+        PressOpenSourceOverUnsavedChanges(WorkspaceDirtyNavigationDecision.Discard, press =>
+        {
+            AtThePrompt prompt = TheOnePrompt(press);
+            Assert.True(prompt.PreviewOpen, $"the unsaved prompt opened with the preview closed behind it ({prompt})");
+            Assert.True(prompt.OpenSourceShown, $"the unsaved prompt opened with Open source gone from the preview ({prompt})");
+        });
+
+    /// <summary>#2129: as the unsaved prompt opens, the window's keys are still on Open
+    /// source, where the press left them, and they have landed in no editor. The prompt is a
+    /// box the window owns, so it takes the keys from there: nothing in the window is
+    /// focused first under the name of the note being left.</summary>
+    [Fact]
+    public void TheKeysGoFromOpenSourceIntoTheUnsavedPrompt() =>
+        PressOpenSourceOverUnsavedChanges(WorkspaceDirtyNavigationDecision.Discard, press =>
+        {
+            AtThePrompt prompt = TheOnePrompt(press);
+            Assert.True(prompt.KeysOnOpenSource, $"as the unsaved prompt opened the keys were not on Open source ({prompt})");
+            Assert.True(prompt.Landed.Count == 0, $"before the unsaved prompt opened the keys landed in an editor ({prompt})");
+        });
+
+    /// <summary>#2129: the unsaved prompt answered No (Discard): the target opens in the same
+    /// tab, the preview goes with the note it was opened in, and the first landing of the
+    /// keys names the note that opened, by its name. The press runs under the keys-first
+    /// recorder, so Open source never goes off with the keys on it, and the preview is read
+    /// on the coordinator the press was made in.</summary>
+    [Fact]
+    public void AfterDiscardTheFirstLandingNamesTheNoteThatOpened() =>
+        PressOpenSourceOverUnsavedChanges(WorkspaceDirtyNavigationDecision.Discard, press =>
+        {
+            AtThePrompt prompt = TheOnePrompt(press);
+            Assert.True(ReferenceEquals(press.Source, press.Host.Workspace.ActiveGroup.ActiveTab), $"Discard left a.md's tab ({prompt})");
+            Assert.Equal("b.md", press.Source.Path);
+            AssertTheKeysLandedUnderTheNoteThatOpened(press.Host, press.Landings, $" (at the prompt: {prompt})");
+            Assert.False(press.Interactions.IsPopoverOpen, $"after Discard the preview Open source was pressed in was still open ({prompt})");
+        });
+
+    /// <summary>#2129: the unsaved prompt answered Cancel: the note stays, unsaved, and so does
+    /// the preview, with the keys back on Open source to press again; they landed in no
+    /// editor.</summary>
+    [Fact]
+    public void AfterCancelThePreviewStaysWithTheKeysOnOpenSource() =>
+        PressOpenSourceOverUnsavedChanges(WorkspaceDirtyNavigationDecision.Cancel, press =>
+        {
+            AtThePrompt prompt = TheOnePrompt(press);
+            Assert.True(ReferenceEquals(press.Source, press.Host.Workspace.ActiveGroup.ActiveTab), $"Cancel left a.md's tab ({prompt})");
+            Assert.Equal("a.md", press.Source.Path);
+            Assert.True(press.Source.IsDirty, $"Cancel lost a.md's unsaved changes ({prompt})");
+            Assert.True(
+                press.Interactions.IsPopoverOpen && press.Interactions.CanOpenPopoverSource,
+                $"after Cancel the preview closed or lost Open source ({prompt})");
+            Assert.True(
+                ReferenceEquals(press.OpenSource, Keyboard.FocusedElement) && press.OpenSource.IsEnabled,
+                $"after Cancel the keys were on {Describe(Keyboard.FocusedElement)}, not on Open source ({prompt})");
+            Assert.True(
+                press.Landings.Names.Count == 0,
+                $"after Cancel the keys had landed in an editor named {string.Join(", ", press.Landings.Names)} ({prompt})");
+        });
+
+    /// <summary>#2129: the note renamed outside while the unsaved prompt is up, and the prompt
+    /// then answered Cancel. The rename gives the tab a new item and keeps its document, so
+    /// the open was still refused: the preview stays, with the keys on Open source.</summary>
+    [Fact]
+    public void ARenameWhileThePromptIsUpThenCancelKeepsThePreview() =>
+        PressOpenSourceOverUnsavedChanges(
+            WorkspaceDirtyNavigationDecision.Cancel,
+            press =>
+            {
+                AtThePrompt prompt = TheOnePrompt(press);
+                Assert.True(press.OpenAfterTheRename, $"premise: the rename itself closed the preview ({prompt})");
+                Assert.Equal("renamed.md", press.Source.Path);
+                Assert.True(press.Source.IsDirty, $"Cancel lost the note's unsaved changes ({prompt})");
+                Assert.True(press.Interactions.IsPopoverOpen, $"after the rename and Cancel the preview closed ({prompt})");
+                Assert.True(
+                    ReferenceEquals(press.OpenSource, Keyboard.FocusedElement),
+                    $"after the rename and Cancel the keys were on {Describe(Keyboard.FocusedElement)}, not on Open source ({prompt})");
+                Assert.True(
+                    press.Landings.Names.Count == 0,
+                    $"after the rename and Cancel the keys had landed in an editor named {string.Join(", ", press.Landings.Names)} ({prompt})");
+            },
+            AtThePromptToo.Rename);
+
+    /// <summary>#2129: the preview closes before an open only when the open replaces nothing,
+    /// by the workspace's own rule for one note. On a volume that tells case apart, a.md and
+    /// A.md are two notes: opening one from the other replaces the tab's note and can ask
+    /// about its unsaved changes, so the preview stays open for it.</summary>
+    [Theory]
+    [InlineData("a.md", true)]
+    [InlineData("A.md", false)]
+    [InlineData("b.md", false)]
+    public void OnlyTheWorkspacesSameNoteClosesThePreviewBeforeItsOpen(string target, bool same) =>
+        Assert.Equal(
+            same,
+            EditorInteractionCoordinator.OpensTheNoteItself(new WorkspaceItemState(WorkspaceItemKind.Markdown, "a.md"), target));
+
+    /// <summary>#2129: Open source pressed again while its open is under way. The window is
+    /// enabled while a Save pumps, so a held Enter can press it again there. The host cannot
+    /// press inside Save's own pump on cue, so it presses inside the prompt's answer, which
+    /// pumps the same way, and waits there for that press's check to answer. The second
+    /// answer is dropped: the prompt is asked once, the open says where it went once, and the
+    /// keys land under the name of the note that opened.</summary>
+    [Fact]
+    public void ASecondPressOfOpenSourceWhileItsOpenIsUnderWayIsDropped() =>
+        PressOpenSourceOverUnsavedChanges(
+            WorkspaceDirtyNavigationDecision.Discard,
+            press =>
+            {
+                Assert.True(press.AnsweredAgainAtThePrompt, "premise: the second press's check never answered at the prompt");
+                AtThePrompt prompt = TheOnePrompt(press);
+                Assert.Equal("b.md", press.Source.Path);
+                var wentTo = new uniffi.slate_uniffi.A11yEvent.InternalNavigated("wikilink", "b.md");
+                int said = press.Host.Announced.Count(line => Equals(line, wentTo));
+                Assert.True(said == 1, $"the open said \"wikilink b.md\" {said} times, not once ({prompt})");
+                AssertTheKeysLandedUnderTheNoteThatOpened(press.Host, press.Landings, $" (at the prompt: {prompt})");
+                Assert.False(press.Interactions.IsPopoverOpen, $"after the second press the preview was still open ({prompt})");
+            },
+            AtThePromptToo.PressAgain);
+
+    /// <summary>#2129: an open that throws from inside, here at the unsaved prompt, closes the
+    /// preview it was pressed in, as the close before the open did, and the keys leave Open
+    /// source first, into a.md's editor.</summary>
+    [Fact]
+    public void AnOpenThatThrowsClosesThePreview() =>
+        PressOpenSourceOverUnsavedChanges(
+            WorkspaceDirtyNavigationDecision.Discard,
+            press =>
+            {
+                AtThePrompt prompt = TheOnePrompt(press);
+                Assert.True(
+                    press.Thrown?.ToString().Contains(ThrownAtThePrompt, StringComparison.Ordinal) == true,
+                    $"premise: the open did not throw what the prompt threw: {press.Thrown?.GetType().Name ?? "nothing"} ({prompt})");
+                Assert.True(ReferenceEquals(press.Source, press.Host.Workspace.ActiveGroup.ActiveTab), $"the throw left a.md's tab ({prompt})");
+                Assert.Equal("a.md", press.Source.Path);
+                Assert.False(press.Interactions.IsPopoverOpen, $"after the open threw the preview was still open ({prompt})");
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => Keyboard.FocusedElement is TextArea { IsVisible: true }, TimeSpan.FromSeconds(10)),
+                    $"after the open threw the keys were on {Describe(Keyboard.FocusedElement)}, not in the editor ({prompt})");
+            },
+            AtThePromptToo.Throw);
+
     /// <summary>a.md open with the keys in its editor, and Ctrl+E's preview of its embed
-    /// open, its title read.</summary>
-    private static EditorInteractionCoordinator OpenThePreview(ShownShell host)
+    /// (<paramref name="embed"/>) open, its title read.</summary>
+    private static EditorInteractionCoordinator OpenThePreview(ShownShell host, string embed = "![[b]]")
     {
         host.Workspace.OpenPath("a.md");
         host.Settle();
@@ -148,7 +358,7 @@ public sealed class ClosingSurfaceKeysTests
         EditorInteractionCoordinator interactions = tab.EditorInteractions
             ?? throw new Xunit.Sdk.XunitException("premise: the note's tab has no editor interactions");
         interactions.RefreshArtifactCacheForTests();
-        Assert.True(interactions.PreviewEmbedAt(tab.Text.IndexOf("![[b]]", StringComparison.Ordinal) + 3), "premise: the embed's preview refused");
+        Assert.True(interactions.PreviewEmbedAt(tab.Text.IndexOf(embed, StringComparison.Ordinal) + 3), "premise: the embed's preview refused");
         Assert.True(
             PumpedDispatcher.PumpUntil(
                 () => interactions.IsPopoverOpen && !interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal),
@@ -253,6 +463,294 @@ public sealed class ClosingSurfaceKeysTests
         FrameworkElement shown => $"{shown.GetType().Name} {(shown.Name.Length > 0 ? shown.Name : AutomationProperties.GetAutomationId(shown))} \"{AutomationProperties.GetName(shown)}\"",
         _ => element.GetType().Name,
     };
+
+    /// <summary>What the prompt seam of <see cref="PressOpenSourceOverUnsavedChanges"/> throws
+    /// for <see cref="AtThePromptToo.Throw"/>.</summary>
+    private const string ThrownAtThePrompt = "the unsaved prompt threw (#2129)";
+
+    /// <summary><paramref name="button"/>, with the keys put on it.</summary>
+    private static Button TheKeysOn(Button button, string what)
+    {
+        Assert.True(
+            button.Focus() && ReferenceEquals(button, Keyboard.FocusedElement),
+            $"keyboard premise: {what} could not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        return button;
+    }
+
+    /// <summary><paramref name="button"/> pressed by its peer's Invoke, as a client presses
+    /// it, then the wait for the check of the target (CB-38c Call 8) to answer, and the window
+    /// settled. An unsaved prompt is answered inside that answer.</summary>
+    private static void PressAndWaitForTheCheck(ShownShell host, EditorInteractionCoordinator interactions, Button button)
+    {
+        int answered = interactions.SourceChecksAnsweredForTests;
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => interactions.SourceChecksAnsweredForTests > answered, TimeSpan.FromSeconds(10)),
+            "premise: the check of the target never answered");
+        host.Settle();
+        host.Settle();
+    }
+
+    /// <summary>The keys are in an editor's text area, and the first time they landed in one
+    /// after the press, UI Automation named the editor "b.md editor", the note that opened.
+    /// No landing carried "a.md editor", the note the reader left, and none named a full
+    /// path.</summary>
+    private static void AssertTheKeysLandedUnderTheNoteThatOpened(ShownShell host, EditorNamesAtLanding landings, string context)
+    {
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => Keyboard.FocusedElement is TextArea { IsVisible: true }, TimeSpan.FromSeconds(10)),
+            $"after the press the keys were on {Describe(Keyboard.FocusedElement)}, not in an editor{context}");
+        host.Settle();
+        Assert.True(landings.Names.Count > 0, $"after the press the keys never landed in an editor's text area{context}");
+        Assert.True(
+            string.Equals(landings.Names[0], "b.md editor", StringComparison.Ordinal),
+            $"the keys landed in the editor first under the name \"{landings.Names[0]}\", not \"b.md editor\"{context}");
+        Assert.True(
+            landings.Names.All(name => !string.Equals(name, "a.md editor", StringComparison.Ordinal)),
+            $"a landing carried \"a.md editor\", the name of the note the reader left: {string.Join(", ", landings.Names)}{context}");
+        Assert.True(
+            landings.Names.All(name => !name.Contains(host.Root, StringComparison.OrdinalIgnoreCase) && name.IndexOfAny(new[] { '\\', '/' }) < 0),
+            $"a landing named a path, not the note's name: {string.Join(", ", landings.Names)}{context}");
+    }
+
+    /// <summary>The one unsaved prompt the press met.</summary>
+    private static AtThePrompt TheOnePrompt(UnsavedPress press)
+    {
+        Assert.True(press.Prompts.Count == 1, $"the unsaved prompt was asked {press.Prompts.Count} times, not once");
+        return press.Prompts[0];
+    }
+
+    /// <summary>a.md with unsaved changes and the preview of its embed open, the keys on Open
+    /// source; Open source pressed by its peer's Invoke; the unsaved prompt answered
+    /// <paramref name="answer"/>, with what it met recorded, and <paramref name="too"/> done
+    /// there as well. The changes are a same-path peer's edit mirrored into a.md while the
+    /// preview is open, the shape the outside-change facts use: the preview follows it and
+    /// keeps the keys. A press answered Discard runs under the keys-first recorder, so Open
+    /// source never goes off with the keys on it as the preview closes, and so does a press
+    /// whose prompt throws. Every tab still unsaved at the end is reloaded from disk, so no
+    /// unsaved box holds the window's close.</summary>
+    private static void PressOpenSourceOverUnsavedChanges(
+        WorkspaceDirtyNavigationDecision answer,
+        Action<UnsavedPress> assert,
+        AtThePromptToo too = AtThePromptToo.Nothing) => RunSta(() =>
+    {
+        var prompts = new List<AtThePrompt>();
+        Button? openSource = null;
+        EditorInteractionCoordinator? pressedIn = null;
+        EditorNamesAtLanding? landings = null;
+        bool answeredAgain = false;
+        bool openAfterTheRename = false;
+        Action? rename = null;
+        using var host = ShownShell.WithNavigationDecision(
+            (tab, _) =>
+            {
+                prompts.Add(new AtThePrompt(
+                    tab.EditorInteractions?.IsPopoverOpen == true,
+                    openSource is { IsVisible: true, IsEnabled: true },
+                    openSource is not null && ReferenceEquals(openSource, Keyboard.FocusedElement),
+                    Describe(Keyboard.FocusedElement),
+                    landings?.Names.ToList() ?? new List<string>()));
+                if (too == AtThePromptToo.Throw)
+                {
+                    throw new InvalidOperationException(ThrownAtThePrompt);
+                }
+
+                if (too == AtThePromptToo.Rename)
+                {
+                    rename!();
+                    openAfterTheRename = tab.EditorInteractions?.IsPopoverOpen == true;
+                }
+
+                if (too == AtThePromptToo.PressAgain
+                    && prompts.Count == 1
+                    && pressedIn is { } coordinator
+                    && openSource is { IsVisible: true, IsEnabled: true } again)
+                {
+                    int answered = coordinator.SourceChecksAnsweredForTests;
+                    ((IInvokeProvider)new ButtonAutomationPeer(again).GetPattern(PatternInterface.Invoke)).Invoke();
+                    answeredAgain = PumpedDispatcher.PumpUntil(
+                        () => coordinator.SourceChecksAnsweredForTests > answered,
+                        TimeSpan.FromSeconds(10));
+                }
+
+                return answer;
+            },
+            ("a.md", "Before ![[b]] after\n"),
+            ("b.md", "# B\n\nBody of b.\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        try
+        {
+            host.Workspace.OpenPath("a.md");
+            host.Settle();
+            WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+            WorkspaceTabViewModel source = group.ActiveTab
+                ?? throw new Xunit.Sdk.XunitException("premise: a.md opened no tab");
+            host.Workspace.SplitRightCommand.Execute(null);
+            host.Settle();
+            WorkspaceTabViewModel peer = host.Workspace.ActiveGroup.ActiveTab
+                ?? throw new Xunit.Sdk.XunitException("premise: the split opened no tab");
+            Assert.False(ReferenceEquals(source, peer), "premise: the split showed no second tab of a.md");
+            Assert.True(peer.Path == "a.md", $"premise: the split showed {peer.Path}, not a.md");
+            host.Workspace.Activate(group, source);
+            host.Settle();
+            EditorInteractionCoordinator interactions = OpenThePreview(host);
+            Assert.True(ReferenceEquals(source, host.Workspace.ActiveGroup.ActiveTab), "premise: the preview opened outside a.md's first tab");
+            openSource = TheKeysOn(PopoverButton(host, "EditorPopoverOpenSource"), "Open source");
+            pressedIn = interactions;
+            rename = () =>
+            {
+                _ = host.Session.RenameFile("a.md", "renamed.md");
+                host.Workspace.RetargetPath("a.md", "renamed.md");
+            };
+
+            int follows = interactions.FollowsSettledForTests;
+            peer.Text += "More.\n";
+            Assert.True(source.IsDirty, "premise: the peer's edit was not mirrored into a.md");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => interactions.FollowsSettledForTests > follows && interactions.LiveWorkersForTests == 0,
+                    TimeSpan.FromSeconds(15)),
+                "premise: the preview never followed the peer's edit");
+            host.Settle();
+            Assert.True(
+                interactions.IsPopoverOpen && interactions.CanOpenPopoverSource,
+                "premise: the peer's edit closed the preview or took Open source away");
+            Assert.True(
+                ReferenceEquals(openSource, Keyboard.FocusedElement),
+                $"premise: the peer's edit moved the keys to {Describe(Keyboard.FocusedElement)}");
+            using var recorder = new EditorNamesAtLanding(host);
+            landings = recorder;
+            Button pressed = openSource;
+
+            Exception? thrown = null;
+            if (too == AtThePromptToo.Throw)
+            {
+                KeysFirstRecorder.AssertTheKeysLeaveFirst(
+                    "the popover's Open source, whose open threw at the unsaved prompt",
+                    pressed,
+                    () => thrown = Record.Exception(() => PressAndWaitForTheCheck(host, interactions, pressed)));
+                host.Settle();
+            }
+            else if (answer == WorkspaceDirtyNavigationDecision.Discard)
+            {
+                KeysFirstRecorder.AssertTheKeysLeaveFirst(
+                    "the popover's Open source, answered No at the unsaved prompt",
+                    pressed,
+                    () => PressAndWaitForTheCheck(host, interactions, pressed));
+            }
+            else
+            {
+                PressAndWaitForTheCheck(host, interactions, pressed);
+            }
+
+            assert(new UnsavedPress(host, interactions, source, pressed, recorder, prompts, answeredAgain, openAfterTheRename, thrown));
+        }
+        finally
+        {
+            foreach (WorkspaceTabViewModel dirty in host.Workspace.Groups.SelectMany(group => group.Tabs).Where(tab => tab.IsDirty && !tab.IsMissingFromDisk).ToList())
+            {
+                dirty.ReplaceItem(dirty.Item);
+            }
+
+            host.Settle();
+        }
+    });
+
+    /// <summary>What the prompt seam does besides answering.</summary>
+    private enum AtThePromptToo
+    {
+        /// <summary>Only answers.</summary>
+        Nothing,
+
+        /// <summary>The first time it is asked, presses Open source again by its peer's
+        /// Invoke and pumps until that press's check answers, as the window can take a press
+        /// while a Save pumps.</summary>
+        PressAgain,
+
+        /// <summary>Throws <see cref="ThrownAtThePrompt"/>, so the open throws from inside.</summary>
+        Throw,
+
+        /// <summary>Renames a.md to renamed.md, in the vault and in its tabs, as a rename made
+        /// outside Slate reaches them.</summary>
+        Rename,
+    }
+
+    /// <summary>What the unsaved prompt met as it opened: whether the preview was open behind
+    /// it with Open source shown, whether the keys were still on Open source, where they were,
+    /// and the editor landings before it.</summary>
+    private sealed record AtThePrompt(bool PreviewOpen, bool OpenSourceShown, bool KeysOnOpenSource, string Keys, IReadOnlyList<string> Landed)
+    {
+        public override string ToString() =>
+            $"the preview {(PreviewOpen ? "open" : "closed")}, Open source {(OpenSourceShown ? "shown" : "gone")}, the keys on {Keys}, "
+            + $"editor landings before it: {(Landed.Count == 0 ? "none" : string.Join(", ", Landed))}";
+    }
+
+    /// <summary>One press of Open source over unsaved changes, and what it met: whether a
+    /// second press made at the prompt had its check answered there, and what the press
+    /// threw.</summary>
+    private sealed record UnsavedPress(
+        ShownShell Host,
+        EditorInteractionCoordinator Interactions,
+        WorkspaceTabViewModel Source,
+        Button OpenSource,
+        EditorNamesAtLanding Landings,
+        IReadOnlyList<AtThePrompt> Prompts,
+        bool AnsweredAgainAtThePrompt,
+        bool OpenAfterTheRename,
+        Exception? Thrown);
+
+    /// <summary>The name UI Automation gives the editor each time the keys land in its text
+    /// area, read in that landing's own GotKeyboardFocus: the text area's peer raises the
+    /// focus event for the editor's peer (its EventsSource), so this is the name the event
+    /// carries. The window's UI Automation root is asked for first, as a client asks for it;
+    /// no screen reader is needed. Each landing also notes how many lines the workspace had
+    /// announced as it landed.</summary>
+    private sealed class EditorNamesAtLanding : IDisposable
+    {
+        private readonly MainWindow _shell;
+        private readonly KeyboardFocusChangedEventHandler _landed;
+
+        public EditorNamesAtLanding(ShownShell host)
+        {
+            _shell = host.Shell;
+            NativeWindow.RequestUiaRoot(new System.Windows.Interop.WindowInteropHelper(host.Shell).Handle);
+            _landed = (_, e) =>
+            {
+                if (e.NewFocus is TextArea area)
+                {
+                    Names.Add(NameTheFocusEventCarries(area));
+                    SaidBefore.Add(host.Announced.Count);
+                }
+            };
+            _shell.AddHandler(Keyboard.GotKeyboardFocusEvent, _landed, handledEventsToo: true);
+        }
+
+        internal List<string> Names { get; } = [];
+
+        /// <summary>For each landing in <see cref="Names"/>, how many lines the workspace had
+        /// announced as the keys landed.</summary>
+        internal List<int> SaidBefore { get; } = [];
+
+        public void Dispose() => _shell.RemoveHandler(Keyboard.GotKeyboardFocusEvent, _landed);
+
+        private static string NameTheFocusEventCarries(TextArea area)
+        {
+            DependencyObject? at = area;
+            while (at is not null and not SlateTextEditor)
+            {
+                at = System.Windows.Media.VisualTreeHelper.GetParent(at);
+            }
+
+            if (at is not SlateTextEditor editor)
+            {
+                return "(a text area in no editor)";
+            }
+
+            AutomationPeer? editorPeer = UIElementAutomationPeer.CreatePeerForElement(editor);
+            AutomationPeer? areaPeer = UIElementAutomationPeer.CreatePeerForElement(area);
+            return (areaPeer?.EventsSource ?? editorPeer)?.GetName() ?? "(an editor with no peer)";
+        }
+    }
 
     private static void RunSta(Action body)
     {

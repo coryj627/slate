@@ -311,6 +311,141 @@ public sealed class ImportOutcomeTests
         import.AwaitTheImportAndItsPublication();
     });
 
+    /// <summary>Plan 47 CB-46, 46-51a (#2190, L5): Ctrl+Z during an import says the busy
+    /// sentence and pops nothing, and the import lands whole in the folder it was asked
+    /// for. Without the check the chord ran the undo: it renamed the import's folder back
+    /// while the import copied, so what was copied went with the folder and the rest was
+    /// written at the folder's old path. One row imports loose files; the other imports a
+    /// folder of notes, whose children are each written on their own under the folder the
+    /// import made.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CtrlZDuringAnImportIntoAFolderJustRenamedSaysWaitAndLeavesTheImportWhole(bool importAFolder) =>
+        RunSta(() => AssertTheChordDuringAnImportSaysWait(redo: false, importAFolder));
+
+    /// <summary>The same for Ctrl+Y, on the redo of a rename undone just before the
+    /// import.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CtrlYDuringAnImportIntoAFolderJustRenamedSaysWaitAndLeavesTheImportWhole(bool importAFolder) =>
+        RunSta(() => AssertTheChordDuringAnImportSaysWait(redo: true, importAFolder));
+
+    /// <summary>Renames <c>A</c> to <c>B</c> (and, for the redo, undoes that), imports three
+    /// notes into the folder that leaves (as loose files, or as one folder holding them), and
+    /// presses the chord on the window's thread while the import is held after its first
+    /// file. The chord says the busy sentence once and nothing else, no folder moves, every
+    /// note lands where the import put it, and the chord pressed after the import's summary
+    /// still takes its step.</summary>
+    private static void AssertTheChordDuringAnImportSaysWait(bool redo, bool importAFolder)
+    {
+        CancellationToken fact = StaThread.Current;
+        int factThread = Environment.CurrentManagedThreadId;
+        using var copied = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        using var import = new ImportSidebar(sourceFiles: 3, folder: "A", pickTheSourceFolder: importAFolder);
+        string destination = redo ? "A" : "B";
+        string other = redo ? "B" : "A";
+        // Where the notes land, under the import's folder: the folder the import makes for
+        // a folder it is given, or the folder itself for loose files.
+        string landing = importAFolder ? Path.Combine(destination, import.SourceName) : destination;
+        string moved = importAFolder ? Path.Combine(other, import.SourceName) : other;
+        string[] imported = ["n0000.md", "n0001.md", "n0002.md"];
+
+        import.Sidebar.SelectedNode = import.RootFolder("A");
+        import.Sidebar.MutationName = "B";
+        Assert.True(import.Sidebar.TryRenameSelected(), "premise: the rename of A to B did not run");
+        import.AwaitTheTree();
+        if (redo)
+        {
+            import.Sidebar.UndoStructural();
+            import.AwaitTheTree();
+            Assert.True(import.Heard("Undid rename to A."), "premise: the undo before the import did not run: " + import.Transcript());
+        }
+
+        Assert.True(Directory.Exists(Path.Combine(import.Root, destination)), $"premise: {destination} is not on disk before the import");
+        Assert.False(Directory.Exists(Path.Combine(import.Root, other)), $"premise: {other} is on disk before the import");
+        import.Sidebar.SelectedNode = import.RootFolder(destination);
+        PumpedDispatcher.Drain();
+        import.Said.Clear();
+        int copies = 0;
+        int seamThread = factThread;
+        import.Sidebar.AfterImportFileCopiedForTesting = () =>
+        {
+            if (Interlocked.Increment(ref copies) == 1)
+            {
+                seamThread = Environment.CurrentManagedThreadId;
+                copied.Set();
+                _ = Parks.Hold(resume, fact);
+            }
+        };
+
+        try
+        {
+            import.Sidebar.ImportCommand.Execute(null);
+            Assert.True(PumpedDispatcher.PumpUntil(() => copied.IsSet), "premise: the import never copied its first file");
+            Assert.True(seamThread != factThread, "premise: the import copied on the window's thread, so no chord can come between its files");
+            Assert.True(import.Sidebar.IsImportRunning, "premise: the import is not copying when the chord is pressed");
+            Assert.True(
+                import.ImportedFilesIn(landing).Length == 1,
+                $"premise: {landing} does not hold exactly the one file copied when the chord is pressed: " + string.Join(", ", import.ImportedFilesIn(landing)));
+
+            if (redo)
+            {
+                import.Sidebar.RedoStructural();
+            }
+            else
+            {
+                import.Sidebar.UndoStructural();
+            }
+
+            PumpedDispatcher.Drain();
+            A11yEvent.HostComposed heard = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(import.Said));
+            Assert.Equal("Wait for the current file operation to finish.", heard.Text);
+            Assert.Equal(A11yPriority.Medium, heard.Priority);
+            Assert.True(Directory.Exists(Path.Combine(import.Root, landing)), $"the chord moved {landing} while the import copied into it");
+            Assert.False(Directory.Exists(Path.Combine(import.Root, other)), $"the chord made {other} while the import copied");
+        }
+        finally
+        {
+            resume.Set();
+        }
+
+        import.AwaitTheImportAndItsPublication();
+        A11yEvent.ImportFinished finished = Assert.IsType<A11yEvent.ImportFinished>(import.Said[^1]);
+        Assert.Equal(3u, finished.CopiedFiles);
+        Assert.Equal(importAFolder ? 1u : 0u, finished.CopiedFolders);
+        Assert.Equal(destination, finished.Destination);
+        Assert.False(Directory.Exists(Path.Combine(import.Root, other)), $"the import made {other} again");
+        Assert.Equal(imported, import.ImportedFilesIn(landing));
+        if (importAFolder)
+        {
+            Assert.Empty(import.ImportedFilesIn(destination));
+            string made = Assert.Single(Directory.GetDirectories(Path.Combine(import.Root, destination)));
+            Assert.Equal(import.SourceName, Path.GetFileName(made));
+        }
+
+        Assert.True(File.Exists(Path.Combine(import.Root, destination, "inside.md")), $"the note that was in {destination} is not there after the import");
+
+        // The step the chord left is still there: pressed after the summary, it runs.
+        import.Said.Clear();
+        if (redo)
+        {
+            import.Sidebar.RedoStructural();
+        }
+        else
+        {
+            import.Sidebar.UndoStructural();
+        }
+
+        import.AwaitTheTree();
+        string after = redo ? "Redid rename to B." : "Undid rename to A.";
+        Assert.True(import.Heard(after), "the chord after the import did not take its step: " + import.Transcript());
+        Assert.Equal(imported, import.ImportedFilesIn(moved));
+        Assert.False(Directory.Exists(Path.Combine(import.Root, destination)), $"{destination} is still on disk after the chord");
+    }
+
     private static void RunSta(Action body) =>
         StaThread.RunPumped(body, TimeSpan.FromSeconds(120), "The import outcome fact timed out.");
 
@@ -328,13 +463,21 @@ public sealed class ImportOutcomeTests
             Func<Action, CancellationToken, Task>? worker = null,
             Func<Task<IReadOnlyList<string>>>? pick = null,
             bool malformedSidebarSettings = false,
-            Func<A11yEvent, bool>? cannotSay = null)
+            Func<A11yEvent, bool>? cannotSay = null,
+            string? folder = null,
+            bool pickTheSourceFolder = false)
         {
             _root = NewVault();
             if (malformedSidebarSettings)
             {
                 Directory.CreateDirectory(Path.Combine(_root, ".slate"));
                 File.WriteAllText(Path.Combine(_root, ".slate", "sidebar.json"), "{\"version\":1,\"sort\":\"bogus\"}");
+            }
+
+            if (folder is not null)
+            {
+                Directory.CreateDirectory(Path.Combine(_root, folder));
+                File.WriteAllText(Path.Combine(_root, folder, "inside.md"), "# Inside\n");
             }
 
             _source = NewSource(sourceFiles);
@@ -357,7 +500,7 @@ public sealed class ImportOutcomeTests
                     }
                 },
                 vaultRoot: _root,
-                pickImportSources: pick ?? (() => Task.FromResult(Sources)),
+                pickImportSources: pick ?? (() => Task.FromResult(pickTheSourceFolder ? [_source] : Sources)),
                 localAppDataRoot: _root + "-device",
                 importWorker: worker);
             PumpedDispatcher.PumpUntilDrained(Sidebar.TreeRefreshCompletion, TimeSpan.FromSeconds(30));
@@ -368,6 +511,50 @@ public sealed class ImportOutcomeTests
         public FilesSidebarViewModel Sidebar { get; }
 
         public List<A11yEvent> Said { get; } = [];
+
+        /// <summary>The vault's folder on disk.</summary>
+        public string Root => _root;
+
+        /// <summary>The name of the folder outside the vault that holds the notes a pick
+        /// chooses; the name an import of that folder gives the folder it makes.</summary>
+        public string SourceName => Path.GetFileName(_source);
+
+        /// <summary>The folder row at the tree's root whose path is <paramref
+        /// name="path"/>.</summary>
+        public FileTreeNodeViewModel RootFolder(string path)
+        {
+            FileTreeNodeViewModel? row = Sidebar.RootNodes.FirstOrDefault(node => node.Path == path);
+            Assert.True(
+                row is { IsDirectory: true },
+                $"premise: the tree shows no folder {path} at its root: " + string.Join(", ", Sidebar.RootNodes.Select(node => node.Path)));
+            return row!;
+        }
+
+        /// <summary>Whether <paramref name="sentence"/> was said, word for word.</summary>
+        public bool Heard(string sentence) =>
+            Said.Any(said => SlateUniffiMethods.A11yRender(said).Text == sentence);
+
+        /// <summary>Everything said, in order, for a failure's message.</summary>
+        public string Transcript() =>
+            string.Join(" | ", Said.Select(said => SlateUniffiMethods.A11yRender(said).Text));
+
+        /// <summary>The imported files in <paramref name="folder"/>, in name order; none
+        /// when the folder is not on disk.</summary>
+        public string[] ImportedFilesIn(string folder) =>
+            Directory.Exists(Path.Combine(_root, folder))
+                ? Directory.GetFiles(Path.Combine(_root, folder), "n*.md")
+                    .Select(path => Path.GetFileName(path))
+                    .Order(StringComparer.Ordinal)
+                    .ToArray()
+                : [];
+
+        /// <summary>The tree refresh a change asked for has published.</summary>
+        public void AwaitTheTree()
+        {
+            PumpedDispatcher.Drain();
+            PumpedDispatcher.PumpUntilDrained(Sidebar.TreeRefreshCompletion, TimeSpan.FromSeconds(30));
+            PumpedDispatcher.Drain();
+        }
 
         /// <summary>The files a pick chooses, in name order.</summary>
         public IReadOnlyList<string> Sources =>

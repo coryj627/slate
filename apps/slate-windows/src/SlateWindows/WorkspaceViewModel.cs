@@ -4881,7 +4881,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// fact waits for it to finish before it counts what was logged.</summary>
     internal Task LastSaveObservationForTests => _lastSaveObservation;
 
-    private static WorkspaceItemState ItemForPath(string path)
+    internal static WorkspaceItemState ItemForPath(string path)
     {
         string extension = System.IO.Path.GetExtension(path);
         return extension.ToLowerInvariant() switch
@@ -4892,7 +4892,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         };
     }
 
-    private static bool ItemsReferToSameTarget(WorkspaceItemState left, WorkspaceItemState right) =>
+    internal static bool ItemsReferToSameTarget(WorkspaceItemState left, WorkspaceItemState right) =>
         left.Kind == right.Kind
         && (left.Kind is WorkspaceItemKind.SavedQuery or WorkspaceItemKind.Dashboard
             // Registry-backed kinds have EMPTY paths — identity is the
