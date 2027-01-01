@@ -602,8 +602,14 @@ public sealed partial class GraphDiagramTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 (#2190; the owner's answer of 2026-12-25, "Say
+    /// wait"): while the create is not admitted the ghost's menu item is off
+    /// with the reason as its help text, and Invoke hands the press to the
+    /// create seam, whose workspace says why and starts nothing (that half is
+    /// CreateDuringAChangeTests'). Red at the base, where Invoke on the off
+    /// node reached nothing.</summary>
     [Fact]
-    public void AGhostWithoutCreateAdmissionShowsTheReasonAndInvokeDoesNothing()
+    public void AGhostWithoutCreateAdmissionShowsTheReasonAndInvokeHandsThePressToTheWorkspace()
     {
         RunSta(() =>
         {
@@ -620,14 +626,19 @@ public sealed partial class GraphDiagramTests
                 .Single(item => (string)item.Header == document.ActionSpecs(GraphNodeKind.Ghost).Single(s => s.Action == GraphRowAction.CreateNote).Title);
             Assert.False(create.IsEnabled);
             Assert.Equal("Busy indexing", System.Windows.Automation.AutomationProperties.GetHelpText(create));
-            // Invoke is inert; the pin remains.
+            // Invoke reaches the seam by the label, which is the workspace's
+            // create; the pin remains.
+            string ghostPath = SlateUniffiMethods.GraphGhostNotePath(ghost.Label);
             ((IInvokeProvider)diagram.PeerFor(ghost.Id)!).Invoke();
-            Assert.Empty(created);
+            Assert.Equal([ghostPath], created);
             Assert.Contains(GraphPhrase.PinLabel, diagram.MenuTitlesForTests(ghost.Id));
-            // Admitted: Invoke creates through the seam, by the label.
+            // Admitted: the item is on, and Invoke reaches the seam again.
             document.CreateAdmissionReason = () => null;
+            Assert.True(diagram.RebuildMenu(ghost.Id));
+            Assert.True(diagram.MenuForTests.Items.OfType<System.Windows.Controls.MenuItem>()
+                .Single(item => (string)item.Header == (string)create.Header).IsEnabled);
             ((IInvokeProvider)diagram.PeerFor(ghost.Id)!).Invoke();
-            Assert.Equal([SlateUniffiMethods.GraphGhostNotePath(ghost.Label)], created);
+            Assert.Equal([ghostPath, ghostPath], created);
             // A note's Invoke opens.
             var opened = new List<string>();
             document.OpenRowFromSurface = (row, _) => opened.Add(row.Path!);

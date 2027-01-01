@@ -467,13 +467,17 @@ public sealed class WorkspaceChangeGateTests
     /// the Files sidebar once the vault opens: a selection opens its note in
     /// the current tab, so a rename that selected a.md then would show it in
     /// place of the note or the base a fact opened. Selected first, the
-    /// rename's own selection opens nothing.</summary>
+    /// rename's own selection opens nothing. Two optional inputs default to
+    /// none (plan 47 CB-46 part 3): <c>announceRendered</c> takes the lines
+    /// the graph and the canvas post, and <c>seedsGhostLinks</c> adds
+    /// Ideas.md, whose links to "Missing idea" and "Second idea" name no
+    /// note, so the graph and Connections show two ghosts.</summary>
     internal sealed class Rig : IDisposable
     {
         private readonly SynchronizationContext? _previous;
         private readonly string _state;
 
-        public Rig()
+        public Rig(Action<RenderedAnnouncement>? announceRendered = null, bool seedsGhostLinks = false)
         {
             _previous = SynchronizationContext.Current;
             Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
@@ -486,6 +490,11 @@ public sealed class WorkspaceChangeGateTests
             File.WriteAllText(
                 Path.Combine(Root, "Notes.base"),
                 "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n    order:\n      - file.name\n");
+            if (seedsGhostLinks)
+            {
+                File.WriteAllText(Path.Combine(Root, "Ideas.md"), "# Ideas\n\nSee [[Missing idea]] and [[Second idea]].\n");
+            }
+
             using (VaultSession first = VaultSession.OpenFilesystem(Root))
             {
                 using (var scan = new CancelToken())
@@ -518,6 +527,7 @@ public sealed class WorkspaceChangeGateTests
                 enqueueUi: action => dispatcher.BeginInvoke(action),
                 recentVaultsStore: new RecentVaultsStore(Path.Combine(_state, "recent-vaults.json")),
                 announce: Announced.Add,
+                announceRendered: announceRendered,
                 paletteRecentsStore: new CommandPaletteRecentsStore(Path.Combine(_state, "command-palette-recents.json")));
             Task open = Lifecycle.OpenVaultAsync(Root);
             Assert.True(PumpedDispatcher.PumpUntil(() => open.IsCompleted, TimeSpan.FromSeconds(60)), "the vault never opened");

@@ -67,6 +67,16 @@ internal sealed partial class WorkspaceViewModel
     private void StartGraphNoteCreation(string path, GraphCreateSource? source, ISurfaceNoteCreator creator)
     {
         int generation = LifecycleGeneration();
+        // Plan 47 CB-46 (#2190; the owner's answer of 2026-12-25, "Say wait"):
+        // a press that reaches the create while a structural change runs says
+        // why through the failure's own site and starts no worker. The press
+        // and the row read this one seam.
+        if (GraphCreateAdmissionReason?.Invoke() is { } busy)
+        {
+            // No intent was taken, and the failure branch reads none.
+            GraphNoteCreationCompleted(path, source, generation, creator, intent: 0, result: new NoteCreateResult.Failed(busy));
+            return;
+        }
         // Plan 47 CB-39: the create's intent number is taken here, on the
         // dispatcher, at the gesture; the worker never takes one.
         long intent = creator.TakeCreateIntent();

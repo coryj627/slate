@@ -41,13 +41,14 @@ internal sealed class ConnectionsRowViewModel : BindableBase
     private bool _isExpanded;
     private bool _isSelected;
     private string _name;
+    private string _hint;
 
     private ConnectionsRowViewModel(string id, string name, string status, string hint, bool isGroup, bool isEmptyMarker)
     {
         Id = id;
         _name = name;
         Status = status;
-        Hint = hint;
+        _hint = hint;
         IsGroup = isGroup;
         IsEmptyMarker = isEmptyMarker;
     }
@@ -118,7 +119,14 @@ internal sealed class ConnectionsRowViewModel : BindableBase
 
     public string Status { get; }
 
-    public string Hint { get; }
+    /// <summary>The row's HelpText: its activation's hint, set again in
+    /// place when the create admission changes (plan 47 CB-46, #2190), as
+    /// C-9's re-label sets <see cref="Name"/>.</summary>
+    public string Hint
+    {
+        get => _hint;
+        internal set => SetField(ref _hint, value);
+    }
 
     public string Display => Name;
 
@@ -564,6 +572,12 @@ internal sealed class ConnectionsLeafView : UserControl
                     RelabelRows(relabelModel);
                 }
                 break;
+            case nameof(ConnectionsLeafViewModel.CreateAdmissionReason):
+                if (Model is { } rehintModel)
+                {
+                    RehintRows(rehintModel);
+                }
+                break;
         }
     }
 
@@ -580,6 +594,22 @@ internal sealed class ConnectionsLeafView : UserControl
             if (row.Row is { } core)
             {
                 row.Name = model.RowName(core);
+            }
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2190): a structural change started or
+    /// ended, so the RETAINED rows' hints are set again from
+    /// <see cref="ConnectionsLeafViewModel.RowHint"/>, in place, as the
+    /// re-label sets their Names: no rebuild, the selection, the expansion
+    /// and the keys untouched.</summary>
+    private void RehintRows(ConnectionsLeafViewModel model)
+    {
+        foreach (ConnectionsRowViewModel row in _byOccurrence.Values)
+        {
+            if (row.Row is { } core)
+            {
+                row.Hint = model.RowHint(core);
             }
         }
     }
@@ -1124,6 +1154,14 @@ internal sealed class ConnectionsLeafView : UserControl
             var item = new MenuItem { Header = spec.Title, IsEnabled = model.IsActionEnabled(spec.Action, core) };
             string? reason = model.ActionDisabledReason(spec.Action);
             AutomationProperties.SetHelpText(item, reason ?? spec.Title);
+            // Plan 47 CB-46 (#2190): an item off with a reason shows it as a
+            // tooltip too, as the table's and the Diagram's menus do; WPF
+            // hides a disabled element's tooltip unless asked.
+            if (!item.IsEnabled && reason is { Length: > 0 })
+            {
+                item.ToolTip = reason;
+                ToolTipService.SetShowOnDisabled(item, true);
+            }
             GraphRowAction action = spec.Action;
             // A cached menu item acts only through a row the view still holds
             // (codex post-implementation pass 3, IPB-12): a collapse and a

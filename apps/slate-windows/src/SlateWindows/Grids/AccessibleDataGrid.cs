@@ -388,6 +388,28 @@ internal sealed class AccessibleDataGrid : UserControl
         }
     }
 
+    /// <summary>Plan 47 CB-46 (#2190): every realized cell of this grid
+    /// takes its column's hint again, in place: no rebind, no new element,
+    /// so the current cell, the selection and the keys stay. A cell realized
+    /// later takes the hint of its moment when it is made.</summary>
+    internal void RefreshCellHints()
+    {
+        foreach (object item in _items)
+        {
+            if (_grid.ItemContainerGenerator.ContainerFromItem(item) is not DataGridRow row)
+            {
+                continue;
+            }
+            foreach (AccessibleGridTextColumn column in _grid.Columns.OfType<AccessibleGridTextColumn>())
+            {
+                if (column.GetCellContent(row)?.Parent is DataGridCell cell)
+                {
+                    column.ApplyHint(cell, item);
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// The group-heading grammar, rendered CORE-side (#969 GridGroup)
     /// — the mac twin labels its group rows with the same render, so
@@ -2290,7 +2312,7 @@ internal sealed class AccessibleDataGrid : UserControl
                 // relevant action WITH its reason (the mac RowAction
                 // contract; AX custom actions have no disabled state,
                 // menus do).
-                if (action.DisabledReason is { Length: > 0 } reason)
+                if ((action.DisabledReasonFor?.Invoke(row) ?? action.DisabledReason) is { Length: > 0 } reason)
                 {
                     item.ToolTip = reason;
                     // WPF suppresses tooltips on disabled elements by
@@ -2436,6 +2458,21 @@ internal sealed class AccessibleGridTextColumn : DataGridTextColumn
         }
         return text;
     }
+
+    /// <summary>Plan 47 CB-46 (#2190): the column's hint read again for a
+    /// realized cell, in place: set when there is one, cleared when there is
+    /// none. The cell, its text and its name are kept.</summary>
+    internal void ApplyHint(DataGridCell cell, object dataItem)
+    {
+        if (_column.AccessibilityHint?.Invoke(dataItem) is { Length: > 0 } hint)
+        {
+            AutomationProperties.SetHelpText(cell, hint);
+        }
+        else
+        {
+            cell.ClearValue(AutomationProperties.HelpTextProperty);
+        }
+    }
 }
 
 /// <summary>A substrate column model (the mac Column twin).</summary>
@@ -2477,6 +2514,11 @@ internal sealed class AccessibleGridRowAction
     public Func<object, bool> IsEnabled { get; init; } = _ => true;
 
     public string? DisabledReason { get; init; }
+
+    /// <summary>Plan 47 CB-46 (#2190): the disabled reason for a row, read
+    /// when the menu is built and before the fixed <see cref="DisabledReason"/>,
+    /// for an action whose reason changes while the grid stays bound.</summary>
+    public Func<object, string?>? DisabledReasonFor { get; init; }
 }
 
 /// <summary>#2050: a grid header's text as a header object, not a string. WPF's header

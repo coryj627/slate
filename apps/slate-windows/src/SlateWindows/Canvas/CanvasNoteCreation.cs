@@ -26,6 +26,11 @@ internal interface ICanvasNoteCreator
     /// landing installs <paramref name="intentAtGesture"/> only while it is
     /// still the newest intent (Plan 47 CB-39).</summary>
     void NoteLanded(string path, string? caveat, long intentAtGesture);
+
+    /// <summary>Plan 47 CB-46 (#2190): the busy sentence while a structural
+    /// change runs, else null; read on the dispatcher at the convert's
+    /// submit, before its intent. A creator with no change gate has none.</summary>
+    string? StructuralChangeBusyReason => null;
 }
 
 /// <summary>The seam's answer — every arm the create path can take,

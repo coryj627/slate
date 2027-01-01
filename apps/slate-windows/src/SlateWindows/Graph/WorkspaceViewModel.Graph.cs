@@ -131,6 +131,18 @@ internal sealed partial class WorkspaceViewModel
         OnPropertyChanged(nameof(IsGraphInspectorShown));
         _graphDocument?.NotifyInspectorShownChanged();
     }
+
+    /// <summary>Plan 47 CB-46 (#2190): a structural change started or
+    /// ended. The lifecycle calls this on the sidebar's flag change, and the
+    /// seated document and the Connections leaf raise their admission, so a
+    /// Table cell or a Connections row already shown takes the reason of
+    /// the moment in place, with no rebind.</summary>
+    internal void NotifyGraphCreateAdmissionChanged()
+    {
+        _graphDocument?.NotifyCreateAdmissionChanged();
+        Connections.NotifyCreateAdmissionChanged();
+    }
+
     private GraphActivationCause _graphCause = GraphActivationCause.Activation;
     private bool _graphWasEffective;
     private WorkspaceTabViewModel? _graphEffectiveTab;
@@ -146,8 +158,10 @@ internal sealed partial class WorkspaceViewModel
     /// <summary>The sidebar's select-path seam (AD-11); the lifecycle installs it.</summary>
     public Action<string>? GraphRevealInSidebar { get; set; }
 
-    /// <summary>The Create-note admission (0bD-8): null admits. Windows
-    /// has no structural-mutation gate today.</summary>
+    /// <summary>The Create-note admission (0bD-8): null admits. The
+    /// lifecycle wires it to the sidebar's structural-change reason (plan 47
+    /// CB-46, #2190), so during a change the row is off with that reason and
+    /// the workspace's create refuses a press with it.</summary>
     public Func<string?>? GraphCreateAdmissionReason { get; set; }
 
     /// <summary>Rule A / AD-8 (IPA-6, IPB-1): the vault lifecycle's
