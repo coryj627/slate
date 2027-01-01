@@ -1465,6 +1465,89 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 46-73: a callout close only to a folded one
+    /// keeps its fold while another is as close to every old title. The
+    /// reader folds "Note Blue" and "Note Red", which hold the same text. In
+    /// one visit to the editor the author replaces the three with "Note
+    /// Yellow", as close to all three old titles; "Blue", close only to
+    /// "Note Blue", with its text edited; and "Attic", close to none, with
+    /// the text Blue and Red share. All three have a pair only when "Note
+    /// Yellow" takes "Note Green", so it does and stays open, as Note Green
+    /// was; "Blue" keeps Note Blue's fold; and "Attic" takes "Note Red" and
+    /// its fold.</summary>
+    [Fact]
+    public void ACalloutCloseOnlyToTheFoldedOneKeepsItsFold()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-73-close-only-to-the-folded", SpareNote);
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Note Blue");
+            Toggle(surface, "Note Red");
+            Assert.True(
+                CalloutOf(surface, "Note Blue").Folded
+                    && CalloutOf(surface, "Note Red").Folded
+                    && !CalloutOf(surface, "Note Green").Folded,
+                "premise: the reader folded Note Blue and Note Red");
+
+            VisitTheEditor(harness, () => Rewrite(
+                harness,
+                SpareCallouts,
+                "> [!faq]+ Note Yellow\n> Yellow body.\n\n"
+                    + "> [!faq]+ Blue\n> Shared body, edited.\n\n"
+                    + "> [!faq]+ Attic\n> Shared body.\n\n",
+                refresh: false));
+            AssertFolds(
+                surface,
+                "the three replaced by Note Yellow, Blue and Attic in one visit",
+                ("Note Yellow", "Yellow body.", false), ("Blue", "Shared body, edited.", true), ("Attic", "Shared body.", true));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73: of two callouts as close to the folded
+    /// one, the one that holds its old text takes the fold, even when that
+    /// leaves the other with none. The reader folds Bravo, and Zulu holds the
+    /// same text. In one visit to the editor the author replaces the two with
+    /// "Bravo, edited", its text edited, and "Bravo, kept", with Bravo's
+    /// text; both titles are as close to Bravo and neither is close to Zulu.
+    /// "Bravo, kept" could take Zulu by its text and leave Bravo to "Bravo,
+    /// edited", two pairs in place of one, but its pair with Bravo ranks
+    /// higher: "Bravo, kept" keeps the fold and "Bravo, edited" opens at its
+    /// marker.</summary>
+    [Fact]
+    public void TheEquallyCloseCalloutThatHoldsTheOldTextTakesTheFoldEvenWhenTheOtherGetsNone()
+    {
+        RunSta(() =>
+        {
+            const string pair = "> [!faq]+ Bravo\n> Bravo body.\n\n> [!faq]+ Zulu\n> Bravo body.\n\n";
+            using var harness = Open(
+                "cb46-73-old-text-over-a-second-pair",
+                "# Walk\n\nLine before.\n\n> [!faq]+ Alpha\n> Alpha body.\n\n" + pair + "Line after.\n");
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Bravo");
+            Assert.True(
+                CalloutOf(surface, "Bravo").Folded && !CalloutOf(surface, "Zulu").Folded && !CalloutOf(surface, "Alpha").Folded,
+                "premise: the reader folded Bravo, and Zulu, with the same text, is open");
+
+            VisitTheEditor(harness, () => Rewrite(
+                harness,
+                pair,
+                "> [!faq]+ Bravo, edited\n> Bravo body, edited.\n\n> [!faq]+ Bravo, kept\n> Bravo body.\n\n",
+                refresh: false));
+            Assert.True(
+                CalloutOf(surface, "Bravo, kept").Folded && !CalloutOf(surface, "Bravo, edited").Folded,
+                "Bravo and Zulu replaced by Bravo, edited and Bravo, kept in one visit: Bravo, kept is folded and Bravo, edited open");
+            string text = DocumentText(surface);
+            Assert.True(
+                text.Contains("Bravo body, edited.", StringComparison.Ordinal) && !text.Contains("Bravo body.", StringComparison.Ordinal),
+                "Bravo and Zulu replaced by Bravo, edited and Bravo, kept in one visit: the edited text shows and the old text does not");
+            AssertFolds(
+                surface,
+                "Bravo and Zulu replaced by Bravo, edited and Bravo, kept in one visit",
+                ("Alpha", "Alpha body.", false));
+        });
+    }
+
     /// <summary>Plan 47 CB-46 46-73, the owner's call on 2026-12-28: when no
     /// title left over is close to one last shown (Alpha and Bravo both
     /// retitled entirely in one visit to the editor), a callout left over
@@ -1670,6 +1753,54 @@ public sealed class ReadingCalloutTests
             var expected = new List<(string Title, string Body, bool Folded)> { ("New", "New body.", false) };
             expected.AddRange(Enumerable.Range(0, count).Select(number => ($"Entry {number:D3}", $"Item {number:D3} body.", number == 10)));
             AssertFolds(surface, "every item retitled and a callout added at the top, in one build", expected.ToArray());
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 46-73, a known limit past the bound on title
+    /// comparisons and not the wanted behaviour: past it no title is
+    /// compared, so the leftovers pair only by a body that is the same, in
+    /// order, and a close title no longer keeps the fold over a callout that
+    /// holds the old text. Sixty-five faq callouts; the reader folds the
+    /// eleventh. In one build the author retitles it "Item 010, revised" and
+    /// edits its text, retitles every other one with its text kept, and adds
+    /// Zulu below them with the eleventh's old text. Zulu comes up folded and
+    /// "Item 010, revised" opens at its marker; under the bound the close
+    /// title would keep the fold, as when Bravo is retitled with its text
+    /// edited and Zulu is added with its old text.</summary>
+    [Fact]
+    public void PastTheComparisonBoundTheOldTextTakesTheFoldFromACloseTitle()
+    {
+        RunSta(() =>
+        {
+            System.Reflection.FieldInfo? field = typeof(WorkspaceTabViewModel).GetField(
+                "TitleComparisonBound",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            int bound = field?.GetRawConstantValue() is int named ? named : 4096;
+            int count = (int)Math.Sqrt(bound) + 1;
+            Assert.True((long)(count + 1) * count > bound, "premise: the leftovers on each side multiplied pass the bound");
+            static string ItemCallout(string title, int number) => $"> [!faq]+ {title} {number:D3}\n> Item {number:D3} body.\n\n";
+            string items = string.Concat(Enumerable.Range(0, count).Select(number => ItemCallout("Item", number)));
+            using var harness = Open("cb46-73-old-text-past-the-bound", "# Many\n\nLine before.\n\n" + items + "Line after.\n");
+            ReadingSurface surface = harness.Surface;
+            Toggle(surface, "Item 010");
+            Assert.True(CalloutOf(surface, "Item 010").Folded, "premise: the reader folded Item 010");
+
+            string retitled = string.Concat(Enumerable.Range(0, count).Select(number => number == 10
+                ? "> [!faq]+ Item 010, revised\n> Item 010 body, edited.\n\n"
+                : ItemCallout("Entry", number)));
+            Rewrite(harness, items, retitled + "> [!faq]+ Zulu\n> Item 010 body.\n\n");
+            var expected = new List<(string Title, string Body, bool Folded)>
+            {
+                ("Item 010, revised", "Item 010 body, edited.", false),
+                ("Zulu", "Item 010 body.", true),
+            };
+            expected.AddRange(Enumerable.Range(0, count)
+                .Where(number => number != 10)
+                .Select(number => ($"Entry {number:D3}", $"Item {number:D3} body.", false)));
+            AssertFolds(
+                surface,
+                "Item 010 retitled closely with its text edited, every other item retitled and Zulu added with its old text, in one build",
+                expected.ToArray());
         });
     }
 
