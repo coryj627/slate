@@ -1,0 +1,116 @@
+# The golden image's sealed-disk gathers (#1955). build-golden.ps1 checks a
+# built disk through the host module's gathers and checks: the WER keys of
+# the test processes, runner's profile, the dumps folder's access, that the
+# image holds no .NET, and its quiet settings. Golden.Tests.ps1 tests them in
+# two Describes, 'the sealed-disk gather' and 'the image''s quiet settings',
+# against a registry hive and a volume seeded as provisioning makes them.
+# Both need the Windows registry, and the gather Windows ACLs too, so the
+# Linux job of windows-runner-tests.yml skips them. This lane runs them,
+# and nothing else, on Windows, when the module, the tests, the golden
+# scripts or this file change.
+#
+# Nothing new is downloaded: the checkout pin and the Pester pin are
+# windows-runner-tests.yml's. The job reads no secrets and keeps no cache.
+
+name: Windows golden image
+
+on:
+  # Every pull request: the changes job decides from on.push.paths, the
+  # lane's one path list, whether it touches the lane (#1565).
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      # The gathers and checks, and the file that tests them. The job calls
+      # Invoke-Pester itself, so Invoke-Tests.ps1 is not on the list.
+      - 'ci/windows-runner/SlateCiHost.psm1'
+      - 'ci/windows-runner/tests/Golden.Tests.ps1'
+      # The scripts that build and provision the image the two Describes
+      # seed by hand.
+      - 'ci/windows-runner/golden/**'
+      - '.github/workflows/windows-golden.yml'
+
+permissions:
+  contents: read
+
+# Superseded PR pushes cancel the in-flight run; main never cancels.
+# #1565: GitHub keeps one pending run per group, and a third run cancels
+# the pending one, so a push to main could drop the run of the commit
+# before it. Pull requests still group by branch and cancel superseded
+# pushes; a push or dispatch groups by its commit, so no main run ever
+# waits behind another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # #1565: does this pull request touch the lane? The job below is skipped
+  # when it does not (a skipped job reports as passed), and runs when the
+  # decision failed (.github/workflows/lane-changes.yml).
+  changes:
+    name: changes
+    uses: ./.github/workflows/lane-changes.yml
+    permissions:
+      contents: read
+    with:
+      workflow: .github/workflows/windows-golden.yml
+
+  gather:
+    name: sealed-disk gather and quiet settings (windows)
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    # Windows, for the registry and the ACLs: the plain Namespace machine
+    # label, spelled as windows-ci-pilot.yml spells it, with no profile and
+    # no cache volume, which these tests do not use.
+    runs-on: nscloud-windows-2022-amd64-4x8
+    # About three times the run, estimated at three minutes: no run of it
+    # has been measured yet.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ensure Pester 5
+        # windows-runner-tests.yml's pin, installed as that lane installs it;
+        # Workflows.Tests.ps1 holds the two steps equal. Prints which Pester,
+        # then which pwsh.
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable Pester | Where-Object { $_.Version -eq [version]'5.9.1' })) {
+            Install-Module Pester -RequiredVersion 5.9.1 -Force -Scope CurrentUser -SkipPublisherCheck
+          }
+          (Get-Module -ListAvailable Pester | Where-Object { $_.Version -eq [version]'5.9.1' } | Select-Object -First 1).Version.ToString()
+          $PSVersionTable.PSVersion.ToString()
+
+      # First it prints the account the job runs as, with its SID, whether
+      # it is elevated and its session: nothing in the repository records
+      # them for this label. A filter that matches nothing passes
+      # Invoke-Pester, and a Describe that skips reports its tests as
+      # skipped, not failed. So the step fails unless every test the two
+      # Describes declare ran and passed: a renamed or skipped Describe
+      # cannot pass with nothing run. Workflows.Tests.ps1 holds $expected
+      # to the count Golden.Tests.ps1 declares.
+      - name: Run the sealed-disk gather and quiet settings tests
+        shell: pwsh
+        run: |
+          $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+          $elevated = ([System.Security.Principal.WindowsPrincipal]$identity).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Output "The job runs as $($identity.Name) ($($identity.User.Value)), elevated: $elevated, session $([System.Diagnostics.Process]::GetCurrentProcess().SessionId)."
+          Import-Module Pester -RequiredVersion 5.9.1 -Force
+          $config = New-PesterConfiguration
+          $config.Run.Path = 'ci/windows-runner/tests/Golden.Tests.ps1'
+          $config.Run.PassThru = $true
+          $config.Output.Verbosity = 'Detailed'
+          $config.Filter.FullName = @('the sealed-disk gather.*', 'the image''s quiet settings.*')
+          $result = Invoke-Pester -Configuration $config
+          $expected = 24
+          $counts = "passed $($result.PassedCount), failed $($result.FailedCount), skipped $($result.SkippedCount), inconclusive $($result.InconclusiveCount), failed blocks $($result.FailedBlocksCount), failed containers $($result.FailedContainersCount)"
+          if ($result.PassedCount -ne $expected -or $result.FailedCount -or $result.SkippedCount -or $result.InconclusiveCount -or $result.FailedBlocksCount -or $result.FailedContainersCount) {
+            Write-Output "::error file=ci/windows-runner/tests/Golden.Tests.ps1::The two Describes ran: $counts. Every one of the $expected tests they declare must run and pass."
+            exit 1
+          }
+          Write-Output "The two Describes ran: $counts."

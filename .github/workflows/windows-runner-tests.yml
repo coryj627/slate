@@ -52,8 +52,17 @@ on:
       - '.github/workflows/swift-tests.yml'
       # The WebAssembly check's guards (Workflows.Tests.ps1, 'wasm.yml') read it too (#2155).
       - '.github/workflows/wasm.yml'
+      # The golden gather lane's guards (Workflows.Tests.ps1, 'windows-golden.yml') read it (#1955).
+      - '.github/workflows/windows-golden.yml'
       - 'scripts/lane_changes.py'
       - 'scripts/tests/test_lane_changes.py'
+      # Golden.Tests.ps1 reads these too: the toolchain and bindgen pins the
+      # golden image must equal, and the runbook that names the WER probe's
+      # generator. A Workflows.Tests.ps1 fact holds each file it joins to
+      # the repository root by name to this list.
+      - 'rust-toolchain.toml'
+      - 'apps/slate-windows/uniffi-bindgen-cs.version'
+      - 'docs/runbooks/self-hosted-windows-runner.md'
 
 permissions:
   contents: read

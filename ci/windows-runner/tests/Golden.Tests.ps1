@@ -1061,10 +1061,14 @@ Describe 'Assert-GoldenNoDotnet' {
 }
 
 Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
-    # Windows only (the registry, ACLs): the lane's Linux runner skips it, and the PR quotes its local run. A SOFTWARE
-    # hive and a volume as the build sees them, with the current user in runner's place.
+    # Windows only (the registry, ACLs): windows-runner-tests.yml's Linux runner skips it, and windows-golden.yml runs
+    # it on Windows. A SOFTWARE hive and a volume as the build sees them, with BUILTIN\Users in runner's place.
     BeforeAll {
-        $script:sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        # runner's SID: BUILTIN\Users, a group, so never the account the job runs as. The job's own SID would not do
+        # as SYSTEM: the fixture seeds SYSTEM's profile and grants SYSTEM the folder, so runner and SYSTEM would be
+        # one. Every Windows maps this SID, icacls takes it by number, and a job that is neither SYSTEM nor elevated
+        # still reads and writes the folder as a member of Users.
+        $script:sid = 'S-1-5-32-545'
         $script:exes = 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe'
         function Invoke-Gather([switch]$VerifyOnly) {
             $state = Get-GoldenWerKeys -SoftwareRoot $soft -Executables $exes
@@ -1159,7 +1163,8 @@ Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
 }
 
 Describe 'the image''s quiet settings' -Skip:(-not $IsWindows) {
-    # Windows only (the registry). A SOFTWARE hive as the build loads it, under another root.
+    # Windows only (the registry): windows-runner-tests.yml's Linux runner skips it, and windows-golden.yml runs it on
+    # Windows. A SOFTWARE hive as the build loads it, under another root.
     BeforeAll {
         # Written out here, not read from the module: each is Microsoft's documented name and value, except
         # MaintenanceDisabled, which Microsoft does not document.
