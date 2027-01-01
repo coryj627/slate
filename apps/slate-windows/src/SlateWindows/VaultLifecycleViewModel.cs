@@ -1493,6 +1493,7 @@ internal sealed partial class VaultLifecycleViewModel
             fileSidebar.OpenTargetRequested -= FileSidebar_OpenTargetRequested;
             fileSidebar.PropertyChanged -= FileSidebar_SheetPresented;
             fileSidebar.PropertyChanged -= FileSidebar_RescanBlockersChanged;
+            fileSidebar.PropertyChanged -= FileSidebar_StructuralChangeRunningChanged;
             fileSidebar.RescanRequested = null;
             fileSidebar.RescanUnavailableReason = null;
             fileSidebar.StructuralMutationBlockedReason = null;
@@ -1706,6 +1707,10 @@ internal sealed partial class VaultLifecycleViewModel
         // the sidebar's change gate, and say its busy sentence through it.
         workspace.StructuralChangeBusyReason = () => capturedSidebar.StructuralChangeBusyReason;
         workspace.ReportStructuralChangeBusy = capturedSidebar.TryReportStructuralChangeBusy;
+        // Plan 47 CB-46 (#2190; contract 35 0bD-8): the graph's Create note is
+        // off during a change with the same sentence as its reason, and the
+        // workspace's create refuses a press with it.
+        workspace.GraphCreateAdmissionReason = () => capturedSidebar.StructuralChangeBusyReason;
         // W5-4 F9: structural reports retarget open tabs synchronously
         // at the mutation site; the event-stream retarget stays wired
         // and no-ops on already-retargeted tabs.
@@ -1761,6 +1766,9 @@ internal sealed partial class VaultLifecycleViewModel
         // import or trash STARTS while a rescan runs.
         sidebar.StructuralMutationBlockedReason = StructuralMutationBlockedReason;
         sidebar.PropertyChanged += FileSidebar_RescanBlockersChanged;
+        // Plan 47 CB-46 (#2190): the graph's shown hints follow a change's
+        // start and end in place.
+        sidebar.PropertyChanged += FileSidebar_StructuralChangeRunningChanged;
         QuickSwitcher = switcher;
         WorkspaceReady?.Invoke(this, EventArgs.Empty);
         // WB-29 §5: the copy, once, after the landing.
@@ -1768,6 +1776,20 @@ internal sealed partial class VaultLifecycleViewModel
         {
             _announce(restored);
         }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2190): the sidebar's change flag moved, so
+    /// the workspace has the graph's shown hints read again, in place.</summary>
+    private void FileSidebar_StructuralChangeRunningChanged(object? sender, PropertyChangedEventArgs eventArgs)
+    {
+        if (sender is not FilesSidebarViewModel sidebar
+            || !ReferenceEquals(sidebar, FileSidebar)
+            || eventArgs.PropertyName != nameof(FilesSidebarViewModel.IsStructuralChangeRunning))
+        {
+            return;
+        }
+
+        Workspace?.NotifyGraphCreateAdmissionChanged();
     }
 
     /// <summary>W4-8 test seam: the marker watch currently owned by

@@ -329,7 +329,16 @@ internal sealed class ConnectionsLeafViewModel : PanelWorkScheduler
     /// ghost's path, the root it belonged to and the epoch at invocation.</summary>
     internal Action<string, string, int>? CreateNoteFromSurface { get; set; }
 
+    /// <summary>Host admission for Create note (0bD-8): a reason means the
+    /// ghost's action is off with that reason as its hint; null admits. The
+    /// workspace wires it to the lifecycle's structural-change reason (plan
+    /// 47 CB-46, #2190). A press on a row shown before the change is the
+    /// workspace's to refuse.</summary>
     internal Func<string?>? CreateAdmissionReason { get; set; }
+
+    /// <summary>Plan 47 CB-46: the admission changed (a structural change
+    /// started or ended); the view sets each row's hint again in place.</summary>
+    internal void NotifyCreateAdmissionChanged() => OnPropertyChanged(nameof(CreateAdmissionReason));
 
     /// <summary>Test seam: runs inside the worker AFTER the fetch and
     /// before the envelope returns.</summary>
@@ -1137,6 +1146,16 @@ internal sealed class ConnectionsLeafViewModel : PanelWorkScheduler
         _ => null,
     };
 
+    /// <summary>Plan 47 CB-46 (#2190): a press's admission. Create note is
+    /// taken whenever the create seam is wired, even while the row reads
+    /// off, so Enter on a ghost or a menu item built before a structural
+    /// change reaches the workspace's create, which says why; every other
+    /// action is <see cref="IsActionEnabled"/>.</summary>
+    private bool IsPressAdmitted(GraphRowAction action, GraphConnectionRow row) =>
+        action == GraphRowAction.CreateNote
+            ? CreateNoteFromSurface is not null
+            : IsActionEnabled(action, row);
+
     /// <summary>The title core gives an action (0b-9), from the fetched-once
     /// Note vector — the Bases' row action reads it (B2-5).</summary>
     public string ActionTitle(GraphRowAction action) =>
@@ -1186,7 +1205,7 @@ internal sealed class ConnectionsLeafViewModel : PanelWorkScheduler
         // element can invoke a row the view dropped after a root change, a
         // refresh or a release, and a ghost's create would pair a stale
         // target with the CURRENT root and epoch.
-        if (_retired || !IsRowCurrent(row) || !IsActionEnabled(action, row) || _root is not { } root)
+        if (_retired || !IsRowCurrent(row) || !IsPressAdmitted(action, row) || _root is not { } root)
         {
             return;
         }

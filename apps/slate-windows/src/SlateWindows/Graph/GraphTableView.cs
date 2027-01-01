@@ -183,12 +183,18 @@ internal sealed class GraphTableView : UserControl
 
     /// <summary>C-9's RE-LABEL: a verbosity change re-binds the current
     /// publication under the syncing guard — the rows' Names at the new
-    /// level, no load, no post.</summary>
+    /// level, no load, no post. Plan 47 CB-46 (#2190): an admission change
+    /// (a structural change started or ended) re-reads the realized cells'
+    /// hints in place, with no rebind, so the reader's cell and keys stay.</summary>
     private void OnModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(GraphDocumentViewModel.Verbosity) && Model is { } model)
         {
             Rebind(model, model.Publication);
+        }
+        else if (e.PropertyName == nameof(GraphDocumentViewModel.CreateAdmissionReason))
+        {
+            _grid.RefreshCellHints();
         }
     }
 
@@ -490,7 +496,9 @@ internal sealed class GraphTableView : UserControl
                 Execute = row => model.Execute(spec.Action, (GraphTableRow)row),
                 IsVisible = row => model.ActionAppliesTo(spec.Action, ((GraphTableRow)row).Kind),
                 IsEnabled = row => model.IsActionEnabled(spec.Action, (GraphTableRow)row),
-                DisabledReason = model.ActionDisabledReason(spec.Action),
+                // Plan 47 CB-46: read when the menu is built, so a menu built
+                // during a structural change shows the busy reason.
+                DisabledReasonFor = _ => model.ActionDisabledReason(spec.Action),
             })
             .ToArray();
 }
