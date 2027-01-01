@@ -304,6 +304,20 @@ internal sealed class AccessibilityNotificationDispatcher
     /// window was first seen at the front.</summary>
     internal TimeSpan? FrontStamp => _frontSince;
 
+    /// <summary>#2021 test seam: when the open focus spell began on the launch clock, null while
+    /// Slate has no focus.</summary>
+    internal TimeSpan? FocusSince => null;
+
+    /// <summary>#2021: the process that owns a thread, for the WM_ACTIVATEAPP that says
+    /// activation has gone to that thread's window: <see cref="ProcessOwningThread"/>, or a
+    /// fact's own answer in its place.</summary>
+    internal Func<uint, uint?> ProcessOfThread { get; init; } = ProcessOwningThread;
+
+    /// <summary>#2021: hooks <paramref name="window"/>'s WM_ACTIVATEAPP, once it has a
+    /// handle.</summary>
+    internal void HookActivateApp(Window window) =>
+        throw new NotImplementedException();
+
     /// <summary>#2021: whether the window whose handle is <paramref name="handle"/> is the
     /// system's foreground window, <paramref name="foreground"/>, the change a screen reader
     /// follows. WPF's own <see cref="Window.IsActive"/> is not enough: in #2021's refused launches
@@ -316,6 +330,17 @@ internal sealed class AccessibilityNotificationDispatcher
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    /// <summary>#2021: whether <paramref name="window"/>, owned by
+    /// <paramref name="windowProcess"/>, is one of Slate's, whose process is
+    /// <paramref name="slateProcess"/>. Pure, so the facts read the check itself.</summary>
+    internal static bool IsSlatesWindow(IntPtr window, uint windowProcess, uint slateProcess) =>
+        throw new NotImplementedException();
+
+    /// <summary>#2021: the process that owns <paramref name="thread"/>, or null when it cannot
+    /// be told.</summary>
+    internal static uint? ProcessOwningThread(uint thread) =>
+        throw new NotImplementedException();
 
     /// <summary>
     /// #2021, the window's term at launch, the owner's rule: with the window at the front since

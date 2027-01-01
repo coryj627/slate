@@ -133,17 +133,20 @@ public sealed partial class ShellAccessibilityTests
             // it, and the queue drains — each launch line heard once, in order.
             Window window = WaitForMainWindow(slate, automation, logFile, TimeSpan.FromSeconds(30));
             WaitForElement(window, "RightPaneLeaves", TimeSpan.FromSeconds(30));
-            // #2021: Slate holds its launch lines until 1.5 s after its window
-            // first comes to the front, or to the launch's limit when it never
-            // does, since a screen reader drops lines raised into a window that
-            // is not at the front. The window comes to the front here, the run
-            // waiting on the foreground itself, and it fails, with the
-            // desktop's account of the foreground, when the window does not.
-            // The wait for the lines keeps its own 15 s, which starts once the
-            // window is at the front.
+            // #2021: Slate reads its launch lines only once it has had focus
+            // for 1.5 s, unbroken, since a screen reader drops lines raised
+            // into a program that does not hold its focus. The window comes to
+            // the front here, the run waiting on the foreground itself, and it
+            // fails, with the desktop's account of the foreground, when the
+            // window does not. The wait for the lines keeps its own 15 s,
+            // which starts once the window is at the front; while it runs, the
+            // front is taken back once for each window of another process that
+            // takes it, and at each pass while no window holds it, and a
+            // failure lists each window that took it and counts the passes
+            // that found none there (FrontKeeper).
             TimeSpan launchLineBound = TimeSpan.FromSeconds(15);
             BringToTheFront(window, launchLineBound);
-            AwaitHeard(HeardFromSlate, launchLines, launchLineBound, logFile);
+            AwaitHeard(HeardFromSlate, launchLines, launchLineBound, logFile, new FrontKeeper(window, processId));
 
             // A chord-driven line after launch, still with no menu opened. The
             // launch lands the keys on a ROW of the Files tree, never the bare
@@ -271,8 +274,10 @@ public sealed partial class ShellAccessibilityTests
 
     /// <summary>Waits until the listener has heard exactly <paramref
     /// name="expected"/> from Slate, in that order — a missing, extra,
-    /// repeated or reordered line fails with what was heard.</summary>
-    private static void AwaitHeard(Func<string[]> heard, string[] expected, TimeSpan timeout, string logFile)
+    /// repeated or reordered line fails with what was heard. With
+    /// <paramref name="front"/>, each pass of the wait keeps Slate at the
+    /// front, and a failure lists who took it (#2021).</summary>
+    private static void AwaitHeard(Func<string[]> heard, string[] expected, TimeSpan timeout, string logFile, FrontKeeper? front = null)
     {
         // The wait's answer is asserted with the lines, so a last line that
         // comes only in the settle below still fails: it came late (#2150).
@@ -284,6 +289,7 @@ public sealed partial class ShellAccessibilityTests
                     return true;
                 }
 
+                front?.Keep();
                 Thread.Sleep(50);
                 return false;
             },
@@ -297,7 +303,8 @@ public sealed partial class ShellAccessibilityTests
             + string.Join(" | ", expected) + "]. Heard: [" + string.Join(" | ", actual) + "]. "
             + (heardEnough ? string.Empty : $"The wait for {expected.Length} lines ran out after {timeout.TotalSeconds:F0} s. ")
             + "Logged: "
-            + string.Join(" | ", AnnouncementDiagnostics(logFile)));
+            + string.Join(" | ", AnnouncementDiagnostics(logFile))
+            + (front is null ? string.Empty : ". " + front.Losses()));
     }
 
     /// <summary>The announcement dispatcher's R-1 and OD-7 diagnostics in the
@@ -353,19 +360,22 @@ public sealed partial class ShellAccessibilityTests
     /// (R-1, OD-7) and logs how, under <c>SLATE_UIA_DIAGNOSTICS=1</c>
     /// (<c>AnnouncementLaunchSettled</c>, #1326): <c>drained</c>, the lines
     /// posted before readiness queued and replayed together, on UIA's advise
-    /// or once the three-second hold ran out, and never before 1.5 s after the
-    /// window first came to the front or the launch's thirty seconds,
-    /// whichever comes first (#2021), now the CI shell gate's usual path;
+    /// or once the three-second hold ran out, and only once Slate has had
+    /// focus for 1.5 s, unbroken (#2021), now the CI shell gate's usual path;
     /// <c>ready-empty</c>, ready with nothing queued, every line raised as it
     /// was posted: the first check that finds every term met, a post or the
     /// epoch watch's tick, came before any line had to wait; or a launch line
     /// lost unspoken, <c>dropped</c> or <c>expired</c>, a defect this fails on at
     /// once. A step taken before the launch settled would count its lines as
-    /// the step's own, so this waits for the settled line (the thirty-second
-    /// launch window bounds it), then for a quiet second (<see cref="QuietMark"/>).
+    /// the step's own, so this waits for the settled line, up to 45 s, then
+    /// for a quiet second (<see cref="QuietMark"/>). Slate settles its launch
+    /// only once it has focus, so each pass of the wait keeps Slate at the
+    /// front, taking it back for <paramref name="window"/>
+    /// (<see cref="FrontKeeper"/>), and a failure lists who took it.
     /// </summary>
-    private static int LaunchSettledMark(ConcurrentQueue<ReceivedNotification> heard, int processId, string logFile)
+    private static int LaunchSettledMark(Window window, ConcurrentQueue<ReceivedNotification> heard, int processId, string logFile)
     {
+        var front = new FrontKeeper(window, processId);
         string settled = string.Empty;
         bool logged = SpinWait.SpinUntil(
             () =>
@@ -376,6 +386,7 @@ public sealed partial class ShellAccessibilityTests
                     return true;
                 }
 
+                front.Keep();
                 Thread.Sleep(100);
                 return false;
             },
@@ -383,12 +394,12 @@ public sealed partial class ShellAccessibilityTests
         Assert.True(
             logged,
             "Slate's launch never settled (no AnnouncementLaunchSettled diagnostic): "
-            + string.Join(" | ", AnnouncementDiagnostics(logFile)));
+            + string.Join(" | ", AnnouncementDiagnostics(logFile)) + ". " + front.Losses());
         Assert.True(
             settled.Contains("(outcome=drained,", StringComparison.Ordinal)
                 || settled.Contains("(outcome=ready-empty,", StringComparison.Ordinal),
             "Slate lost a launch line before it was spoken: "
-            + string.Join(" | ", AnnouncementDiagnostics(logFile)));
+            + string.Join(" | ", AnnouncementDiagnostics(logFile)) + ". " + front.Losses());
         return QuietMark(heard, processId);
     }
 

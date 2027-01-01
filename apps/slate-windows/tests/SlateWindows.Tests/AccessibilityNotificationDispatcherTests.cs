@@ -945,10 +945,10 @@ public sealed class AccessibilityNotificationDispatcherTests
             launch.Logged);
     }
 
-    /// <summary>#2021, the rule itself: once the window has come to the front, its term holds a
-    /// wait after the first time it did, and not a millisecond sooner.</summary>
+    /// <summary>#2021, the rule itself: with Slate in focus since the start of the spell, the
+    /// focus term holds a wait after that start, and not a millisecond sooner.</summary>
     [Fact]
-    public void TheWindowsTermHoldsAWaitAfterTheWindowFirstComesToTheFront()
+    public void TheFocusTermHoldsAWaitAfterSlateGainsFocus()
     {
         TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
         TimeSpan front = TimeSpan.FromSeconds(2);
@@ -956,9 +956,9 @@ public sealed class AccessibilityNotificationDispatcherTests
         Assert.True(AccessibilityNotificationDispatcher.WindowTermHolds(front, front + wait));
     }
 
-    /// <summary>#2021, the rule itself: a window that has not come to the front never holds its
-    /// term, at the first frame, a wait in, or at the launch's limit. Only the limit lets its
-    /// lines out, as the dispatcher facts below show.</summary>
+    /// <summary>#2021, the rule itself: without focus the term never holds, at the first frame,
+    /// a wait in, or thirty seconds in. Nothing but focus lets the launch lines out, as the
+    /// dispatcher facts below show.</summary>
     [Fact]
     public void AWindowNeverAtTheFrontNeverHoldsItsTerm()
     {
@@ -978,29 +978,30 @@ public sealed class AccessibilityNotificationDispatcherTests
         Assert.True(AccessibilityNotificationDispatcher.WindowTermHolds(front, others));
     }
 
-    /// <summary>#2021, the owner's rule through the dispatcher: at launch a line waits until a
-    /// wait after the window first comes to the front, as well as for readiness, since a screen
-    /// reader drops a line raised before the focus event that follows the foreground change. A
-    /// client listens, UIA has advised the process and the provider is connected, so only the
-    /// window holds the lines. It comes to the front 400 ms in: the tick a wait after the first
-    /// frame releases nothing, since the wait counts from the front, and the poll's tick a wait
-    /// after the front drains the lines once, in order, and settles the launch. The window is
-    /// never asked again.</summary>
+    /// <summary>#2021, the owner's rule through the dispatcher: at launch a line waits until
+    /// Slate has had focus for a wait, unbroken, as well as for readiness, since a screen reader
+    /// drops a line raised before the focus event that follows the foreground change. A client
+    /// listens, UIA has advised the process and the provider is connected, so only focus holds
+    /// the lines, and nothing polls while Slate is in the background. It gains focus 400 ms in,
+    /// at the watch's check, which starts the poll: the tick a wait after the first frame
+    /// releases nothing, since the wait counts from focus, and the poll's tick a wait after
+    /// focus drains the lines once, in order, and settles the launch. Focus is never asked
+    /// again.</summary>
     [Fact]
-    public void ALaunchLineWaitsAWaitAfterTheWindowFirstComesToTheFront()
+    public void ALaunchLineWaitsAWaitAfterSlateGainsFocus()
     {
         TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
         TimeSpan frontAt = TimeSpan.FromMilliseconds(400);
         var launch = new LaunchHarness(withWindow: true) { Connected = true };
-        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
-        Assert.False(launch.WindowFront, "premise: the window is not at the front at the first frame");
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        Assert.False(launch.WindowFront, "premise: Slate does not have focus at the first frame");
         launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
         Assert.Empty(launch.Raised);
-        Assert.Equal(1, launch.PollsStarted);
+        Assert.Equal(0, launch.PollsStarted);
 
         launch.Now = frontAt;
         launch.WindowFront = true;
-        launch.Tick!();
+        launch.NextCheck();
         launch.Now = wait;
         launch.Tick!();
         Assert.Empty(launch.Raised);
@@ -1022,36 +1023,46 @@ public sealed class AccessibilityNotificationDispatcherTests
         Assert.Equal(reads, launch.WindowReads);
     }
 
-    /// <summary>#2021: a launch whose window never comes to the front (a modal dialog is in front
-    /// of it through the launch, or another program keeps the foreground, as in #2021's refused
-    /// launches) holds its first lines to the launch's limit, where they are raised. A client
-    /// listens, UIA has advised the process and the provider is connected from the first frame,
-    /// so only the window holds the lines: the ticks a wait in and a millisecond before the limit
-    /// raise nothing, and the tick at the limit raises them once, in order, through the one
-    /// drain, and settles the launch drained with nothing lost. The launch is then Done: the
-    /// window is never asked again, and a later line is raised at once.</summary>
+    /// <summary>#2021, the owner's call of 2026-12-31: Slate reads its launch lines only once it
+    /// has focus, however long it stays in the background, and its thirty seconds raise nothing
+    /// into a window without focus. A client listens, UIA has advised the process and the
+    /// provider is connected from the first frame, so only focus holds the lines. Checks a wait
+    /// in, a millisecond before thirty seconds and at thirty seconds raise nothing, drain
+    /// nothing and settle nothing. Slate gains focus 35 s in, and the check a wait later raises
+    /// the lines once, in order, through the one drain, and settles the launch drained with
+    /// nothing lost. The launch is then Done: focus is never asked again, and a later line is
+    /// raised at once.</summary>
     [Fact]
-    public void ALaunchWhoseWindowNeverComesToTheFrontRaisesItsLinesAtTheLaunchsLimit()
+    public void ALaunchLineHeldPastThirtySecondsWithoutFocusIsRaisedOnceAWaitAfterFocus()
     {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
         TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
+        TimeSpan focusAt = TimeSpan.FromSeconds(35);
         var launch = new LaunchHarness(withWindow: true) { Connected = true };
-        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
         launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
         Assert.Empty(launch.Raised);
 
-        launch.Now = AccessibilityNotificationDispatcher.WindowFrontWait;
-        launch.Tick!();
-        Assert.Empty(launch.Raised);
+        launch.Now = wait;
+        launch.NextCheck();
         launch.Now = limit - TimeSpan.FromMilliseconds(1);
-        launch.Tick!();
+        launch.NextCheck();
         Assert.Empty(launch.Raised);
+        launch.Now = limit;
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        Assert.Empty(launch.Drains);
         Assert.Empty(launch.Settled);
 
-        launch.Now = limit;
-        launch.Tick!();
+        launch.Now = focusAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        launch.Now = focusAt + wait;
+        launch.NextCheck();
         Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
-        Assert.Equal(["lines=2, droppedOldest=0, at=30000ms, advise=present, drained=advise"], launch.Drains);
-        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30000ms, advise=present"], launch.Settled);
+        Assert.Equal(["lines=2, droppedOldest=0, at=36500ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=36500ms, advise=present"], launch.Settled);
         Assert.Null(launch.Tick);
 
         int reads = launch.WindowReads;
@@ -1077,11 +1088,11 @@ public sealed class AccessibilityNotificationDispatcherTests
         Assert.Empty(launch.Raised);
 
         launch.Now = wait;
-        launch.Tick!();
+        launch.NextCheck();
         Assert.Empty(launch.Raised);
         launch.Now = frontAt;
         launch.WindowFront = true;
-        launch.Tick!();
+        launch.NextCheck();
         Assert.Empty(launch.Raised);
         launch.Now = frontAt + wait - TimeSpan.FromMilliseconds(1);
         launch.Tick!();
@@ -1095,10 +1106,11 @@ public sealed class AccessibilityNotificationDispatcherTests
         Assert.Equal(["outcome=drained, lines=2, lost=0, at=11500ms, advise=present"], launch.Settled);
     }
 
-    /// <summary>#2021: the front is stamped at the first launch check that sees it, whether or
-    /// not the other terms hold yet. The window is at the front from the first frame and the
-    /// provider connects five seconds in, so the window's wait has long passed: the lines go
-    /// out at the check where the provider connects, and the window was asked once.</summary>
+    /// <summary>#2021: focus is asked at every launch check, and its spell opens at the first
+    /// check that finds Slate at the front, whether or not the other terms hold yet. Slate has
+    /// focus from the first frame and the provider connects five seconds in, so the wait has
+    /// long passed: the lines go out at the check where the provider connects, and focus was
+    /// asked once at each check.</summary>
     [Fact]
     public void AWindowAtTheFrontBeforeTheRestOfReadinessReleasesTheLinesWhenTheRestHolds()
     {
@@ -1106,7 +1118,7 @@ public sealed class AccessibilityNotificationDispatcherTests
         var launch = new LaunchHarness(withWindow: true) { WindowFront = true };
         Assert.False(launch.Connected, "premise: the provider is absent at the first frame");
         launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
-        Assert.Equal(1, launch.WindowReads);
+        Assert.Equal(2, launch.WindowReads);
         Assert.Empty(launch.Raised);
 
         launch.Now = connectedAt;
@@ -1114,161 +1126,615 @@ public sealed class AccessibilityNotificationDispatcherTests
         launch.Tick!();
         Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
         Assert.Equal([$"outcome=drained, lines=2, lost=0, at={(int)connectedAt.TotalMilliseconds}ms, advise=present"], launch.Settled);
-        Assert.Equal(1, launch.WindowReads);
+        Assert.Equal(3, launch.WindowReads);
     }
 
-    /// <summary>#2021: the window never holds a line past the launch. Held by the window: it
-    /// never comes to the front and the provider connects a second before the launch's limit, so
-    /// from then the window alone holds the lines; when the limit arrives the launch is Done and
-    /// the lines posted at the first frame are raised at that check, not dropped at their own
-    /// deadline. Held by the provider: the window is at the front from the first frame and the
-    /// provider connects only at the limit, so the line posted at the first frame is dropped at
-    /// its deadline, as before, and the later one is raised.</summary>
+    /// <summary>#2021: lines that only focus holds are neither raised nor dropped at thirty
+    /// seconds, nor at any later check while Slate stays in the background. A client listens,
+    /// UIA has advised the process and the provider is connected from the first frame. The
+    /// checks a millisecond before thirty seconds, at thirty seconds, at 30.05 s and ten minutes
+    /// in raise nothing, drain nothing and settle nothing, no poll ever runs, and the epoch
+    /// watch keeps checking.</summary>
     [Fact]
-    public void TheLaunchsLimitRaisesTheLinesOnlyTheWindowHolds()
+    public void LinesOnlyFocusHoldsAreNeitherRaisedNorDroppedAtThirtySeconds()
     {
         TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
-        TimeSpan connectedAt = limit - TimeSpan.FromSeconds(1);
-        var heldByTheWindow = new LaunchHarness(withWindow: true);
-        Assert.True(heldByTheWindow.Listening && heldByTheWindow.Advised, "premise: a client listens and UIA has advised the process, so the provider, then the window, holds the lines");
-        Assert.False(heldByTheWindow.Connected, "premise: the provider is absent at the first frame");
-        heldByTheWindow.Post("Vault opened.", "Scanning vault. 2 files to index.");
-        heldByTheWindow.Now = connectedAt;
-        heldByTheWindow.Connected = true;
-        heldByTheWindow.Tick!();
-        Assert.Empty(heldByTheWindow.Raised);
-
-        heldByTheWindow.Now = limit - TimeSpan.FromMilliseconds(1);
-        heldByTheWindow.Tick!();
-        Assert.Empty(heldByTheWindow.Raised);
-
-        heldByTheWindow.Now = limit;
-        heldByTheWindow.Tick!();
-        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], heldByTheWindow.Raised.Select(line => line.Text));
-        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30000ms, advise=present"], heldByTheWindow.Settled);
-        Assert.DoesNotContain(heldByTheWindow.Drains, line => line.StartsWith("dropped=", StringComparison.Ordinal));
-        Assert.Null(heldByTheWindow.Tick);
-
-        var heldByTheProvider = new LaunchHarness(withWindow: true) { WindowFront = true };
-        Assert.False(heldByTheProvider.Connected, "premise: the provider is absent at the first frame");
-        heldByTheProvider.Post("Vault opened.");
-        heldByTheProvider.Now = TimeSpan.FromSeconds(1);
-        heldByTheProvider.Post("Scanning vault. 2 files to index.");
-        heldByTheProvider.Now = limit;
-        heldByTheProvider.Connected = true;
-        heldByTheProvider.Tick!();
-        Assert.Equal(["Scanning vault. 2 files to index."], heldByTheProvider.Raised.Select(line => line.Text));
-        Assert.Equal(["outcome=dropped, lines=1, lost=1, at=30000ms, advise=present"], heldByTheProvider.Settled);
-    }
-
-    /// <summary>#2021: a window first at the front less than a wait before the launch's limit
-    /// has its lines raised at the limit, not dropped at their deadline: only the window held
-    /// them. Every other term holds from the first frame. The window comes to the front 29 s in;
-    /// that check and the one a millisecond before the limit raise nothing, and the check at the
-    /// limit raises the lines once, in order, through the one drain, and settles the launch
-    /// drained with nothing lost. The rule waits no longer than the limit, so this window has
-    /// one second of its wait, not the whole.</summary>
-    [Fact]
-    public void AWindowFirstAtTheFrontLessThanAWaitBeforeTheLimitHasItsLinesRaisedAtTheLimit()
-    {
-        TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
-        TimeSpan frontAt = TimeSpan.FromSeconds(29);
         var launch = new LaunchHarness(withWindow: true) { Connected = true };
-        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
-        Assert.True(limit - frontAt < AccessibilityNotificationDispatcher.WindowFrontWait, "premise: the window comes to the front less than a wait before the limit");
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
         launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
-        Assert.Empty(launch.Raised);
-
-        launch.Now = frontAt;
-        launch.WindowFront = true;
-        launch.Tick!();
-        Assert.Empty(launch.Raised);
         launch.Now = limit - TimeSpan.FromMilliseconds(1);
-        launch.Tick!();
+        launch.NextCheck();
         Assert.Empty(launch.Raised);
-        Assert.Empty(launch.Settled);
 
         launch.Now = limit;
-        launch.Tick!();
-        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
-        Assert.Equal(["lines=2, droppedOldest=0, at=30000ms, advise=present, drained=advise"], launch.Drains);
-        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30000ms, advise=present"], launch.Settled);
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        launch.Now = TimeSpan.FromMilliseconds(30050);
+        launch.NextCheck();
+        launch.Now = TimeSpan.FromMinutes(10);
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        Assert.Empty(launch.Drains);
+        Assert.Empty(launch.Settled);
+        Assert.Equal(0, launch.PollsStarted);
+        Assert.NotNull(launch.Watch);
     }
 
-    /// <summary>#2021: lines only the window held are raised at the first check after the
-    /// launch's limit, however late that check comes, never dropped at their deadline. Every
-    /// other term holds from the first frame. The window comes to the front 28.3 s in, so its
-    /// wait ends at 29.8 s, before the limit; the check at 29.7 s raises nothing, and the next
-    /// comes only at 30.05 s, past the deadline of the lines posted at the first frame. That
-    /// check raises them once, in order, through the one drain, and settles the launch drained
-    /// with nothing lost.</summary>
+    /// <summary>#2021: focus that comes just before thirty seconds still waits the whole wait,
+    /// since the thirty seconds raise nothing. Every other term holds from the first frame.
+    /// Slate gains focus 29 s in; the checks at thirty seconds and a millisecond before the wait
+    /// ends raise nothing, and the check at 30.5 s raises the lines once, in order, through the
+    /// one drain, and settles the launch drained with nothing lost.</summary>
     [Fact]
-    public void LinesOnlyTheWindowHeldAreRaisedByALateCheckPastTheLimit()
+    public void FocusThatComesJustBeforeThirtySecondsStillWaitsTheWholeWait()
     {
         TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
         TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
-        TimeSpan frontAt = TimeSpan.FromMilliseconds(28300);
-        TimeSpan lastCheckBefore = TimeSpan.FromMilliseconds(29700);
-        TimeSpan lateCheck = TimeSpan.FromMilliseconds(30050);
+        TimeSpan focusAt = TimeSpan.FromSeconds(29);
         var launch = new LaunchHarness(withWindow: true) { Connected = true };
-        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only the window holds the lines");
-        Assert.True(
-            lastCheckBefore < frontAt + wait && frontAt + wait < limit && limit < lateCheck,
-            "premise: the window's wait ends after the last check before the limit and before the limit, and the next check comes after it");
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        Assert.True(limit - focusAt < wait, "premise: Slate gains focus less than a wait before thirty seconds");
         launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
         Assert.Empty(launch.Raised);
 
-        launch.Now = frontAt;
+        launch.Now = focusAt;
         launch.WindowFront = true;
-        launch.Tick!();
+        launch.NextCheck();
+        launch.Now = limit;
+        launch.NextCheck();
         Assert.Empty(launch.Raised);
-        launch.Now = lastCheckBefore;
-        launch.Tick!();
+        launch.Now = focusAt + wait - TimeSpan.FromMilliseconds(1);
+        launch.NextCheck();
         Assert.Empty(launch.Raised);
         Assert.Empty(launch.Settled);
 
-        launch.Now = lateCheck;
-        launch.Tick!();
+        launch.Now = focusAt + wait;
+        launch.NextCheck();
         Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
-        Assert.Equal(["lines=2, droppedOldest=0, at=30050ms, advise=present, drained=advise"], launch.Drains);
-        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30050ms, advise=present"], launch.Settled);
+        Assert.Equal(["lines=2, droppedOldest=0, at=30500ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30500ms, advise=present"], launch.Settled);
     }
 
-    /// <summary>#2021: the window holds no line that another term held to its deadline. A
-    /// client listens and UIA has advised the process; the window never comes to the front, and
-    /// the provider first connects at the launch limit's own check. The provider held the lines
-    /// until then, so that check drops the line posted at the first frame, as before, raises the
-    /// one posted a second later, and settles the launch as dropped with one line lost. The
-    /// launch asked the window while the lines waited.</summary>
+    /// <summary>#2021: the check that would raise the lines asks for focus itself, so a spell
+    /// whose end no message reported raises nothing. Every other term holds from the first
+    /// frame. Slate gains focus 5 s in, and the next check comes at 7 s, after the wait would
+    /// have ended, with Slate in the background: it raises nothing and closes the spell. Slate
+    /// is back at 8 s, and the lines go out a wait after that, drained with nothing
+    /// lost.</summary>
     [Fact]
-    public void ALineTheProviderHeldToTheLimitIsDroppedThoughTheWindowNeverCameToTheFront()
+    public void ACheckThatFindsFocusGoneRaisesNothingThoughTheWaitHadRun()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan focusAt = TimeSpan.FromSeconds(5);
+        TimeSpan goneAt = TimeSpan.FromSeconds(7);
+        TimeSpan backAt = TimeSpan.FromSeconds(8);
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        Assert.True(goneAt - focusAt >= wait, "premise: the wait would have ended before the check that finds focus gone");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+
+        launch.Now = focusAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = goneAt;
+        launch.WindowFront = false;
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        Assert.Null(launch.Dispatcher.FocusSince);
+
+        launch.Now = backAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = backAt + wait - TimeSpan.FromMilliseconds(1);
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+
+        launch.Now = backAt + wait;
+        launch.NextCheck();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=9500ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=9500ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: the launch's thirty seconds, and each launch line's, count only the time
+    /// Slate has focus, and end only at a check where another term is unmet. Held by the
+    /// provider, which never connects: Slate is in the background for 20 s and then in focus,
+    /// so the checks at thirty seconds and a millisecond before fifty drop, raise and settle
+    /// nothing, and the check at fifty seconds, thirty of them in focus, drops both lines and
+    /// settles the launch expired with both lost. Held by the provider to the end: Slate in
+    /// focus from the first frame and the provider first connecting at the check thirty seconds
+    /// in, that check finds every term met, so it drops nothing, raises both lines and settles
+    /// the launch drained.</summary>
+    [Fact]
+    public void TheLaunchsThirtySecondsCountOnlyFocusAndEndOnlyWhereAnotherTermIsUnmet()
     {
         TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
-        var launch = new LaunchHarness(withWindow: true);
-        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so the provider holds the lines until it connects");
-        Assert.False(launch.Connected, "premise: the provider is absent at the first frame");
-        Assert.False(launch.WindowFront, "premise: the window is not at the front, and it never comes there");
-        launch.Post("Vault opened.");
-        launch.Now = TimeSpan.FromSeconds(1);
-        launch.Post("Scanning vault. 2 files to index.");
-        launch.Now = limit - TimeSpan.FromMilliseconds(1);
-        launch.Tick!();
-        Assert.Empty(launch.Raised);
-        Assert.True(launch.WindowReads > 0, "the launch asked the window while the lines waited");
+        TimeSpan focusAt = TimeSpan.FromSeconds(20);
+        var neverConnected = new LaunchHarness(withWindow: true);
+        Assert.False(neverConnected.Connected, "premise: the provider is absent, and it never connects");
+        neverConnected.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        neverConnected.Now = focusAt;
+        neverConnected.WindowFront = true;
+        neverConnected.NextCheck();
+        neverConnected.Now = limit;
+        neverConnected.NextCheck();
+        Assert.Empty(neverConnected.Drains);
+        neverConnected.Now = focusAt + limit - TimeSpan.FromMilliseconds(1);
+        neverConnected.NextCheck();
+        Assert.Empty(neverConnected.Drains);
+        Assert.Empty(neverConnected.Settled);
 
-        launch.Now = limit;
-        launch.Connected = true;
-        launch.Tick!();
-        Assert.Equal(["Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
-        Assert.Equal(["outcome=dropped, lines=1, lost=1, at=30000ms, advise=present"], launch.Settled);
+        neverConnected.Now = focusAt + limit;
+        neverConnected.NextCheck();
+        Assert.Empty(neverConnected.Raised);
+        Assert.Equal(["dropped=2, unready too long", "expired, never ready"], neverConnected.Drains);
+        Assert.Equal(["outcome=expired, lines=0, lost=2, at=50000ms, advise=present"], neverConnected.Settled);
+        Assert.Null(neverConnected.Tick);
+        Assert.Null(neverConnected.Watch);
+
+        var connectedAtTheEnd = new LaunchHarness(withWindow: true) { WindowFront = true };
+        Assert.False(connectedAtTheEnd.Connected, "premise: the provider is absent at the first frame");
+        connectedAtTheEnd.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        connectedAtTheEnd.Now = limit;
+        connectedAtTheEnd.Connected = true;
+        connectedAtTheEnd.NextCheck();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], connectedAtTheEnd.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=30000ms, advise=present, drained=advise"], connectedAtTheEnd.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=30000ms, advise=present"], connectedAtTheEnd.Settled);
     }
 
-    /// <summary>#2021: only the launch waits for the window, and once the launch has settled
-    /// the window is never asked again. Done: a window at the front from the first frame lets
-    /// the lines out when the provider connects a wait later, and a window that then leaves the
-    /// front holds no later line. Expired: a launch whose provider never connected expires as
-    /// before; once the provider connects, its later line is raised with the window still away
-    /// from the front.</summary>
+    /// <summary>#2021: launch lines held for minutes in the background are raised once a wait
+    /// after Slate gains focus. Every other term holds from the first frame. The checks at
+    /// thirty seconds, five minutes and ten minutes raise nothing; Slate gains focus ten minutes
+    /// in, and the lines go out a wait later, drained with nothing lost.</summary>
+    [Fact]
+    public void ALaunchLineHeldMinutesInTheBackgroundIsRaisedOnceAWaitAfterFocus()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan focusAt = TimeSpan.FromMinutes(10);
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        launch.Now = AccessibilityNotificationDispatcher.LaunchWindow;
+        launch.NextCheck();
+        launch.Now = TimeSpan.FromMinutes(5);
+        launch.NextCheck();
+        launch.Now = focusAt;
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        Assert.Empty(launch.Settled);
+
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = focusAt + wait - TimeSpan.FromMilliseconds(1);
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+
+        launch.Now = focusAt + wait;
+        launch.NextCheck();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=601500ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=601500ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: focus lost during the wait raises nothing, and the wait starts again when
+    /// Slate comes back. Every other term holds from the first frame. Slate gains focus 1 s in
+    /// and loses it at 2 s, before its wait ends; it is back at 2.5 s, where a wait counted from
+    /// the first focus would have ended, and that check raises nothing. A millisecond before a
+    /// wait after the return nothing is raised, and at it the lines go out, drained with
+    /// nothing lost.</summary>
+    [Fact]
+    public void FocusLostDuringTheWaitRaisesNothingAndTheWaitStartsAgainOnReturn()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan firstFocus = TimeSpan.FromSeconds(1);
+        TimeSpan lostAt = TimeSpan.FromSeconds(2);
+        TimeSpan backAt = TimeSpan.FromMilliseconds(2500);
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        Assert.True(
+            lostAt - firstFocus < wait && backAt - firstFocus >= wait,
+            "premise: focus is lost before its wait ends, and comes back where a wait from the first focus would have ended");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+
+        launch.Now = firstFocus;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = lostAt;
+        launch.WindowFront = false;
+        launch.NextCheck();
+        launch.Now = backAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        launch.Now = backAt + wait - TimeSpan.FromMilliseconds(1);
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+
+        launch.Now = backAt + wait;
+        launch.NextCheck();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=4000ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=4000ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: a reader that starts after Slate comes back from minutes in the
+    /// background hears the launch lines. The provider is connected from the first frame and no
+    /// client listens. The check at thirty seconds, with Slate in the background, drops nothing
+    /// and settles nothing: none of that time was in focus. Slate gains focus five minutes in,
+    /// ten seconds before a client listens; at the check where the client listens, every term
+    /// holds and focus has served its wait, so the lines go out, drained with nothing
+    /// lost.</summary>
+    [Fact]
+    public void AReaderThatArrivesAfterSlateReturnsFromMinutesAwayHearsTheLaunchLines()
+    {
+        TimeSpan focusAt = TimeSpan.FromMinutes(5);
+        TimeSpan listeningAt = focusAt + TimeSpan.FromSeconds(10);
+        var launch = new LaunchHarness(withWindow: true) { Listening = false, Connected = true };
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        launch.Now = AccessibilityNotificationDispatcher.LaunchWindow;
+        launch.NextCheck();
+        Assert.Empty(launch.Drains);
+        Assert.Empty(launch.Settled);
+
+        launch.Now = focusAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = listeningAt;
+        launch.Listening = true;
+        launch.NextCheck();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=310000ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=310000ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: with no listening client, the launch ends thirty seconds of focus after
+    /// Slate gains it, not thirty seconds after the first frame. The provider is connected from
+    /// the first frame. Slate gains focus 10 s in; the checks at thirty seconds and a
+    /// millisecond before forty raise, drop and settle nothing, and the check at forty seconds
+    /// drops both lines and settles the launch expired with both lost. Nothing is left to check:
+    /// neither the poll nor the watch runs after it.</summary>
+    [Fact]
+    public void WithNoListeningClientTheLaunchEndsThirtySecondsOfFocusLater()
+    {
+        TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
+        TimeSpan focusAt = TimeSpan.FromSeconds(10);
+        var launch = new LaunchHarness(withWindow: true) { Listening = false, Connected = true };
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        launch.Now = focusAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = limit;
+        launch.NextCheck();
+        Assert.Empty(launch.Drains);
+        Assert.Empty(launch.Settled);
+        launch.Now = focusAt + limit - TimeSpan.FromMilliseconds(1);
+        launch.NextCheck();
+        Assert.Empty(launch.Settled);
+
+        launch.Now = focusAt + limit;
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        Assert.Equal(["dropped=2, unready too long", "expired, never ready"], launch.Drains);
+        Assert.Equal(["outcome=expired, lines=0, lost=2, at=40000ms, advise=present"], launch.Settled);
+        Assert.Null(launch.Tick);
+        Assert.Null(launch.Watch);
+    }
+
+    /// <summary>#2021: a line posted after the launch lines while Slate is in the background is
+    /// raised at once, and however many such lines come, none of them pushes a launch line out.
+    /// Every other term holds from the first frame. Sixteen lines posted forty seconds in, with
+    /// Slate in the background, are each raised as it is posted. Slate gains focus at fifty
+    /// seconds, and a wait later the two launch lines go out, drained with nothing dropped or
+    /// lost.</summary>
+    [Fact]
+    public void ALaterLinePostedInTheBackgroundWhileLaunchLinesWaitIsRaisedAtOnceAndPushesNoneOut()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan focusAt = TimeSpan.FromSeconds(50);
+        string[] later = [.. Enumerable.Range(0, AccessibilityNotificationDispatcher.LaunchQueueCapacity).Select(index => $"Line {index}.")];
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        launch.Now = TimeSpan.FromSeconds(40);
+        launch.Post(later);
+        Assert.Equal(later, launch.Raised.Select(line => line.Text));
+
+        launch.Now = focusAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = focusAt + wait;
+        launch.NextCheck();
+        Assert.Equal([.. later, "Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=51500ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=51500ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: while Slate has focus and its wait runs, a line posted after the launch
+    /// lines waits behind them, so the launch lines are heard first. Every other term holds
+    /// from the first frame. Slate gains focus forty seconds in; a line posted half a second
+    /// later is not raised, and a wait after focus the drain raises the launch lines and then
+    /// that line, once each, in order, and settles the launch drained with nothing
+    /// lost.</summary>
+    [Fact]
+    public void ALinePostedDuringTheWaitIsRaisedBehindTheHeldLines()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan focusAt = TimeSpan.FromSeconds(40);
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        launch.Now = focusAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        launch.Now = focusAt + TimeSpan.FromMilliseconds(500);
+        launch.Post("Right pane hidden.");
+        Assert.Empty(launch.Raised);
+
+        launch.Now = focusAt + wait;
+        launch.NextCheck();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index.", "Right pane hidden."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=3, droppedOldest=0, at=41500ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=3, lost=0, at=41500ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: with no launch line waiting, a line posted after the launch lines' thirty
+    /// seconds is raised at once where every other term holds, though Slate's wait has not run:
+    /// only launch lines wait for it. Every other term holds from the first frame and nothing
+    /// is posted in the first thirty seconds. Slate gains focus at 31 s, where a line is posted
+    /// and raised at once, and the launch stays unsettled until a wait after focus, where it
+    /// settles with nothing queued.</summary>
+    [Fact]
+    public void ALaterLineIsNotHeldForTheWaitWhenNoLaunchLineWaits()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan focusAt = TimeSpan.FromSeconds(31);
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        launch.Now = focusAt;
+        launch.WindowFront = true;
+        launch.Post("Right pane hidden.");
+        Assert.Equal(["Right pane hidden."], launch.Raised.Select(line => line.Text));
+        Assert.Empty(launch.Settled);
+
+        launch.Now = focusAt + wait;
+        launch.NextCheck();
+        Assert.Equal(["outcome=ready-empty, lines=0, lost=0, at=32500ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: nothing polls while launch lines wait and Slate stays in the background:
+    /// the epoch watch checks once a second instead, so a Slate in the background costs one
+    /// check a second, not four. Every other term holds from the first frame. The check that
+    /// finds Slate in focus starts the poll and stops the watch, and the check that finds focus
+    /// gone stops the poll and starts the watch again.</summary>
+    [Fact]
+    public void NoPollRunsWhileSlateStaysInTheBackground()
+    {
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        Assert.Equal(0, launch.PollsStarted);
+        Assert.Null(launch.Tick);
+        Assert.NotNull(launch.Watch);
+        Assert.Equal(1, launch.WatchesStarted);
+
+        launch.Now = TimeSpan.FromSeconds(1);
+        launch.WindowFront = true;
+        launch.Watch!();
+        Assert.Equal(1, launch.PollsStarted);
+        Assert.NotNull(launch.Tick);
+        Assert.Null(launch.Watch);
+
+        launch.Now = TimeSpan.FromSeconds(2);
+        launch.WindowFront = false;
+        launch.Tick!();
+        Assert.Null(launch.Tick);
+        Assert.NotNull(launch.Watch);
+        Assert.Equal(2, launch.WatchesStarted);
+        Assert.Empty(launch.Raised);
+    }
+
+    /// <summary>#2021: while launch lines wait and Slate is in the background, a later line
+    /// that must wait starts no poll either: the epoch watch checks it once a second with the
+    /// launch lines. The provider is connected from the first frame and no client listens, so
+    /// every line waits, and Slate stays in the background. Two launch lines wait with the watch
+    /// running, and a line posted 35 s in waits too, with still no poll and the watch
+    /// running.</summary>
+    [Fact]
+    public void ALaterLineThatWaitsInTheBackgroundStartsNoPoll()
+    {
+        var launch = new LaunchHarness(withWindow: true) { Listening = false, Connected = true };
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        Assert.NotNull(launch.Watch);
+
+        launch.Now = TimeSpan.FromSeconds(35);
+        launch.Post("Right pane hidden.");
+        Assert.Empty(launch.Raised);
+        Assert.Equal(0, launch.PollsStarted);
+        Assert.Null(launch.Tick);
+        Assert.NotNull(launch.Watch);
+    }
+
+    /// <summary>#2021: a later line that waits in the background goes out at the watch's first
+    /// check where every other term holds, with Slate still in the background, and the launch
+    /// lines wait on for focus. The provider is connected from the first frame and no client
+    /// listens, and Slate stays in the background. Two launch lines wait, and a line posted 35 s
+    /// in waits too. A client listens at 36 s, and the watch's check there raises that line
+    /// alone, through a drain of the other lines, with still no poll; the launch lines are
+    /// neither raised nor dropped, and the launch has not settled.</summary>
+    [Fact]
+    public void ALaterLineThatWaitsInTheBackgroundIsRaisedAtTheWatchsCheckWhileTheLaunchLinesWaitOn()
+    {
+        var launch = new LaunchHarness(withWindow: true) { Listening = false, Connected = true };
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        launch.Now = TimeSpan.FromSeconds(35);
+        launch.Post("Right pane hidden.");
+
+        launch.Now = TimeSpan.FromSeconds(36);
+        launch.Listening = true;
+        launch.Watch!();
+        Assert.Equal(["Right pane hidden."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=1, droppedOldest=0, at=36000ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Empty(launch.Settled);
+        Assert.Equal(0, launch.PollsStarted);
+        Assert.NotNull(launch.Watch);
+    }
+
+    /// <summary>#2021: each drain reports only the lines its own queues lost to their bound.
+    /// Every other term holds from the first frame and Slate is in the background: seventeen
+    /// launch lines keep the last sixteen. At 31 s the provider is gone and a later line waits;
+    /// with the provider back, the watch's check raises it through a drain that reports nothing
+    /// dropped, and the launch lines wait on. Slate gains focus at 40 s, and a wait later the
+    /// launch lines go out through a drain that reports the one dropped, and the launch settles
+    /// with one lost.</summary>
+    [Fact]
+    public void EachDrainReportsOnlyTheLinesItsOwnQueuesLost()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan focusAt = TimeSpan.FromSeconds(40);
+        string[] lines = [.. Enumerable.Range(0, AccessibilityNotificationDispatcher.LaunchQueueCapacity + 1).Select(index => $"Line {index}.")];
+        var launch = new LaunchHarness(withWindow: true) { Connected = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        launch.Post(lines);
+        launch.Now = TimeSpan.FromSeconds(31);
+        launch.Connected = false;
+        launch.Post("Right pane hidden.");
+        launch.Connected = true;
+        launch.Watch!();
+        Assert.Equal(["Right pane hidden."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=1, droppedOldest=0, at=31000ms, advise=present, drained=advise"], launch.Drains);
+
+        launch.Now = focusAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = focusAt + wait;
+        launch.NextCheck();
+        Assert.Equal(["Right pane hidden.", .. lines.Skip(1)], launch.Raised.Select(line => line.Text));
+        Assert.Equal(
+            ["lines=1, droppedOldest=0, at=31000ms, advise=present, drained=advise", "lines=16, droppedOldest=1, at=41500ms, advise=present, drained=advise"],
+            launch.Drains);
+        Assert.Equal(["outcome=dropped, lines=16, lost=1, at=41500ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: a launch line's thirty seconds count focus from its post, not the launch
+    /// clock. The provider is connected from the first frame and no client listens. A line
+    /// posted 10 s in, with Slate in the background, has had no focus then; Slate gains focus at
+    /// 12 s, and the line is still held a millisecond before 42 s, thirty seconds of focus later,
+    /// and dropped at 42 s, where the launch's own thirty seconds of focus end too.</summary>
+    [Fact]
+    public void ALaunchLineExpiresThirtySecondsOfFocusAfterItsPost()
+    {
+        TimeSpan limit = AccessibilityNotificationDispatcher.LaunchWindow;
+        TimeSpan focusAt = TimeSpan.FromSeconds(12);
+        var launch = new LaunchHarness(withWindow: true) { Listening = false, Connected = true };
+        launch.Now = TimeSpan.FromSeconds(10);
+        launch.Post("Vault opened.");
+        launch.Now = focusAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = focusAt + limit - TimeSpan.FromMilliseconds(1);
+        launch.NextCheck();
+        Assert.Empty(launch.Drains);
+        Assert.Empty(launch.Settled);
+
+        launch.Now = focusAt + limit;
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        Assert.Equal(["dropped=1, unready too long", "expired, never ready"], launch.Drains);
+        Assert.Equal(["outcome=expired, lines=0, lost=1, at=42000ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: a launch line left when the launch expires still waits for focus. No
+    /// client listens; Slate has focus from the first frame. A line posted at the first frame
+    /// and one twenty seconds later wait; the check at thirty seconds of focus drops the first
+    /// and settles the launch expired with one lost, and keeps the second, which has had only
+    /// ten. Slate leaves at 31 s, and when a client listens at 60 s every other term holds but
+    /// focus does not, so the line is neither raised nor dropped. Slate is back at 90 s, and a
+    /// wait later the line goes out, through the one drain.</summary>
+    [Fact]
+    public void ALaunchLineLeftAtExpiryStillWaitsForFocus()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan backAt = TimeSpan.FromSeconds(90);
+        var launch = new LaunchHarness(withWindow: true) { Listening = false, Connected = true, WindowFront = true };
+        launch.Post("Vault opened.");
+        launch.Now = TimeSpan.FromSeconds(20);
+        launch.Post("Scanning vault. 2 files to index.");
+        launch.Now = AccessibilityNotificationDispatcher.LaunchWindow;
+        launch.NextCheck();
+        Assert.Equal(["dropped=1, unready too long", "expired, never ready"], launch.Drains);
+        Assert.Equal(["outcome=expired, lines=0, lost=1, at=30000ms, advise=present"], launch.Settled);
+
+        launch.Now = TimeSpan.FromSeconds(31);
+        launch.WindowFront = false;
+        launch.NextCheck();
+        launch.Now = TimeSpan.FromSeconds(60);
+        launch.Listening = true;
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        Assert.Equal(["dropped=1, unready too long", "expired, never ready"], launch.Drains);
+
+        launch.Now = backAt;
+        launch.WindowFront = true;
+        launch.NextCheck();
+        launch.Now = backAt + wait;
+        launch.NextCheck();
+        Assert.Equal(["Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(
+            ["dropped=1, unready too long", "expired, never ready", "lines=1, droppedOldest=0, at=91500ms, advise=present, drained=advise"],
+            launch.Drains);
+    }
+
+    /// <summary>#2021: focus that comes and goes in spells shorter than the wait drops nothing,
+    /// raises nothing and settles nothing while the other terms hold, however much focused time
+    /// the spells add up to; the lines are raised once a whole wait passes in one spell. Every
+    /// other term holds from the first frame. Slate has focus for the first second of every two
+    /// for thirty-one spells, thirty-one seconds of focus in all, more than the launch's thirty,
+    /// and nothing is dropped, raised or settled. From 62 s Slate keeps focus, and a wait later
+    /// the lines go out, drained with nothing lost.</summary>
+    [Fact]
+    public void FocusInSpellsShorterThanTheWaitDropsNothingAndRaisesTheLinesOnceAWaitCompletes()
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan spell = TimeSpan.FromSeconds(1);
+        const int spells = 31;
+        var launch = new LaunchHarness(withWindow: true) { Connected = true, WindowFront = true };
+        Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+        Assert.True(spell < wait, "premise: each spell of focus is shorter than the wait");
+        Assert.True(spell * spells > AccessibilityNotificationDispatcher.LaunchWindow, "premise: the spells add up to more than thirty seconds of focus");
+        launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+        for (int turn = 1; turn <= spells; turn++)
+        {
+            launch.Now = spell * ((2 * turn) - 1);
+            launch.WindowFront = false;
+            launch.NextCheck();
+            launch.Now = spell * (2 * turn);
+            launch.WindowFront = true;
+            launch.NextCheck();
+        }
+
+        Assert.Empty(launch.Raised);
+        Assert.Empty(launch.Drains);
+        Assert.Empty(launch.Settled);
+
+        TimeSpan lastFocus = spell * (2 * spells);
+        launch.Now = lastFocus + wait - TimeSpan.FromMilliseconds(1);
+        launch.NextCheck();
+        Assert.Empty(launch.Raised);
+        launch.Now = lastFocus + wait;
+        launch.NextCheck();
+        Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        Assert.Equal(["lines=2, droppedOldest=0, at=63500ms, advise=present, drained=advise"], launch.Drains);
+        Assert.Equal(["outcome=drained, lines=2, lost=0, at=63500ms, advise=present"], launch.Settled);
+    }
+
+    /// <summary>#2021: only the launch waits for focus, and once the launch has settled and no
+    /// launch line waits, focus is never asked again. Done: Slate in focus from the first frame
+    /// lets the lines out when the provider connects a wait later, and Slate then leaving holds
+    /// no later line. Expired: a launch whose provider never connected expires after thirty
+    /// seconds of focus; once the provider connects, its later line is raised with Slate in the
+    /// background.</summary>
     [Fact]
     public void OnlyTheLaunchWaitsForTheWindow()
     {
@@ -1279,13 +1745,13 @@ public sealed class AccessibilityNotificationDispatcherTests
         done.Connected = true;
         done.Tick!();
         Assert.True(done.Settled is [_], "premise: the launch settled when the provider connected");
-        Assert.Equal(1, done.WindowReads);
+        Assert.Equal(2, done.WindowReads);
         done.WindowFront = false;
         done.Post("Right pane hidden.");
         Assert.Equal(["Vault opened.", "Right pane hidden."], done.Raised.Select(line => line.Text));
-        Assert.Equal(1, done.WindowReads);
+        Assert.Equal(2, done.WindowReads);
 
-        var expired = new LaunchHarness(withWindow: true);
+        var expired = new LaunchHarness(withWindow: true) { WindowFront = true };
         Assert.False(expired.Connected, "premise: the provider is absent at the first frame");
         expired.Post("Vault opened.");
         expired.Now = AccessibilityNotificationDispatcher.LaunchWindow;
@@ -1293,24 +1759,25 @@ public sealed class AccessibilityNotificationDispatcherTests
         Assert.Empty(expired.Raised);
         Assert.Equal(["outcome=expired, lines=0, lost=1, at=30000ms, advise=present"], expired.Settled);
         int readsAtExpiry = expired.WindowReads;
-        Assert.True(readsAtExpiry > 0, "the launch asked the window while it waited");
+        Assert.True(readsAtExpiry > 0, "the launch asked for focus while it waited");
 
+        expired.WindowFront = false;
         expired.Connected = true;
         expired.Post("Scan complete. 2 files indexed.");
         Assert.Equal(["Scan complete. 2 files indexed."], expired.Raised.Select(line => line.Text));
         Assert.Equal(readsAtExpiry, expired.WindowReads);
     }
 
-    /// <summary>#2021, the production wiring: the element constructor asks whether its source's
-    /// own window is the system's foreground window. Over an element in no window there is
-    /// nothing to wait for. Built before its window is shown, as MainWindow builds its own, it
-    /// asks about that window once it is shown; shown and never activated, the window is not the
-    /// foreground window, and the answer is no. The unit host cannot be relied on to make a
-    /// window the foreground (Windows' foreground lock refuses a process without the last
-    /// input), so the facts below give the foreground in GetForegroundWindow's place for the
-    /// yes.</summary>
+    /// <summary>#2021, the production wiring: the element constructor asks whether a window of
+    /// Slate's own process is the system's foreground window. Over an element in no window there
+    /// is nothing to wait for. Built before its window is shown, as MainWindow builds its own, it
+    /// asks once the window is shown: with no window at the front the answer is no, and with the
+    /// window's own handle there, yes, though the window was never activated. The unit host
+    /// cannot be relied on to hold the foreground, nor to keep its other windows out of it
+    /// (Windows' foreground lock gives it to a process started by the one that holds it), so the
+    /// foreground is given in GetForegroundWindow's place.</summary>
     [Fact]
-    public void TheElementConstructorAsksWhetherItsWindowIsTheForegroundWindow() => RunSta(() =>
+    public void TheElementConstructorAsksWhetherAWindowOfSlatesProcessIsTheForegroundWindow() => RunSta(() =>
     {
         Assert.Null(new AccessibilityNotificationDispatcher(new TextBlock()).WindowAtFront);
 
@@ -1324,13 +1791,16 @@ public sealed class AccessibilityNotificationDispatcherTests
             WindowStyle = WindowStyle.None,
             ShowActivated = false,
         };
-        Func<bool>? atFront = new AccessibilityNotificationDispatcher(status).WindowAtFront;
+        IntPtr foreground = IntPtr.Zero;
+        Func<bool>? atFront = new AccessibilityNotificationDispatcher(status) { ForegroundWindow = () => foreground }.WindowAtFront;
         try
         {
             window.Show();
-            Assert.False(window.IsActive, "premise: the window is not active, so it is not the foreground window");
+            Assert.False(window.IsActive, "premise: the window was never activated, so only the focus check can say yes");
             Assert.NotNull(atFront);
             Assert.False(atFront());
+            foreground = new WindowInteropHelper(window).Handle;
+            Assert.True(atFront());
         }
         finally
         {
@@ -1356,7 +1826,7 @@ public sealed class AccessibilityNotificationDispatcherTests
 
         launch.Now = frontAt;
         launch.WindowFront = true;
-        launch.Tick!();
+        launch.NextCheck();
         Assert.Empty(launch.Raised);
         launch.Now = frontAt + wait - TimeSpan.FromMilliseconds(1);
         launch.Tick!();
@@ -1368,41 +1838,309 @@ public sealed class AccessibilityNotificationDispatcherTests
         Assert.Equal([$"outcome=drained, lines=2, lost=0, at={(int)(frontAt + wait).TotalMilliseconds}ms, advise=present"], launch.Settled);
     }
 
-    /// <summary>#2021, the foreground check itself: a window whose own handle is the foreground
-    /// window is at the front.</summary>
+    /// <summary>#2021, the focus check itself: a window of Slate's own process at the front is
+    /// Slate's.</summary>
     [Fact]
     public void TheForegroundCheckSaysYesForTheWindowsOwnHandle()
     {
         var handle = new IntPtr(0x10010);
-        Assert.True(AccessibilityNotificationDispatcher.IsTheForegroundWindow(handle, handle));
+        uint slate = (uint)Environment.ProcessId;
+        Assert.True(AccessibilityNotificationDispatcher.IsSlatesWindow(handle, slate, slate));
     }
 
-    /// <summary>#2021, the foreground check itself: a window is not at the front while another
-    /// window is the foreground window.</summary>
+    /// <summary>#2021, the focus check itself: a window of another process at the front is not
+    /// Slate's, so Slate does not have focus.</summary>
     [Fact]
-    public void TheForegroundCheckSaysNoWhileAnotherWindowIsAtTheFront()
+    public void AWindowOfAnotherProcessInFrontDoesNotCountAsFocus()
     {
-        Assert.False(AccessibilityNotificationDispatcher.IsTheForegroundWindow(new IntPtr(0x10010), new IntPtr(0x20020)));
+        uint slate = (uint)Environment.ProcessId;
+        Assert.False(AccessibilityNotificationDispatcher.IsSlatesWindow(new IntPtr(0x20020), slate + 1, slate));
     }
 
-    /// <summary>#2021, the foreground check itself: a window with no handle yet is not at the
-    /// front, even while no window is and GetForegroundWindow answers zero too.</summary>
+    /// <summary>#2021, the focus check itself: no window at the front, a zero handle, is not
+    /// Slate's, whatever process the lookup reports for it.</summary>
     [Fact]
     public void TheForegroundCheckSaysNoForAWindowWithNoHandle()
     {
-        Assert.False(AccessibilityNotificationDispatcher.IsTheForegroundWindow(IntPtr.Zero, IntPtr.Zero));
+        uint slate = (uint)Environment.ProcessId;
+        Assert.False(AccessibilityNotificationDispatcher.IsSlatesWindow(IntPtr.Zero, slate, slate));
     }
 
-    /// <summary>#2021, the production wiring: the window's activation stamps its front only when
-    /// the window is then the foreground window. In #2021's refused launches WPF's activation
-    /// came while another program kept the foreground. An activation while another window is at
-    /// the front stamps nothing; one while the window's own handle is at the front stamps it.
-    /// The foreground is given in GetForegroundWindow's place. Each activation is the
-    /// WM_ACTIVATE Windows sends (<see cref="WindowActivation"/>), so WPF raises the window's
-    /// Activated itself; it raises it only when the window becomes active, so the window is
-    /// deactivated before it is activated the second time.</summary>
+    /// <summary>#2021, the production wiring: WM_ACTIVATEAPP. Activation coming to Slate's
+    /// windows opens a focus spell only when Slate's window is then the foreground window, since
+    /// in #2021's refused launches activation came while another program kept the foreground.
+    /// Activation leaving for a thread of another process closes the spell, and activation
+    /// moving to a thread of Slate's own process, another of its windows, keeps it. The
+    /// foreground is given in GetForegroundWindow's place, and the thread lookup in OpenThread's,
+    /// with one thread of Slate's process and one of another; each message is the
+    /// WM_ACTIVATEAPP Windows sends (<see cref="WindowActivation"/>).</summary>
     [Fact]
-    public void TheWindowsActivationStampsTheFrontOnlyWhenTheWindowIsTheForegroundWindow() => RunSta(() =>
+    public void AnActivationToAnotherProcessBreaksTheSpellAndOneToSlatesOwnThreadDoesNot() => RunSta(() =>
+    {
+        const uint slatesThread = 7001;
+        const uint othersThread = 7002;
+        uint slate = (uint)Environment.ProcessId;
+        var status = new TextBlock { Text = "Vault status" };
+        var window = new Window
+        {
+            Content = status,
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        IntPtr foreground = IntPtr.Zero;
+        try
+        {
+            IntPtr handle = new WindowInteropHelper(window).EnsureHandle();
+            window.Show();
+            var dispatcher = new AccessibilityNotificationDispatcher(status)
+            {
+                ForegroundWindow = () => foreground,
+                ProcessOfThread = thread => thread == slatesThread ? slate : slate + 1,
+            };
+            WindowActivation.ActivateApp(window, active: true, othersThread);
+            Assert.Null(dispatcher.FocusSince);
+
+            foreground = handle;
+            WindowActivation.ActivateApp(window, active: true, othersThread);
+            Assert.NotNull(dispatcher.FocusSince);
+
+            WindowActivation.ActivateApp(window, active: false, slatesThread);
+            Assert.NotNull(dispatcher.FocusSince);
+
+            WindowActivation.ActivateApp(window, active: false, othersThread);
+            Assert.Null(dispatcher.FocusSince);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021, the production wiring: activation that comes to Slate from another
+    /// process's thread starts the focus spell afresh, even while one is open, since Slate cannot
+    /// have had focus just before it: a loss went unseen, as when activation left by another of
+    /// Slate's threads. Slate gains focus at a launch line's post 5 s in, and at 6 s its window
+    /// gets WM_ACTIVATEAPP from a thread the lookup places in another process, with no message
+    /// of a loss before it: the spell starts at 6 s. The window is never shown, the message is
+    /// the one Windows sends (<see cref="WindowActivation"/>), and the thread lookup places
+    /// every thread in another process.</summary>
+    [Fact]
+    public void AnActivationFromAnotherProcessStartsTheFocusSpellAfresh() => RunSta(() =>
+    {
+        var window = new Window
+        {
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        try
+        {
+            _ = new WindowInteropHelper(window).EnsureHandle();
+            var launch = new LaunchHarness(withWindow: true) { WindowFront = true, ThreadOwner = _ => (uint)Environment.ProcessId + 1 };
+            launch.Dispatcher.HookActivateApp(window);
+            launch.Now = TimeSpan.FromSeconds(5);
+            launch.Post("Vault opened.");
+            Assert.Equal(TimeSpan.FromSeconds(5), launch.Dispatcher.FocusSince);
+
+            launch.Now = TimeSpan.FromSeconds(6);
+            WindowActivation.ActivateApp(window, active: true, 7002);
+            Assert.Equal(TimeSpan.FromSeconds(6), launch.Dispatcher.FocusSince);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021, the production wiring: activation that comes to Slate from another
+    /// process's thread drops the open spell even while no window of Slate's is at the front,
+    /// and the first check that finds one there opens a spell. Slate gains focus at a launch
+    /// line's post 5 s in. At 6 s its window gets WM_ACTIVATEAPP from a thread the lookup places
+    /// in another process while no window of Slate's is at the front, and the spell is gone. At
+    /// 7 s Slate's window is at the front, and the next check opens the spell there, not at
+    /// 5 s. The window is never shown, the message is the one Windows sends
+    /// (<see cref="WindowActivation"/>), and the thread lookup places every thread in another
+    /// process.</summary>
+    [Fact]
+    public void AnActivationFromAnotherProcessDropsTheOpenSpellAndTheNextCheckOpensOne() => RunSta(() =>
+    {
+        var window = new Window
+        {
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        try
+        {
+            _ = new WindowInteropHelper(window).EnsureHandle();
+            var launch = new LaunchHarness(withWindow: true) { WindowFront = true, ThreadOwner = _ => (uint)Environment.ProcessId + 1 };
+            launch.Dispatcher.HookActivateApp(window);
+            launch.Now = TimeSpan.FromSeconds(5);
+            launch.Post("Vault opened.");
+            Assert.True(launch.Dispatcher.FocusSince == TimeSpan.FromSeconds(5), "premise: the post opened the spell at 5 s");
+
+            launch.Now = TimeSpan.FromSeconds(6);
+            launch.WindowFront = false;
+            WindowActivation.ActivateApp(window, active: true, 7002);
+            Assert.Null(launch.Dispatcher.FocusSince);
+
+            launch.Now = TimeSpan.FromSeconds(7);
+            launch.WindowFront = true;
+            launch.NextCheck();
+            Assert.Equal(TimeSpan.FromSeconds(7), launch.Dispatcher.FocusSince);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021, the production wiring: activation that comes to Slate from a thread of
+    /// its own process keeps the open spell, since focus stayed with Slate. Slate gains focus at
+    /// a launch line's post 5 s in, and at 6 s its window gets WM_ACTIVATEAPP from a thread the
+    /// lookup places in Slate's process: the spell still runs from 5 s. The window is never
+    /// shown, the message is the one Windows sends (<see cref="WindowActivation"/>), and the
+    /// thread lookup places every thread in Slate's process.</summary>
+    [Fact]
+    public void AnActivationFromSlatesOwnThreadKeepsTheOpenSpell() => RunSta(() =>
+    {
+        var window = new Window
+        {
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        try
+        {
+            _ = new WindowInteropHelper(window).EnsureHandle();
+            var launch = new LaunchHarness(withWindow: true) { WindowFront = true, ThreadOwner = _ => (uint)Environment.ProcessId };
+            launch.Dispatcher.HookActivateApp(window);
+            launch.Now = TimeSpan.FromSeconds(5);
+            launch.Post("Vault opened.");
+            Assert.True(launch.Dispatcher.FocusSince == TimeSpan.FromSeconds(5), "premise: the post opened the spell at 5 s");
+
+            launch.Now = TimeSpan.FromSeconds(6);
+            WindowActivation.ActivateApp(window, active: true, 7001);
+            Assert.Equal(TimeSpan.FromSeconds(5), launch.Dispatcher.FocusSince);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021, the production wiring: activation that brings Slate focus while launch
+    /// lines wait starts the poll itself, before any check. Every other term holds from the
+    /// first frame and Slate is in the background, so the lines wait with no poll, the watch
+    /// checking. At 1 s Slate's window is at the front and gets WM_ACTIVATEAPP from another
+    /// process's thread: the spell opens and the poll runs, the watch stopped, with no tick
+    /// between, and the poll's tick a wait later drains the lines. The window is never shown,
+    /// the message is the one Windows sends, and the thread lookup places every thread in
+    /// another process.</summary>
+    [Fact]
+    public void AnActivationThatBringsFocusStartsThePollBeforeAnyCheck() => RunSta(() =>
+    {
+        TimeSpan wait = AccessibilityNotificationDispatcher.WindowFrontWait;
+        TimeSpan focusAt = TimeSpan.FromSeconds(1);
+        var window = new Window
+        {
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        try
+        {
+            _ = new WindowInteropHelper(window).EnsureHandle();
+            var launch = new LaunchHarness(withWindow: true) { Connected = true, ThreadOwner = _ => (uint)Environment.ProcessId + 1 };
+            launch.Dispatcher.HookActivateApp(window);
+            Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+            launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+            Assert.Equal(0, launch.PollsStarted);
+            Assert.NotNull(launch.Watch);
+
+            launch.Now = focusAt;
+            launch.WindowFront = true;
+            WindowActivation.ActivateApp(window, active: true, 7002);
+            Assert.Equal(1, launch.PollsStarted);
+            Assert.NotNull(launch.Tick);
+            Assert.Null(launch.Watch);
+            Assert.Equal(focusAt, launch.Dispatcher.FocusSince);
+            Assert.Empty(launch.Raised);
+
+            launch.Now = focusAt + wait;
+            launch.Tick!();
+            Assert.Equal(["Vault opened.", "Scanning vault. 2 files to index."], launch.Raised.Select(line => line.Text));
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021, the production wiring: activation that leaves for another process's
+    /// thread while launch lines wait closes the spell and stops the poll itself, before any
+    /// check, the watch checking instead. As in
+    /// <see cref="AnActivationThatBringsFocusStartsThePollBeforeAnyCheck"/>, Slate gains focus at
+    /// 1 s by WM_ACTIVATEAPP and the poll runs. At 2 s another program takes the foreground, and
+    /// Slate's window gets WM_ACTIVATEAPP leaving for a thread of that program's: the poll
+    /// stops, the watch runs, the spell is closed, and nothing is raised. The window is never
+    /// shown, the message is the one Windows sends, and the thread lookup places every thread
+    /// in another process.</summary>
+    [Fact]
+    public void AnActivationToAnotherProcessStopsThePollAndTheWatchChecksInstead() => RunSta(() =>
+    {
+        var window = new Window
+        {
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        try
+        {
+            _ = new WindowInteropHelper(window).EnsureHandle();
+            var launch = new LaunchHarness(withWindow: true) { Connected = true, ThreadOwner = _ => (uint)Environment.ProcessId + 1 };
+            launch.Dispatcher.HookActivateApp(window);
+            Assert.True(launch.Listening && launch.Advised, "premise: a client listens and UIA has advised the process, so only focus holds the lines");
+            launch.Post("Vault opened.", "Scanning vault. 2 files to index.");
+            launch.Now = TimeSpan.FromSeconds(1);
+            launch.WindowFront = true;
+            WindowActivation.ActivateApp(window, active: true, 7002);
+            Assert.True(launch.Tick is not null && launch.Watch is null, "premise: the activation started the poll and stopped the watch");
+
+            launch.Now = TimeSpan.FromSeconds(2);
+            launch.WindowFront = false;
+            WindowActivation.ActivateApp(window, active: false, 7002);
+            Assert.Null(launch.Tick);
+            Assert.NotNull(launch.Watch);
+            Assert.Null(launch.Dispatcher.FocusSince);
+            Assert.Empty(launch.Raised);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021, the production wiring: any window of Slate's process at the front is
+    /// focus, another of its windows as well as the one the dispatcher speaks for, since NVDA
+    /// reads a program's notifications by the process that holds its focus. Two windows of this
+    /// process; the foreground is given as the other window's handle in GetForegroundWindow's
+    /// place, and the dispatcher's own window is never activated.</summary>
+    [Fact]
+    public void AnotherSlateWindowInFrontCountsAsFocus() => RunSta(() =>
     {
         var status = new TextBlock { Text = "Vault status" };
         var window = new Window
@@ -1414,24 +2152,69 @@ public sealed class AccessibilityNotificationDispatcherTests
             WindowStyle = WindowStyle.None,
             ShowActivated = false,
         };
+        var other = new Window
+        {
+            Width = 300,
+            Height = 200,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
         try
         {
-            IntPtr handle = new WindowInteropHelper(window).EnsureHandle();
+            IntPtr otherHandle = new WindowInteropHelper(other).EnsureHandle();
             window.Show();
-            // Any other handle: another program's window holds the foreground.
-            IntPtr foreground = handle + 1;
+            Func<bool>? atFront = new AccessibilityNotificationDispatcher(status) { ForegroundWindow = () => otherHandle }.WindowAtFront;
+            Assert.NotNull(atFront);
+            Assert.False(window.IsActive, "premise: the dispatcher's own window was never activated");
+            Assert.True(atFront());
+        }
+        finally
+        {
+            other.Close();
+            window.Close();
+        }
+    });
+
+    /// <summary>#2021, the thread lookup WM_ACTIVATEAPP's other thread is read with: a thread
+    /// of Slate's own process is placed in it, and a thread OpenThread cannot open, here thread
+    /// zero, in none.</summary>
+    [Fact]
+    public void TheThreadLookupPlacesSlatesOwnThreadInItsProcessAndAThreadItCannotOpenInNone()
+    {
+        using Process current = Process.GetCurrentProcess();
+        uint thread = (uint)current.Threads[0].Id;
+        Assert.Equal((uint)Environment.ProcessId, AccessibilityNotificationDispatcher.ProcessOwningThread(thread));
+        Assert.Null(AccessibilityNotificationDispatcher.ProcessOwningThread(0));
+    }
+
+    /// <summary>#2021, the production wiring before the first frame: MainWindow builds its
+    /// dispatcher before its window has a handle, so the hook is added once the handle is made,
+    /// and a spell that opens before the first frame counts from the first frame, the launch
+    /// clock's zero. The window is never shown; the foreground is given as its handle in
+    /// GetForegroundWindow's place, and the activation is the WM_ACTIVATEAPP Windows
+    /// sends.</summary>
+    [Fact]
+    public void AFocusSpellBeforeTheFirstFrameCountsFromTheFirstFrame() => RunSta(() =>
+    {
+        var status = new TextBlock { Text = "Vault status" };
+        var window = new Window
+        {
+            Content = status,
+            Width = 400,
+            Height = 300,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+        };
+        IntPtr foreground = IntPtr.Zero;
+        try
+        {
             var dispatcher = new AccessibilityNotificationDispatcher(status) { ForegroundWindow = () => foreground };
-            Assert.True(dispatcher.FrontStamp is null, "premise: no front is stamped before an activation");
-            Assert.False(window.IsActive, "premise: the window is shown unactivated");
-
-            WindowActivation.Activate(window);
-            Assert.True(window.IsActive, "premise: the activation reached the window");
-            Assert.Null(dispatcher.FrontStamp);
-
-            foreground = handle;
-            WindowActivation.Deactivate(window);
-            WindowActivation.Activate(window);
-            Assert.NotNull(dispatcher.FrontStamp);
+            foreground = new WindowInteropHelper(window).EnsureHandle();
+            Assert.False(window.IsVisible, "premise: the window has not rendered a frame");
+            WindowActivation.ActivateApp(window, active: true, 7002);
+            Assert.Equal(TimeSpan.Zero, dispatcher.FocusSince);
         }
         finally
         {
@@ -1444,9 +2227,10 @@ public sealed class AccessibilityNotificationDispatcherTests
     /// StatusBarItem of the ShellStatusBar StatusBar, in the ShellStatusBarBorder Border, in a
     /// Grid docked at the bottom of the window's DockPanel. The element finds its window through
     /// the logical tree those containers keep, so built the same way before the window is shown,
-    /// the dispatcher finds the window. It asks about that window's own handle, read at each ask:
-    /// before the handle exists the answer is no, and once the handle is made and is the
-    /// foreground, yes. A dispatcher that found no window there would hold nothing.</summary>
+    /// the dispatcher finds the window. It asks about the foreground window's process, read at
+    /// each ask: with no window at the front the answer is no, and once the window's handle is
+    /// made and is the foreground, yes. A dispatcher that found no window there would hold
+    /// nothing.</summary>
     [Fact]
     public void TheElementConstructorFindsTheWindowThroughMainWindowsStatusBarNesting() => RunSta(() =>
     {
@@ -2001,7 +2785,7 @@ public sealed class AccessibilityNotificationDispatcherTests
     /// advised the process, and the provider is not yet connected, as at a
     /// launch's first frame, unless a fact says otherwise. No window holds
     /// the lines (#2021) unless a fact gives the harness one; a window given
-    /// is not at the front until the fact says so, and the harness counts
+    /// does not have focus until the fact says so, and the harness counts
     /// the dispatcher's asks.</summary>
     private sealed class LaunchHarness
     {
@@ -2029,6 +2813,7 @@ public sealed class AccessibilityNotificationDispatcherTests
                     (diagnosticEvent, line) => Logged.Add((diagnosticEvent, line))))
             {
                 WindowAtFront = withWindow ? ReadFront : null,
+                ProcessOfThread = thread => ThreadOwner(thread),
             };
         }
 
@@ -2076,6 +2861,11 @@ public sealed class AccessibilityNotificationDispatcherTests
         /// window is at the front.</summary>
         internal int WindowReads { get; private set; }
 
+        /// <summary>#2021: the process the dispatcher is told owns a thread that
+        /// WM_ACTIVATEAPP names: the thread lookup itself, unless a fact says
+        /// otherwise.</summary>
+        internal Func<uint, uint?> ThreadOwner { get; set; } = AccessibilityNotificationDispatcher.ProcessOwningThread;
+
         internal TimeSpan Now { get; set; }
 
         internal Action? Tick { get; private set; }
@@ -2086,6 +2876,10 @@ public sealed class AccessibilityNotificationDispatcherTests
         internal Action? Watch { get; private set; }
 
         internal int WatchesStarted { get; private set; }
+
+        /// <summary>#2021: runs the next check that comes, the poll's tick while it runs, else
+        /// the epoch watch's.</summary>
+        internal void NextCheck() => (Tick ?? Watch ?? throw new InvalidOperationException("no check is scheduled"))();
 
         internal void Post(params string[] lines)
         {

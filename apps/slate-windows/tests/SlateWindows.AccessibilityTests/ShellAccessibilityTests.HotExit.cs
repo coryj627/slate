@@ -71,12 +71,15 @@ public sealed partial class ShellAccessibilityTests
             string relaunchLog = Path.Combine(relaunchLogDirectory, "slate-windows.log");
             Window window = WaitForMainWindow(process, automation, relaunchLog, TimeSpan.FromSeconds(30));
             // #2021: the restored note's line is a launch line, which Slate
-            // holds until 1.5 s after its window first comes to the front, or
-            // to the launch's limit when it never does. The window comes to
-            // the front here, the run waiting on the foreground itself, and it
-            // fails, with the desktop's account of the foreground, when the
-            // window does not. The wait for the line keeps its own 15 s, which
-            // starts once the window is at the front.
+            // reads only once it has had focus for 1.5 s, unbroken. The window
+            // comes to the front here, the run waiting on the foreground
+            // itself, and it fails, with the desktop's account of the
+            // foreground, when the window does not. The wait for the line
+            // keeps its own 15 s, which starts once the window is at the
+            // front; while it runs, the front is taken back once for each
+            // window of another process that takes it, and at each pass while
+            // no window holds it, and a failure lists each window that took
+            // it and counts the passes that found none there (FrontKeeper).
             TimeSpan launchLineBound = TimeSpan.FromSeconds(15);
             BringToTheFront(window, launchLineBound);
             AssertTheNoteCameBackDirty(window, automation, typed);
@@ -90,9 +93,22 @@ public sealed partial class ShellAccessibilityTests
                 new A11yEvent.UnsavedNotesRestored(1));
             int slateId = process.Id;
             string[] Lines() => [.. HeardFrom(heard, slateId).Select(line => line.DisplayString)];
+            var front = new FrontKeeper(window, slateId);
             Assert.True(
-                SpinWait.SpinUntil(() => Lines().Contains(restored.Text), launchLineBound),
-                $"the relaunch never said \"{restored.Text}\". heard: " + string.Join(" | ", Lines()));
+                SpinWait.SpinUntil(
+                    () =>
+                    {
+                        if (Lines().Contains(restored.Text))
+                        {
+                            return true;
+                        }
+
+                        front.Keep();
+                        Thread.Sleep(50);
+                        return false;
+                    },
+                    launchLineBound),
+                $"the relaunch never said \"{restored.Text}\". heard: " + string.Join(" | ", Lines()) + ". " + front.Losses());
             // Late duplicates have the launch window to arrive in.
             Thread.Sleep(TimeSpan.FromSeconds(2));
             string[] lines = Lines();
