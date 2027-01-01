@@ -100,7 +100,7 @@ public sealed partial class ShellAccessibilityTests
             WaitForEditorText(window, automation, "note.md editor", "Original body.");
 
             // --- leg 1: a file created outside Slate --------------------------
-            int leg1 = LaunchSettledMark(heard, process.Id, logFile);
+            int leg1 = LaunchSettledMark(window, heard, process.Id, logFile);
             File.WriteAllText(latePath, "# Late\n");
             InvokeFilesSidebarRefreshFromTheMenu(window);
 
@@ -246,7 +246,7 @@ public sealed partial class ShellAccessibilityTests
             WaitForEditorText(window, automation, "note.md editor", "Original body.");
 
             // --- the other session's edit, create and delete -----------------
-            int changes = LaunchSettledMark(heard, process.Id, logFile);
+            int changes = LaunchSettledMark(window, heard, process.Id, logFile);
             InAnotherSession(vaultRoot, other =>
             {
                 _ = other.SaveText("note.md", "# Note\n\nChanged by another session.\n", null);
@@ -410,7 +410,7 @@ public sealed partial class ShellAccessibilityTests
             string noteRowName = noteRow.Name;
 
             // --- leg 1: a file created outside Slate, and no Refresh ----------
-            int leg1 = LaunchSettledMark(heard, process.Id, logFile);
+            int leg1 = LaunchSettledMark(window, heard, process.Id, logFile);
             File.WriteAllText(latePath, "# Late\n");
             Assert.True(
                 SpinWait.SpinUntil(

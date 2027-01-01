@@ -19,6 +19,13 @@ internal static class WindowActivation
 
     internal static void Deactivate(Window window) => Send(window, 0);
 
+    /// <summary>#2021: WM_ACTIVATEAPP as Windows sends it to each top-level window of a thread
+    /// when activation comes to one of that thread's windows from another thread's
+    /// (<paramref name="active"/>), or leaves for another thread's; <paramref name="otherThread"/>
+    /// is that other thread's id. It moves no activation itself.</summary>
+    internal static void ActivateApp(Window window, bool active, uint otherThread) =>
+        _ = SendMessage(new WindowInteropHelper(window).Handle, WmActivateApp, active ? 1 : 0, (nint)otherThread);
+
     /// <summary>The reader leaving the window, as WPF hears it: WM_ACTIVATE for inactive,
     /// then WM_KILLFOCUS, at which WPF remembers the element that holds the keys and takes
     /// them off it. The keys are on nothing after it.</summary>
@@ -39,6 +46,7 @@ internal static class WindowActivation
 
     private const int WmSetFocus = 0x0007;
     private const int WmKillFocus = 0x0008;
+    private const int WmActivateApp = 0x001C;
 
     private static void Send(Window window, nint state) =>
         _ = SendMessage(new WindowInteropHelper(window).Handle, WmActivate, state, 0);

@@ -293,6 +293,7 @@ public sealed partial class ShellAccessibilityTests
             start.ArgumentList.Add(vault);
             start.Environment["SLATE_CENSUS_INSTANCE_ID"] = "popover-ring-" + Guid.NewGuid().ToString("N");
             start.Environment["SLATE_LOG_DIR"] = logs;
+            start.Environment["SLATE_UIA_DIAGNOSTICS"] = "1";
             process = Process.Start(start) ?? throw new Xunit.Sdk.XunitException("Slate did not start.");
             if (!HasInteractiveDesktop(process, "popover-ring")) { return; }
             using var automation = new UIA3Automation();
@@ -314,9 +315,11 @@ public sealed partial class ShellAccessibilityTests
             AssertEventuallyFocused(close, "Ctrl+E on the embed did not focus the popover's Close button.");
             AssertItemNamesAreSpeakable(process, "editor-popover-ring");
 
-            // Whatever opening the popover raised has arrived; the presses
-            // below must add nothing.
-            int mark = QuietMark(heard, process.Id);
+            // Whatever opening the popover raised has arrived, and the launch
+            // has settled, so no launch line, which waits for Slate's focus
+            // (#2021), comes during the presses; the presses below must add
+            // nothing.
+            int mark = LaunchSettledMark(window, heard, process.Id, log);
             AssertAKeyKeepsFocus(
                 automation, close, () => PressKey(VirtualKeyShort.F6), "F6 inside the popover moved focus (W7-6 §4, #1281).");
             AssertAKeyKeepsFocus(

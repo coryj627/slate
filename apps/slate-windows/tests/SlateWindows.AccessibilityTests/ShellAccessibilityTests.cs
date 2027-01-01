@@ -393,7 +393,7 @@ public sealed partial class ShellAccessibilityTests
             using DesktopNotificationListener embedListener = ListenOnTheDesktop(automation, embedHeard);
             // The journey's first witnessed step: once the launch has settled
             // (contract 40's wave-close evidence), then a quiet second.
-            int embedMark = LaunchSettledMark(embedHeard, process.Id, Path.Combine(logDirectory, "slate-windows.log"));
+            int embedMark = LaunchSettledMark(window, embedHeard, process.Id, Path.Combine(logDirectory, "slate-windows.log"));
             PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_E);
             AutomationElement? interactionPopover = TryWaitForElement(
                 window,
@@ -531,7 +531,7 @@ public sealed partial class ShellAccessibilityTests
             // the chord, as around Ctrl+E above.
             var citationHeard = new ConcurrentQueue<ReceivedNotification>();
             using DesktopNotificationListener citationListener = ListenOnTheDesktop(automation, citationHeard);
-            int citationMark = LaunchSettledMark(citationHeard, process.Id, Path.Combine(logDirectory, "slate-windows.log"));
+            int citationMark = LaunchSettledMark(window, citationHeard, process.Id, Path.Combine(logDirectory, "slate-windows.log"));
             PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.ENTER);
             AutomationElement citationPopover = WaitForElement(
                 window,
@@ -2502,9 +2502,29 @@ public sealed partial class ShellAccessibilityTests
                 + "environmental, not a product defect.";
         }
 
+        return $"The foreground window is {DescribeWindow(foreground)}. If that is not this test's "
+            + "Slate instance, keyboard focus cannot be observed in ours and the failure is "
+            + "environmental.";
+    }
+
+    /// <summary>
+    /// #2021: a window for a failure message: its title in quotes, or its
+    /// class when it has no title, then the process that owns it and that
+    /// process's id.
+    /// </summary>
+    private static string DescribeWindow(IntPtr window)
+    {
         var title = new System.Text.StringBuilder(512);
-        _ = NativeForeground.GetWindowText(foreground, title, title.Capacity);
-        _ = NativeForeground.GetWindowThreadProcessId(foreground, out uint processId);
+        _ = NativeForeground.GetWindowText(window, title, title.Capacity);
+        string name = $"'{title}'";
+        if (title.Length == 0)
+        {
+            var windowClass = new System.Text.StringBuilder(256);
+            _ = NativeWindowFacts.GetClassName(window, windowClass, windowClass.Capacity);
+            name = $"of class '{windowClass}'";
+        }
+
+        _ = NativeForeground.GetWindowThreadProcessId(window, out uint processId);
         string owner;
         try
         {
@@ -2515,10 +2535,7 @@ public sealed partial class ShellAccessibilityTests
             owner = "<exited>";
         }
 
-        return $"The foreground window is '{title}' owned by {owner} "
-            + $"(pid {processId}). If that is not this test's Slate instance, "
-            + "keyboard focus cannot be observed in ours and the failure is "
-            + "environmental.";
+        return $"{name} owned by {owner} (pid {processId})";
     }
 
     /// <summary>
@@ -3600,7 +3617,7 @@ public sealed partial class ShellAccessibilityTests
             resolvedRow.Focus();
             // The first witnessed step: once the launch has settled (contract
             // 40's wave-close evidence), then a quiet second.
-            int detailsMark = LaunchSettledMark(sheetsHeard, process.Id, logFile);
+            int detailsMark = LaunchSettledMark(window, sheetsHeard, process.Id, logFile);
             PressKey(VirtualKeyShort.RETURN);
             AutomationElement details = WaitForElement(
                 window, "CitationDetailsSheet", TimeSpan.FromSeconds(10));
@@ -11996,16 +12013,6 @@ public sealed partial class ShellAccessibilityTests
         return cell!;
     }
 
-    /// <summary>
-    /// Put the window in the foreground for a CHORD. Synthesized input
-    /// goes to the foreground queue, and Windows denies
-    /// SetForegroundWindow to a background process unless it owns recent
-    /// input — a synthesized key grants exactly that credential. The tap
-    /// is CONTROL rather than Alt on purpose: a bare Alt tap drops the
-    /// target window into system-menu mode and the next key is eaten by
-    /// menu navigation (the recorded `GridConformanceTests` lesson,
-    /// which matters here because the next key is Ctrl+Alt+S).
-    /// </summary>
     /// <summary>The vault OPEN, as the shell shows it: the files tree exists
     /// only once the vault has opened, and the palette refuses a chord until
     /// then (<c>CommandPaletteNeedsVault</c>, contract P14) — the window
@@ -12015,6 +12022,16 @@ public sealed partial class ShellAccessibilityTests
     private static void WaitForVaultOpen(Window window) =>
         _ = WaitForElement(window, "FilesTree", TimeSpan.FromSeconds(30));
 
+    /// <summary>
+    /// Put the window in the foreground for a CHORD. Synthesized input
+    /// goes to the foreground queue, and Windows denies
+    /// SetForegroundWindow to a background process unless it owns recent
+    /// input: a synthesized key grants exactly that credential. The tap
+    /// is CONTROL rather than Alt on purpose: a bare Alt tap drops the
+    /// target window into system-menu mode and the next key is eaten by
+    /// menu navigation (the recorded `GridConformanceTests` lesson,
+    /// which matters here because the next key is Ctrl+Alt+S).
+    /// </summary>
     private static void ReassertForegroundForAChord(Window window)
     {
         Keyboard.Press(VirtualKeyShort.CONTROL);
@@ -12022,6 +12039,113 @@ public sealed partial class ShellAccessibilityTests
         window.SetForeground();
         window.Focus();
         Wait.UntilInputIsProcessed();
+    }
+
+    /// <summary>
+    /// #2021: bring the window to the front and wait, up to
+    /// <paramref name="bound"/>, until a window of its thread is the
+    /// system's foreground window, and fail with the desktop's account of the
+    /// foreground when none is. Slate reads its launch lines only once such a
+    /// window has been at the front for 1.5 s, unbroken, so a journey that
+    /// waits for one first brings the window there
+    /// (<see cref="TakeTheFront"/>), with no fixed pause after: the wait is on
+    /// the foreground itself.
+    /// </summary>
+    private static void BringToTheFront(Window window, TimeSpan bound)
+    {
+        TakeTheFront(window);
+        uint thread = NativeForeground.GetWindowThreadProcessId(window.Properties.NativeWindowHandle.Value, out _);
+        Assert.True(
+            SpinWait.SpinUntil(() => ForegroundIsOf(thread), bound),
+            $"No window of Slate's main window's thread came to the front within {bound.TotalSeconds} s, so the "
+            + "launch lines it holds for focus would not be read. " + FocusDiagnosis());
+    }
+
+    /// <summary>#2021: whether the system's foreground window is one of
+    /// <paramref name="thread"/>'s; no window at the front is no
+    /// one's.</summary>
+    private static bool ForegroundIsOf(uint thread)
+    {
+        IntPtr foreground = NativeForeground.GetForegroundWindow();
+        return foreground != IntPtr.Zero && NativeForeground.GetWindowThreadProcessId(foreground, out _) == thread;
+    }
+
+    /// <summary>
+    /// #2021: the steps that bring Slate's window to the front, those of
+    /// <see cref="ReassertForegroundForAChord"/> without its wait: a
+    /// synthesized Control tap, the recent input Windows asks of a background
+    /// process before it grants SetForegroundWindow, then the window set in
+    /// the foreground and focused. The tap is Control, not Alt, for the
+    /// reason <see cref="ReassertForegroundForAChord"/>'s summary gives. No
+    /// pause follows: a caller waits on the foreground itself.
+    /// </summary>
+    private static void TakeTheFront(Window window)
+    {
+        Keyboard.Press(VirtualKeyShort.CONTROL);
+        Keyboard.Release(VirtualKeyShort.CONTROL);
+        window.SetForeground();
+        window.Focus();
+    }
+
+    /// <summary>
+    /// #2021: keeps Slate at the front while a gate helper waits on its
+    /// launch lines or its launch's settled line, since Slate reads them only
+    /// once a window of its main window's thread has been at the front for
+    /// 1.5 s. <see cref="Keep"/> runs once per pass of the helper's own spin.
+    /// With such a window at the front it takes nothing. It never takes the
+    /// front from a window Slate opened: one of another Slate thread, such as
+    /// the Recycle Bin worker's prompt, is recorded and left there, and the
+    /// wait fails at its bound with it named. A window of another process is
+    /// recorded, and the front taken back once for it. With no window at the
+    /// front it takes the front for Slate's window at each pass and counts the
+    /// pass. <see cref="Losses"/> lists each, for the failure message.
+    /// </summary>
+    private sealed class FrontKeeper(Window window, int processId)
+    {
+        private readonly Stopwatch _since = Stopwatch.StartNew();
+        private readonly List<string> _losses = [];
+        private IntPtr _lostTo = IntPtr.Zero;
+        private uint? _thread;
+        private int _emptyPasses;
+
+        internal void Keep()
+        {
+            IntPtr foreground = NativeForeground.GetForegroundWindow();
+            if (foreground == IntPtr.Zero)
+            {
+                _emptyPasses++;
+                TakeTheFront(window);
+                return;
+            }
+
+            uint thread = NativeForeground.GetWindowThreadProcessId(foreground, out uint owner);
+            _thread ??= NativeForeground.GetWindowThreadProcessId(window.Properties.NativeWindowHandle.Value, out _);
+            if (thread == _thread)
+            {
+                _lostTo = IntPtr.Zero;
+                return;
+            }
+
+            if (foreground != _lostTo)
+            {
+                _lostTo = foreground;
+                bool slates = owner == (uint)processId;
+                _losses.Add($"at {(int)_since.Elapsed.TotalMilliseconds} ms, {DescribeWindow(foreground)}{(slates ? ", a window Slate opened, left there" : "")}");
+                if (!slates)
+                {
+                    TakeTheFront(window);
+                }
+            }
+        }
+
+        internal string Losses() =>
+            (_losses.Count == 0
+                ? "No other window took the front"
+                : $"Another window took the front {_losses.Count} time(s), and the front was taken back once for each but Slate's own: "
+                    + string.Join("; ", _losses))
+            + (_emptyPasses == 0
+                ? "."
+                : $"; no window held the front at {_emptyPasses} pass(es), as on a locked desktop, and the front was taken for Slate's window at each.");
     }
 
     /// <summary>Open a canvas by selecting its row in the files tree —

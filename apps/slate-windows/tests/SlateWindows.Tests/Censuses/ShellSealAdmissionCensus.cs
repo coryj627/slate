@@ -612,6 +612,8 @@ public sealed class ShellSealAdmissionCensus
     [InlineData("transition-focus-api", "        held.Detach();\n        FocusManager.SetFocusedElement(held.Target()!, null);")]
     [InlineData("hwnd-hook-reads-keys", "        if (message == WmEnable)\n        {\n            Recompute();\n        }\n\n        if (message == 0x0100)\n        {\n            Recompute();\n        }")]
     [InlineData("hwnd-hook-second", "class Other { void M(HwndSource source) { source.AddHook(Hook); } }")]
+    // #2021: the announcement dispatcher's hook reads WM_ACTIVATEAPP and nothing else.
+    [InlineData("hwnd-hook-activations-reads-keys", "        if (message == WmActivateApp)\n        {\n            ActivateApp(wParam != IntPtr.Zero);\n        }\n\n        if (message == 0x0100)\n        {\n            ActivateApp(true);\n        }")]
     [InlineData("input-override-key", "partial class MainWindow { protected override void OnPreviewKeyDown(KeyEventArgs e) { } }")]
     [InlineData("input-override-pointer", "partial class MainWindow { protected override void OnPreviewMouseDown(MouseButtonEventArgs e) { } }")]
     // CB-38: a drag's arguments are no input arguments, so a drop route and a
@@ -687,6 +689,9 @@ public sealed class ShellSealAdmissionCensus
                 ? new Unit(unit.Name, Parse(PlantedText(MonitorFile, "        if (message == WmEnable)\n        {\n            Recompute();\n        }", source)))
                 : unit)),
             "hwnd-hook-second" => HwndHookOffenders(ShellUnits().Append(new Unit("Other.cs", Parse(source)))),
+            "hwnd-hook-activations-reads-keys" => HwndHookOffenders(ShellUnits().Select(unit => unit.Name == DispatcherFile
+                ? new Unit(unit.Name, Parse(PlantedText(DispatcherFile, "        if (message == WmActivateApp)\n        {\n            ActivateApp(wParam != IntPtr.Zero);\n        }", source)))
+                : unit)),
             "input-override-key" or "input-override-pointer" or "input-override-drop" or "input-override-aliased-drop" or "input-override-aliased-touch" =>
                 PlantedOnly(WithPlanted(source), static (planted, trees) => InputOverrideOffenders(planted, trees)),
             "owned-window-route-missing" => OwnedWindowOffenders(PlantInto(OwnedWindowGuardFile, source, string.Empty)),
@@ -1145,12 +1150,15 @@ public sealed class ShellSealAdmissionCensus
     }
 
     /// <summary>WB-15 (#1313): a raw HWND hook sees every window message
-    /// ahead of WPF's input routes. The shell has two: the modal-loop
-    /// monitor's, which reads WM_ENABLE and nothing else, and since DS-12
+    /// ahead of WPF's input routes. The shell has three: the modal-loop
+    /// monitor's, which reads WM_ENABLE and nothing else; since DS-12
     /// (#1813) the title bar's, which reads non-client mouse messages and
-    /// nothing else, for Snap Layouts over maximize. A native caption's
-    /// clicks never reached the seal either. The name is older than the
-    /// second hook; WB-15's verification recipe lists it.</summary>
+    /// nothing else, for Snap Layouts over maximize (a native caption's
+    /// clicks never reached the seal either); and since #2021 the
+    /// announcement dispatcher's, which reads WM_ACTIVATEAPP and nothing
+    /// else, handles none, and only marks when its window's thread gains
+    /// activation or loses it. The name is older than the second and third
+    /// hooks; WB-15's verification recipe lists it.</summary>
     [Fact]
     public void TheOnlyHwndHookIsTheModalLoopMonitorsAndItReadsWmEnableOnly()
     {
@@ -2979,8 +2987,16 @@ public sealed class ShellSealAdmissionCensus
 
     private const string MonitorHookBody = "{if(message==WmEnable){Recompute();}returnIntPtr.Zero;}";
 
-    /// <summary>Every <c>AddHook</c> in the shell — exactly the monitor's
-    /// one, its <c>Hook</c> pinned whole.</summary>
+    /// <summary>#2021: the announcement dispatcher, whose HWND hook reads WM_ACTIVATEAPP to learn
+    /// that activation came to its window's thread or left it.</summary>
+    private const string DispatcherFile = "AccessibilityNotificationDispatcher.cs";
+
+    private const string ActivateAppHookBody =
+        "{if(message==WmActivateApp){ActivateApp(wParam!=IntPtr.Zero);}returnIntPtr.Zero;}";
+
+    /// <summary>Every <c>AddHook</c> in the shell: exactly the monitor's,
+    /// its <c>Hook</c> pinned whole, the title bar's, and the announcement
+    /// dispatcher's, its <c>ActivateAppHook</c> pinned whole (#2021).</summary>
     private static List<string> HwndHookOffenders(IEnumerable<Unit> shell)
     {
         var offenders = new List<string>();
@@ -3001,7 +3017,8 @@ public sealed class ShellSealAdmissionCensus
                 string arguments = CSharpSource.Normalize(hook.ArgumentList);
                 bool monitors = unit.Name == MonitorFile && method == "Attach" && arguments == "(Hook)";
                 bool titleBars = unit.Name == TitleBarFile && method == "AttachTitleBarHook" && arguments == "(TitleBarHook)";
-                if (!monitors && !titleBars)
+                bool activations = unit.Name == DispatcherFile && method == "HookActivateApp" && arguments == "(ActivateAppHook)";
+                if (!monitors && !titleBars && !activations)
                 {
                     offenders.Add($"{unit.Name}:{Line(hook)} adds an HWND hook — it sees every message ahead of the window's routes");
                 }
@@ -3051,11 +3068,23 @@ public sealed class ShellSealAdmissionCensus
                     }
                 }
             }
+
+            if (unit.Name == DispatcherFile)
+            {
+                MethodDeclarationSyntax[] declared = unit.Root.DescendantNodes()
+                    .OfType<MethodDeclarationSyntax>()
+                    .Where(method => method.Identifier.ValueText == "ActivateAppHook")
+                    .ToArray();
+                if (declared is not [{ Body: { } body }] || CSharpSource.Normalize(body) != ActivateAppHookBody)
+                {
+                    offenders.Add($"{unit.Name}: the announcement dispatcher's hook is not exactly its WM_ACTIVATEAPP read");
+                }
+            }
         }
 
-        if (hooks != 2)
+        if (hooks != 3)
         {
-            offenders.Add($"the shell adds {hooks} HWND hook(s); it adds exactly the modal-loop monitor's and the title bar's");
+            offenders.Add($"the shell adds {hooks} HWND hook(s); it adds exactly the modal-loop monitor's, the title bar's and the announcement dispatcher's");
         }
 
         return offenders;
