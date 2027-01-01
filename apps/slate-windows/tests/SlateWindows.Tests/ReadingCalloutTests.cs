@@ -1389,17 +1389,17 @@ public sealed class ReadingCalloutTests
         });
     }
 
-    /// <summary>Plan 47 CB-46 46-73: the text to spare is counted again each
-    /// time an old callout is taken. As above, the reader folds "Note Red"
-    /// and "Note Green", and "Note Blue" and "Note Red" hold the same text.
-    /// In one visit the author replaces the three with "Note Yellow" and
-    /// "Note Pink", each as close to all three old titles, and "Attic",
-    /// close to none, with the shared text. "Note Yellow" takes "Note Blue",
-    /// which leaves one old callout with the shared text, only enough for
-    /// "Attic"; so "Note Pink" takes "Note Green" and its fold, and "Attic"
-    /// takes "Note Red" and its fold. A count made once, before any old
-    /// callout is taken, would give "Note Pink" "Note Red" and leave "Attic"
-    /// none.</summary>
+    /// <summary>Plan 47 CB-46 46-73: of two callouts as close to every old
+    /// title, the second still leaves the old callout with the shared text
+    /// that a callout close to none needs. As above, the reader folds "Note
+    /// Red" and "Note Green", and "Note Blue" and "Note Red" hold the same
+    /// text. In one visit the author replaces the three with "Note Yellow"
+    /// and "Note Pink", each as close to all three old titles, and "Attic",
+    /// close to none, with the shared text. All three have a pair only when
+    /// one of the first two takes "Note Green": "Note Yellow", the first,
+    /// takes the earliest, "Note Blue"; "Note Pink" takes "Note Green" and
+    /// its fold; and "Attic" takes "Note Red" and its fold. Had "Note Pink"
+    /// taken "Note Red", "Attic" would have none.</summary>
     [Fact]
     public void TheTextToSpareIsCountedAgainAsEachOldCalloutIsTaken()
     {
@@ -1432,10 +1432,10 @@ public sealed class ReadingCalloutTests
     /// <summary>Plan 47 CB-46 46-73: an equal text never takes a fold from a
     /// close title. The reader folds Bravo; in one visit to the editor the
     /// author retitles it "Bravo, revised" and edits its text, and adds Zulu
-    /// with Bravo's old text. Zulu's title is close to none and it needs
-    /// Bravo's text, so the close pair is not taken first, but it is still
-    /// taken before any callout pairs by its text: "Bravo, revised" keeps the
-    /// fold and Zulu opens at its marker.</summary>
+    /// with Bravo's old text. Zulu's title is close to none, so its pair with
+    /// Bravo ranks below every close pair: "Bravo, revised" keeps the fold
+    /// and Zulu opens at its marker, though Zulu could have taken Bravo by
+    /// its text.</summary>
     [Fact]
     public void ACloseTitleKeepsTheFoldOverACalloutThatHoldsTheOldText()
     {
