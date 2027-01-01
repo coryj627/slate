@@ -63,8 +63,8 @@ jobs:
     # label, spelled as windows-ci-pilot.yml spells it, with no profile and
     # no cache volume, which these tests do not use.
     runs-on: nscloud-windows-2022-amd64-4x8
-    # About three times the run, estimated at three minutes: no run of it
-    # has been measured yet.
+    # The lane's first run took 24 seconds; the rest is room for a slow
+    # machine or a slow download.
     timeout-minutes: 10
     permissions:
       contents: read
@@ -87,8 +87,8 @@ jobs:
           $PSVersionTable.PSVersion.ToString()
 
       # First it prints the account the job runs as, with its SID, whether
-      # it is elevated and its session: nothing in the repository records
-      # them for this label. A filter that matches nothing passes
+      # it is elevated and its session. On the lane's first run that was
+      # SYSTEM, elevated, in session 0. A filter that matches nothing passes
       # Invoke-Pester, and a Describe that skips reports its tests as
       # skipped, not failed. So the step fails unless every test the two
       # Describes declare ran and passed: a renamed or skipped Describe
