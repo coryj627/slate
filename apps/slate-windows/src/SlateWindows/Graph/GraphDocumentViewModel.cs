@@ -495,9 +495,16 @@ internal sealed class GraphDocumentViewModel : PanelWorkScheduler
     internal Action<string>? CreateNoteFromSurface { get; set; }
 
     /// <summary>Host admission for Create note (0bD-8): a reason means
-    /// disabled; null means admitted. Windows has no structural gate
-    /// today, so the default admits.</summary>
+    /// disabled; null means admitted. The workspace wires it to the
+    /// lifecycle's structural-change reason (plan 47 CB-46, #2190); a bare
+    /// document admits. It sets the row's state and reason; a press on a
+    /// row shown before the change is the workspace's to refuse.</summary>
     internal Func<string?>? CreateAdmissionReason { get; set; }
+
+    /// <summary>Plan 47 CB-46: the admission changed (a structural change
+    /// started or ended); the table refreshes its realized cells' hints in
+    /// place.</summary>
+    internal void NotifyCreateAdmissionChanged() => OnPropertyChanged(nameof(CreateAdmissionReason));
 
     /// <summary>W6-2 PR E (Term I2): the header toggle's route into the
     /// workspace's ToggleGraphInspector and the shown state it binds — wired
@@ -1364,6 +1371,16 @@ internal sealed class GraphDocumentViewModel : PanelWorkScheduler
         };
     }
 
+    /// <summary>Plan 47 CB-46 (#2190): a press's admission for a topology
+    /// entry. A ghost's Create note is taken whenever the create seam is
+    /// wired, even while the row reads off, so a press on a node or a menu
+    /// shown before a structural change reaches the workspace's create,
+    /// which says why; every other action is <see cref="IsDiagramActionEnabled"/>.</summary>
+    private bool IsDiagramPressAdmitted(GraphRowAction action, GraphTopologyNode node) =>
+        action == GraphRowAction.CreateNote
+            ? node.Kind == GraphNodeKind.Ghost && CreateNoteFromSurface is not null
+            : IsDiagramActionEnabled(action, node);
+
     /// <summary>Term N5: the actions are the table's, through the document —
     /// the same admission as <see cref="Execute"/> (live, the node current,
     /// the action in core's vector for its kind and enabled) and the same
@@ -1371,7 +1388,7 @@ internal sealed class GraphDocumentViewModel : PanelWorkScheduler
     internal bool ExecuteFromDiagram(GraphRowAction action, GraphTopologyNode node)
     {
         ArgumentNullException.ThrowIfNull(node);
-        if (_retired || !IsNodeCurrent(node) || !ActionAppliesTo(action, node.Kind) || !IsDiagramActionEnabled(action, node))
+        if (_retired || !IsNodeCurrent(node) || !ActionAppliesTo(action, node.Kind) || !IsDiagramPressAdmitted(action, node))
         {
             return false;
         }
@@ -2121,6 +2138,16 @@ internal sealed class GraphDocumentViewModel : PanelWorkScheduler
     public string? ActionDisabledReason(GraphRowAction action) =>
         action == GraphRowAction.CreateNote ? CreateAdmissionReason?.Invoke() : null;
 
+    /// <summary>Plan 47 CB-46 (#2190): a press's admission. Create note is
+    /// taken whenever the create seam is wired, even while the row reads
+    /// off, so Enter on a ghost or a menu item built before a structural
+    /// change reaches the workspace's create, which says why; every other
+    /// action is <see cref="IsActionEnabled"/>.</summary>
+    private bool IsPressAdmitted(GraphRowAction action, GraphTableRow row) =>
+        action == GraphRowAction.CreateNote
+            ? CreateNoteFromSurface is not null
+            : IsActionEnabled(action, row);
+
     /// <summary>W6-2 PR B2 (B2-3, IGJ-7, IGK-9): a row acts only while it is
     /// the SAME object in the current publication's rows — a cached menu
     /// item over a row a republish dropped (a name or kind overlay keeps the
@@ -2136,7 +2163,7 @@ internal sealed class GraphDocumentViewModel : PanelWorkScheduler
     public void Execute(GraphRowAction action, GraphTableRow row)
     {
         ArgumentNullException.ThrowIfNull(row);
-        if (_retired || !IsRowCurrent(row) || !IsActionEnabled(action, row))
+        if (_retired || !IsRowCurrent(row) || !IsPressAdmitted(action, row))
         {
             return;
         }

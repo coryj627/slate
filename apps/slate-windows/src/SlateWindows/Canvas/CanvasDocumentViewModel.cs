@@ -4263,6 +4263,15 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
             Speak(new CanvasA11yEvent.CanvasBlocked(new CanvasBlockedReason.NotePathMustEndInMd()));
             return null;
         }
+        // Plan 47 CB-46 (#2190; the owner's answer of 2026-12-25, "Say wait"):
+        // a submit during a structural change says why, after the .md rule so
+        // the name is never empty, and takes no intent. It speaks the file name
+        // only, never a folder or a full path. The prompt stays open.
+        if (creator.StructuralChangeBusyReason is { } busy)
+        {
+            SpeakNoteCreateFailed(System.IO.Path.GetFileName(cleanPath), busy);
+            return null;
+        }
         // Plan 47 CB-39: the convert is a gesture that names no row. Its intent
         // number is taken here, on the dispatcher, past the verb's own checks
         // and before the funnel runs; the gate's work never takes one. A

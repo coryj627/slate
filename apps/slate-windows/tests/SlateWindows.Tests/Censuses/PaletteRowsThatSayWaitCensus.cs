@@ -58,9 +58,9 @@ public sealed class PaletteRowsThatSayWaitCensus
     [
         (ChordTable.Ids.ShowHistoryPanel, "History's Restore As and Recover As, refused in the row"),
         (ChordTable.Ids.BasesEditViewFilters, "the builder's Save As Base and Save to View, refused in the sheet, and its saved query saves"),
-        (ChordTable.Ids.GraphOpenTab, "the graph's create, 46-51b part 3"),
-        (ChordTable.Ids.GraphShowConnections, "the graph's create, 46-51b part 3"),
-        (ChordTable.Ids.CanvasConvertToNote, "the canvas convert, 46-51b part 3"),
+        (ChordTable.Ids.GraphOpenTab, "the graph's Create note, off with the reason and refused at the workspace's create"),
+        (ChordTable.Ids.GraphShowConnections, "the Connections leaf's Create note, off with the reason and refused at the workspace's create"),
+        (ChordTable.Ids.CanvasConvertToNote, "the prompt's Create, refused in the canvas's convert before its intent"),
     ];
 
     /// <summary>The commands that create, move, rename or delete no file.

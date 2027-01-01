@@ -62,4 +62,8 @@ internal sealed partial class FilesSidebarViewModel : ICanvasNoteCreator
             ReportResult(caveat);
         }
     }
+
+    /// <summary>Plan 47 CB-46 (#2190): the canvas's convert asks the
+    /// sidebar's change gate.</summary>
+    string? ICanvasNoteCreator.StructuralChangeBusyReason => StructuralChangeBusyReason;
 }

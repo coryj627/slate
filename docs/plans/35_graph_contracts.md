@@ -2342,6 +2342,7 @@ refutation stands on the thread, the hardening is the discharge.
   run NOW (a structural mutation in flight) is session state the host
   owns; core answers kind eligibility only (0b-9), and each site keeps
   its shipped rendering of unavailability.
+  **Amended by the owner on 2026-12-25 (plan 47 CB-46, #2190), "Say wait":** the seam is filled. While a structural change runs, each site shows Create note as this row already says, with the change's busy sentence as the reason; on Windows the Diagram's node menu lists it too, and each row menu (the table's, the Diagram's and the Connections leaf's) shows it off with that reason as its help text and tooltip. A press that reaches it anyway (Enter or Invoke on a ghost, or a menu item built before the change) says "Couldn't create note: Wait for the current file operation to finish." and starts no create. Pinned by `AGraphCreateRowDuringAChangeIsOffWithTheBusyReason`, `AGraphCreatePressedDuringAChangeStartsNoWorkAndSaysWhy` (its three menu rows read each menu's help text and tooltip), `AGraphTableOpenBeforeAChangeShowsTheBusyReasonAndDropsItAfter`, `ConnectionsRowsOpenBeforeAChangeShowTheBusyHintAndDropItAfter` and `AGhostWithoutCreateAdmissionShowsTheReasonAndInvokeHandsThePressToTheWorkspace`, the fact D-12 and TGD-4 name as AGhostWithoutCreateAdmissionShowsTheReasonAndInvokeDoesNothing.
 - **0bD-9 — Group matching is label-only.** p2_spec §P2-4 says "the same
   matcher as the table filter" and, in the same sentence, that the table
   filter is a label substring; the shipped mac matches labels for both,
@@ -2904,6 +2905,8 @@ and NOTHING else (`w6_2_graph_spec.md:30`). The 0b artifact's `table`
 section carries sixteen entries — the `all` query under eight columns ×
 two directions, every column but Modified — of twelve rows each keyed
 by `stable_key`, and no summary text (`parity_golden/graph_queries.json`).
+
+**Amended by the owner on 2026-12-25 (plan 47 CB-46, #2190), "Say wait":** the structural-mutation gate the paragraph above says Windows does not have (where it says StructuralMutationBusyReason is declared and never emitted) is in place, and that reason is said while a change runs; 0bD-8 carries the amendment.
 
 ### Design pass (protocol rule 4, reached through rule 5 twice) — subsystem L, the graph tab's liveness, modelled as a rule
 
@@ -3605,6 +3608,8 @@ ghost path is activated by the open and the graph stays live, and
 with the message and open nothing; `Unavailable` announces nothing; a
 vault close during the create lands nothing; Show connections is
 present and disabled, and setting its seam enables it.
+
+**Amended by the owner on 2026-12-25 (plan 47 CB-46, #2190), "Say wait":** the structural-mutation gate A-8 says Windows does not have is in place, and the seam's reason is the change's busy sentence; 0bD-8 carries the amendment.
 
 **A-9 — Activation is Open; modified activation is Open in New Tab; a
 ghost's activation is Create note; the open seam carries its
