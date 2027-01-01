@@ -20,6 +20,25 @@
 //! view tag activation opens the overlay with an empty query and
 //! expects the tag's files listed, not nothing.
 //!
+//! ## Plain text and tags (#2026)
+//!
+//! A query FTS5 reads runs as FTS5 reads it. A query it refuses is read
+//! once more as plain text, as the owner put it (2026-12-24 and
+//! 2026-12-28): each word goes to FTS5 in double quotes, so `don't`
+//! searches the words FTS5 makes of it, and a word with no letter or digit
+//! drops out. `AND`, `OR`, `NOT`, a quoted phrase and a trailing `*` keep
+//! their meaning. A `#tag` outside quotes, a trailing `,.;:!?` left off, is
+//! the Tag scope's predicate (the tag or a tag under it), joined with AND.
+//! A tag alone lists its notes as the Tag scope's empty search does: path
+//! order, no snippet, score `0.0`.
+//!
+//! The search is refused with core's sentence, never read as something
+//! else, where the second reading would have to know FTS5's own groups: a
+//! `NEAR` group, brackets beside an operator, an operator right before a
+//! `^` or a `{`, and a tag where taking it out would change what an operator
+//! joins. So is a query with more than 32
+//! tags, and one FTS5 refuses twice. See `read_as_plain_text`.
+//!
 //! ## Line numbers — deferred to the UI
 //!
 //! `QueryHit` deliberately does NOT carry a `line_number`. The
@@ -141,17 +160,36 @@ pub fn full_text_search(
     // than returning nothing. Vault / Folder keep the empty → empty
     // contract (handled below). This branch runs before the shared
     // empty-query short-circuit so an empty tag query is NOT swallowed.
-    if let SearchScope::Tag(tag) = scope {
-        return tag_scoped_search(conn, trimmed, tag, cancel);
-    }
-
-    if trimmed.is_empty() {
+    let answer = if let SearchScope::Tag(tag) = scope {
+        tag_scoped_search(conn, trimmed, tag, cancel)
+    } else if trimmed.is_empty() {
         return Ok(QueryResultSet {
             rows: Vec::new(),
             summary: summary_for(0),
         });
-    }
+    } else {
+        fts_search(conn, trimmed, scope, cancel)
+    };
 
+    // A query FTS5 refuses is read again as plain text (#2026, the module
+    // docs). A tag whose meaning the reading would change keeps the
+    // refusal.
+    match answer {
+        Err(refusal @ VaultError::InvalidQuery { .. }) => match read_as_plain_text(trimmed) {
+            Some(reading) => plain_text_search(conn, &reading, scope, cancel),
+            None => Err(refusal),
+        },
+        answer => answer,
+    }
+}
+
+/// The Vault or Folder scope's search for a query as FTS5 reads it.
+fn fts_search(
+    conn: &Connection,
+    trimmed: &str,
+    scope: &SearchScope,
+    cancel: &CancelToken,
+) -> Result<QueryResultSet, VaultError> {
     // Two flavours of SQL: with and without a folder filter. We
     // can't use `?N IS NULL OR …` for the path-prefix branch
     // because SQLite's LIKE optimizer drops the index when the
@@ -379,6 +417,385 @@ fn tag_scoped_list_all(
     Ok(QueryResultSet { rows, summary })
 }
 
+/// A refused query read as the owner put it (#2026): the FTS5 expression
+/// for its words and operators, and the tags a note must carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlainReading {
+    /// `None` when the query holds no word and no operator.
+    expression: Option<String>,
+    /// Each `#tag`, normalized as the index stores it.
+    tags: Vec<String>,
+}
+
+/// A piece of the typed query, as FTS5's parser splits it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Piece<'q> {
+    /// Text up to whitespace or a quote.
+    Word(&'q str),
+    /// A quoted phrase, with a `*` right after it; or a quote nothing
+    /// closes, with the rest of the query.
+    Phrase(&'q str),
+}
+
+/// One part of a reading, in the query's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    /// FTS5 text: a word in double quotes, a phrase as typed, or an
+    /// unclosed quote and the rest of the query.
+    Text(String),
+    /// `AND`, `OR` or `NOT`.
+    Operator(&'static str),
+    /// A tag, normalized.
+    Tag(String),
+}
+
+/// The most tags one query may hold. Each is a predicate of its own in the
+/// search's SQL, so a query with more is refused, as FTS5 refuses a query
+/// past its depth.
+const MAX_QUERY_TAGS: usize = 32;
+
+/// The whitespace FTS5's query parser skips: space, tab, line feed and
+/// carriage return.
+fn is_fts5_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+/// The typed query's pieces.
+fn pieces(query: &str) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    let mut rest = query.trim_start_matches(is_fts5_space);
+    while !rest.is_empty() {
+        let len = if rest.starts_with('"') {
+            let len = phrase_len(rest).unwrap_or(rest.len());
+            pieces.push(Piece::Phrase(&rest[..len]));
+            len
+        } else {
+            let len = rest
+                .find(|c: char| is_fts5_space(c) || c == '"')
+                .unwrap_or(rest.len());
+            pieces.push(Piece::Word(&rest[..len]));
+            len
+        };
+        rest = rest[len..].trim_start_matches(is_fts5_space);
+    }
+    pieces
+}
+
+/// The length of the phrase `text` opens with its quote, to its closing
+/// quote and a `*` right after it, or `None` when no quote closes it. Two
+/// quotes together are one quote inside the phrase, as FTS5 reads them.
+fn phrase_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut index = 1;
+    while index < bytes.len() {
+        if bytes[index] == b'"' {
+            if bytes.get(index + 1) == Some(&b'"') {
+                index += 2;
+                continue;
+            }
+            let end = index + 1;
+            return Some(if bytes.get(end) == Some(&b'*') {
+                end + 1
+            } else {
+                end
+            });
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The tag a word names: `#`, a letter, then letters, digits, `_`, `-` and
+/// `/`, with brackets on either side and a trailing `,.;:!?` left off, as a
+/// note's inline tag ends at the first character a tag cannot hold.
+/// Normalized as the index stores it (`tags_db::normalize_tag`).
+fn tag_of(word: &str) -> Option<String> {
+    let name = word
+        .trim_start_matches(['(', ')'])
+        .strip_prefix('#')?
+        .trim_end_matches(['(', ')', ',', '.', ';', ':', '!', '?']);
+    if !name.chars().next().is_some_and(char::is_alphabetic)
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+    {
+        return None;
+    }
+    crate::tags_db::normalize_tag(name)
+}
+
+/// `AND`, `OR` or `NOT`, when `text` is one.
+fn operator_of(text: &str) -> Option<&'static str> {
+    ["AND", "OR", "NOT"].into_iter().find(|op| *op == text)
+}
+
+/// Whether the query holds what only FTS5 reads: a NEAR group, brackets
+/// beside an operator, or an operator right before a `^` or a `{`. An
+/// operator is one only where FTS5 could read it as one, as in `OR(` and
+/// `OR^`; in `#OR`, `AND/OR` and `ROCK-AND-ROLL` it is part of a word.
+fn needs_fts5(pieces: &[Piece<'_>]) -> bool {
+    let mut brackets = false;
+    let mut operators = false;
+    // `NEAR` ends the piece before, so a `(` opens its group.
+    let mut near = false;
+    for piece in pieces {
+        let Piece::Word(word) = piece else {
+            near = false;
+            continue;
+        };
+        if near && word.starts_with('(') {
+            return true;
+        }
+        for text in word.split_inclusive(ends_an_operator) {
+            if text == "NEAR(" {
+                return true;
+            }
+            brackets |= text.ends_with(['(', ')']);
+            if operator_of(text.trim_end_matches(ends_an_operator)).is_some() {
+                if text.ends_with(['^', '{']) {
+                    return true;
+                }
+                operators = true;
+            }
+        }
+        near = word.rsplit(ends_an_operator).next() == Some("NEAR");
+    }
+    brackets && operators
+}
+
+/// Whether FTS5 reads an operator or `NEAR` right beside `c`, with no space
+/// between.
+fn ends_an_operator(c: char) -> bool {
+    matches!(c, '(' | ')' | '{' | '}' | '^' | '*' | ':')
+}
+
+/// The query's parts. Each word is plain text in double quotes, where FTS5
+/// makes its words of what is inside; one with no letter or digit has no
+/// word to search. A `*` after a word or a phrase is its prefix star, past
+/// closing brackets and a space too, as FTS5 reads one; any other `*` is
+/// plain text, as in `**bold**`.
+fn parts_of(pieces: &[Piece<'_>]) -> Vec<Part> {
+    let mut parts = Vec::new();
+    // Only closing brackets stand between the last part and this piece.
+    let mut touches = false;
+    for piece in pieces {
+        let word = match piece {
+            Piece::Word(word) => *word,
+            Piece::Phrase(phrase) => {
+                parts.push(Part::Text((*phrase).to_owned()));
+                touches = true;
+                continue;
+            }
+        };
+        let end = word
+            .char_indices()
+            .rfind(|(_, c)| c.is_alphanumeric())
+            .map_or(0, |(index, c)| index + c.len_utf8());
+        let (body, tail) = word.split_at(end);
+        if body.is_empty() {
+            if word.trim_matches(')') == "*"
+                && touches
+                && let Some(Part::Text(text)) = parts.last_mut()
+                && text.ends_with('"')
+            {
+                text.push('*');
+            }
+            touches &= word.chars().all(|c| c == ')');
+            continue;
+        }
+        touches = true;
+        let star = tail
+            .trim_end_matches(')')
+            .strip_suffix('*')
+            .is_some_and(|before| !before.ends_with(['*', '(']));
+        parts.push(if let Some(operator) = operator_of(word) {
+            Part::Operator(operator)
+        } else if star {
+            Part::Text(format!("\"{body}\"*"))
+        } else if let Some(tag) = tag_of(word) {
+            Part::Tag(tag)
+        } else {
+            Part::Text(format!("\"{word}\""))
+        });
+    }
+    parts
+}
+
+/// Whether the nearest part of `parts` that is not a tag is an operator:
+/// the last one when `back`, else the first.
+fn next_is_operator(parts: &[Part], back: bool) -> bool {
+    let mut others = parts.iter().filter(|part| !matches!(part, Part::Tag(_)));
+    let next = if back {
+        others.next_back()
+    } else {
+        others.next()
+    };
+    matches!(next, Some(Part::Operator(_)))
+}
+
+/// Read a query FTS5 refused as the owner put it (#2026, the module docs):
+/// the FTS5 expression for its words and operators, and its tags. `None`
+/// keeps the refusal: what only FTS5 reads, a tag where taking it out
+/// would change what an operator joins (beside an operator, in a query with
+/// an `OR`, or after a `NOT`: FTS5's implicit AND binds tighter than both),
+/// and more than [`MAX_QUERY_TAGS`] tags.
+fn read_as_plain_text(query: &str) -> Option<PlainReading> {
+    let pieces = pieces(query);
+    if needs_fts5(&pieces) {
+        return None;
+    }
+    let parts = parts_of(&pieces);
+    let is_tag = |part: &Part| matches!(part, Part::Tag(_));
+    if parts.iter().filter(|part| is_tag(part)).count() > MAX_QUERY_TAGS {
+        return None;
+    }
+    let or = parts.contains(&Part::Operator("OR"));
+    let not = parts.iter().position(|part| *part == Part::Operator("NOT"));
+    for (index, _) in parts.iter().enumerate().filter(|(_, part)| is_tag(part)) {
+        if or
+            || not.is_some_and(|not| not < index)
+            || next_is_operator(&parts[..index], true)
+            || next_is_operator(&parts[index + 1..], false)
+        {
+            return None;
+        }
+    }
+    let mut expression = Vec::new();
+    let mut tags: Vec<String> = Vec::new();
+    for part in parts {
+        match part {
+            Part::Tag(tag) => {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+            Part::Text(text) => expression.push(text),
+            Part::Operator(operator) => expression.push(operator.to_owned()),
+        }
+    }
+    Some(PlainReading {
+        expression: (!expression.is_empty()).then(|| expression.join(" ")),
+        tags,
+    })
+}
+
+/// The search for a refused query's plain reading: its expression, if
+/// any, through FTS5, and each tag, the Folder scope's prefix and the Tag
+/// scope's tag as predicates beside it. Rows come by BM25 score with
+/// snippets; with no expression, by path with no snippet and score `0.0`,
+/// as the Tag scope's empty search gives them. A reading with no word and
+/// no tag finds nothing.
+fn plain_text_search(
+    conn: &Connection,
+    reading: &PlainReading,
+    scope: &SearchScope,
+    cancel: &CancelToken,
+) -> Result<QueryResultSet, VaultError> {
+    if cancel.is_cancelled() {
+        return Err(VaultError::Cancelled);
+    }
+    let nothing = || QueryResultSet {
+        rows: Vec::new(),
+        summary: summary_for(0),
+    };
+    if reading.expression.is_none() && reading.tags.is_empty() {
+        return Ok(nothing());
+    }
+    let mut tags = reading.tags.clone();
+    let mut folder_prefix = None;
+    match scope {
+        SearchScope::Vault => {}
+        SearchScope::Folder(folder) => {
+            let mut prefix = escape_like(folder.trim_matches('/'));
+            prefix.push_str("/%");
+            folder_prefix = Some(prefix);
+        }
+        SearchScope::Tag(tag) => match crate::tags_db::normalize_tag(tag) {
+            Some(tag_norm) => {
+                if !tags.contains(&tag_norm) {
+                    tags.push(tag_norm);
+                }
+            }
+            None => return Ok(nothing()),
+        },
+        // `full_text_search` answers the File scope before any search.
+        SearchScope::File(_) => unreachable!(),
+    }
+
+    let mut params: Vec<String> = Vec::new();
+    let mut sql = if let Some(expression) = &reading.expression {
+        params.extend([
+            expression.clone(),
+            SNIPPET_HIT_START.to_owned(),
+            SNIPPET_HIT_END.to_owned(),
+        ]);
+        String::from(
+            "SELECT files.path,
+                    snippet(files_fts, 0, ?2, ?3, '…', 12) AS sn,
+                    bm25(files_fts) AS score
+             FROM files_fts
+             JOIN files ON files.id = files_fts.rowid
+             WHERE files_fts MATCH ?1",
+        )
+    } else {
+        String::from(
+            "SELECT files.path, '' AS sn, 0.0 AS score
+             FROM files
+             WHERE files.is_markdown = 1",
+        )
+    };
+    if let Some(prefix) = folder_prefix {
+        params.push(prefix);
+        sql.push_str(&format!(
+            "\n               AND files.path LIKE ?{} ESCAPE '\\'",
+            params.len()
+        ));
+    }
+    for tag in tags {
+        let mut child = escape_like(&tag);
+        child.push_str("/%");
+        params.push(tag);
+        params.push(child);
+        let exact = params.len() - 1;
+        sql.push_str(&format!(
+            "\n               AND EXISTS (
+                   SELECT 1 FROM file_tags t
+                   WHERE t.file_id = files.id
+                     AND (t.tag_norm = ?{exact} OR t.tag_norm LIKE ?{} ESCAPE '\\')
+               )",
+            exact + 1
+        ));
+    }
+    sql.push_str(if reading.expression.is_some() {
+        "\n             ORDER BY score ASC"
+    } else {
+        "\n             ORDER BY files.path"
+    });
+
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut cursor = stmt
+        .query(rusqlite::params_from_iter(params.iter()))
+        .map_err(map_fts5_error)?;
+    let mut rows = Vec::new();
+    loop {
+        let row = match cursor.next() {
+            Ok(Some(r)) => r,
+            Ok(None) => break,
+            Err(err) => return Err(map_fts5_error(err)),
+        };
+        if cancel.is_cancelled() {
+            return Err(VaultError::Cancelled);
+        }
+        rows.push(QueryHit {
+            path: row.get(0)?,
+            snippet: row.get(1)?,
+            score: row.get(2)?,
+        });
+    }
+    let summary = summary_for(rows.len());
+    Ok(QueryResultSet { rows, summary })
+}
+
 /// SQLite's own texts for a query FTS5 refuses: the ones its query
 /// parser raises (`sqlite3Fts5ParseError` in the bundled `sqlite3.c`) and
 /// its cursor's special-query check. FTS5's corruption texts also begin
@@ -529,5 +946,133 @@ mod tests {
                 "{damage} (code {code}): expected Db, got {error:?}"
             );
         }
+    }
+
+    fn plain(query: &str) -> Option<(Option<String>, Vec<String>)> {
+        read_as_plain_text(query).map(|reading| (reading.expression, reading.tags))
+    }
+
+    fn words_only(expression: &str) -> Option<(Option<String>, Vec<String>)> {
+        Some((Some(expression.to_owned()), Vec::new()))
+    }
+
+    fn tags_only(tags: &[&str]) -> Option<(Option<String>, Vec<String>)> {
+        Some((None, tags.iter().map(|tag| (*tag).to_owned()).collect()))
+    }
+
+    /// Each word goes to FTS5 in double quotes; an operator, a quoted phrase
+    /// and a trailing `*` keep their meaning; a word with no letter or digit
+    /// drops out.
+    #[test]
+    fn a_refused_query_is_read_as_plain_text_with_its_operators() {
+        for (query, expression) in [
+            ("don't", "\"don't\""),
+            ("well-known AND node.js", "\"well-known\" AND \"node.js\""),
+            ("a b OR c-d", "\"a\" \"b\" OR \"c-d\""),
+            ("\"well known\" node.js", "\"well known\" \"node.js\""),
+            ("foo ()", "\"foo\""),
+            // Brackets with no operator beside them are plain text.
+            ("budget (draft)", "\"budget\" \"(draft)\""),
+            ("f(x)", "\"f(x)\""),
+            ("(see above", "\"(see\" \"above\""),
+            // A prefix star, and stars that are plain text.
+            ("well-kno*", "\"well-kno\"*"),
+            ("e.g.*", "\"e.g\"*"),
+            ("(well-kno)*", "\"(well-kno\"*"),
+            ("(\"well-kno\") *", "\"well-kno\"*"),
+            ("**bold**", "\"**bold**\""),
+            // A star against AND, OR or NOT makes it the start of a word.
+            ("a OR* c-d", "\"a\" \"OR\"* \"c-d\""),
+            ("well-kno + *", "\"well-kno\""),
+            // A quote nothing closes stays as typed, so FTS5 refuses it.
+            ("unbalanced\"", "\"unbalanced\" \""),
+        ] {
+            assert_eq!(plain(query), words_only(expression), "{query}");
+        }
+        for symbols in ["? + * -", "()", "(?)"] {
+            assert_eq!(plain(symbols), Some((None, Vec::new())), "{symbols}");
+        }
+        for group in [
+            "(a OR b) AND c-d",
+            "a OR(c-d)",
+            "a OR c-d )",
+            "f(x) OR b",
+            "NEAR(a c-d)",
+            "NEAR (a c-d)",
+            "((NEAR (a c-d)))",
+            "(a OR^c-d)",
+            "(a*OR c-d)",
+            "body_text:NEAR(a c-d)",
+            // An operator with no space before FTS5's `^` or `{`.
+            "a NOT^b c-d",
+            "a OR{body_text}:b c-d",
+        ] {
+            assert_eq!(plain(group), None, "{group}");
+        }
+        // Not a group: no bracket follows the word.
+        assert_eq!(plain("NEAR c-d"), words_only("\"NEAR\" \"c-d\""));
+    }
+
+    /// A `#tag` outside quotes is a tag the note must carry; in quotes, or
+    /// not a tag's shape, it is text. Beside an operator, in a query with an
+    /// `OR` or after a `NOT`, it keeps the refusal, and so do more than 32
+    /// tags.
+    #[test]
+    fn a_tag_is_read_apart_from_the_words() {
+        assert_eq!(
+            plain("#Project budget"),
+            Some((Some("\"budget\"".to_owned()), vec!["project".to_owned()]))
+        );
+        assert_eq!(
+            plain("#project/sub #project/sub"),
+            tags_only(&["project/sub"])
+        );
+        assert_eq!(
+            plain("\"#project\" well-known"),
+            words_only("\"#project\" \"well-known\"")
+        );
+        assert_eq!(plain("#1"), words_only("\"#1\""));
+        // A trailing run of `,.;:!?` is not part of the tag.
+        assert_eq!(plain("#project,"), tags_only(&["project"]));
+        assert_eq!(plain("#project?!"), tags_only(&["project"]));
+        assert_eq!(plain("#project, #area."), tags_only(&["project", "area"]));
+        assert_eq!(plain("#,"), Some((None, Vec::new())));
+        // Brackets around plain words, or around the tag, are plain text.
+        assert_eq!(
+            plain("#project notes (draft)"),
+            Some((
+                Some("\"notes\" \"(draft)\"".to_owned()),
+                vec!["project".to_owned()]
+            ))
+        );
+        assert_eq!(plain("(#project)"), tags_only(&["project"]));
+        // Left of a `NOT` with no `OR`, the tag joins what FTS5 joins.
+        assert_eq!(
+            plain("#project alpha NOT beta"),
+            Some((
+                Some("\"alpha\" NOT \"beta\"".to_owned()),
+                vec!["project".to_owned()]
+            ))
+        );
+        for refused in [
+            "alpha OR #project",
+            "#project AND alpha",
+            "NOT #project",
+            "(#project OR alpha)",
+            "NEAR(#project alpha)",
+            "alpha OR beta #project",
+            "#project alpha OR beta",
+            "alpha NOT beta #project",
+        ] {
+            assert_eq!(plain(refused), None, "{refused}");
+        }
+        let many = |count: usize| {
+            (1..=count)
+                .map(|n| format!("#tag{n}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(plain(&many(32)).map(|(_, tags)| tags.len()), Some(32));
+        assert_eq!(plain(&many(33)), None);
     }
 }

@@ -40,8 +40,8 @@ public sealed class GraphSearchFailureDetailTests
 
     /// <summary>A query core's full-text index refuses, typed into the
     /// overlay over a real vault, one of each kind plan 47's step 0 found
-    /// (an operator, a quote, an open NEAR, a special query, a tag, a
-    /// contraction, a column filter, a hyphenated word, a NEAR distance):
+    /// (an operator, a quote, an open NEAR, an operator after a word, a
+    /// NEAR distance; a symbol, a tag or a colon runs since #2026):
     /// the summary and the spoken line are "Search error: " and core's
     /// detail, core's plain sentence, with no host lead of their
     /// own.</summary>
@@ -49,11 +49,7 @@ public sealed class GraphSearchFailureDetailTests
     [InlineData("AND")]
     [InlineData("unbalanced\"")]
     [InlineData("NEAR(alpha beta")]
-    [InlineData("*")]
-    [InlineData("#project")]
-    [InlineData("don't")]
-    [InlineData("foo:bar")]
-    [InlineData("well-known")]
+    [InlineData("foo AND")]
     [InlineData("NEAR(alpha, beta)")]
     public void AnInvalidQuerySaysCoresDetailWithNoLeadOfItsOwn(string query)
     {
@@ -105,7 +101,7 @@ public sealed class GraphSearchFailureDetailTests
         overlay.Open();
 
         overlay.Query = "AND";
-        overlay.Query = "#project";
+        overlay.Query = "foo AND";
 
         Assert.Equal(SearchOverlayState.Error, overlay.State);
         Assert.Equal(RefusedSearch, overlay.Summary);
