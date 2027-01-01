@@ -56,8 +56,10 @@ internal sealed partial class WorkspaceViewModel
 
     /// <summary>Plan 47 CB-46, 46-51b (#2190; "Say wait"): a workspace press
     /// that writes a file, or opens the surface of one, asks this first; true
-    /// means the busy sentence was said and the press does nothing.</summary>
-    private bool SaidWaitForAStructuralChange() => ReportStructuralChangeBusy?.Invoke() == true;
+    /// means the busy sentence was said and the press does nothing. The window
+    /// asks it too where a press asks the reader something before it reaches
+    /// the workspace: Export as base asks it before its save dialog.</summary>
+    internal bool SaidWaitForAStructuralChange() => ReportStructuralChangeBusy?.Invoke() == true;
 
     /// <summary>Plan 47 CB-46, 46-51b (#2190): the workspace's commands whose
     /// execute says wait during a change, so the palette's bridge refuses their

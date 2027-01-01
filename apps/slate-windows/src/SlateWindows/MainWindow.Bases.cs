@@ -39,6 +39,14 @@ public partial class MainWindow
     internal Func<Window, string, string, MessageBoxButton, MessageBoxImage, MessageBoxResult, MessageBoxResult> ShowBasesDeletePrompt { get; set; } =
         MessageBox.Show;
 
+    /// <summary>
+    /// Plan 47 CB-46, 46-51b (#2190): shows Export as base's save dialog, whose
+    /// own overwrite question stands. A fact replaces it, so a press never opens
+    /// the system's dialog in a test. Production never sets it.
+    /// </summary>
+    internal Func<Microsoft.Win32.SaveFileDialog, bool?> ShowSavedQueryExportDialog { get; set; } =
+        dialog => dialog.ShowDialog();
+
     private string? _pendingRenameSavedQueryId;
 
     private WorkspaceViewModel? BasesWorkspace =>
@@ -560,12 +568,19 @@ public partial class MainWindow
         {
             return;
         }
+        // Plan 47 CB-46, 46-51b (#2190): during a change the wait is said before
+        // the dialog asks for a file, not after the reader chose one. The export
+        // says it again if a change starts while the dialog is open.
+        if (workspace.SaidWaitForAStructuralChange())
+        {
+            return;
+        }
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
             FileName = summary.Name + ".base",
             DefaultExt = "base",
         };
-        if (dialog.ShowDialog() != true)
+        if (ShowSavedQueryExportDialog(dialog) != true)
         {
             return;
         }
